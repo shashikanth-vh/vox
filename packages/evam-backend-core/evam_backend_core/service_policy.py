@@ -11,10 +11,14 @@ from __future__ import annotations
 # perform the operations on its allowlist (least privilege), regardless of enforce_rbac. A
 # generic/unnamed API key keeps the legacy compatibility behaviour (governed by enforce_rbac).
 SERVICE_GRANTS: dict[str, set[str]] = {
-    # svc_pulse: the news radar's intel, and the mailbox reader's two writes — the
-    # interaction a conversation becomes, and the outside domain a person teaches a
-    # company from the review queue (PULSE writes only email_domains on an entity).
-    "svc_pulse":     {"run_news_scan", "edit_intel", "log_interaction", "edit_client"},
+    # svc_pulse: the news radar's intel, and the mailbox reader's writes — the
+    # interaction a conversation becomes, the outside domain a person teaches a
+    # company from the review queue (PULSE writes only email_domains on an entity),
+    # and the documents the mailbox and Drive readers find. ingest_documents opens ONLY
+    # the ingest door (one copy per company, linked or versioned) — never removal,
+    # verification or the desk's slot uploads.
+    "svc_pulse":     {"run_news_scan", "edit_intel", "log_interaction", "edit_client",
+                      "ingest_documents"},
     "svc_vox":       {"create_client", "add_lead", "edit_lead", "log_interaction",
                       "add_company_note", "add_employee_assign_role"},
     "svc_workflows": {"create_client", "add_lead", "edit_lead", "push_lead_to_deals",

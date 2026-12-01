@@ -55,6 +55,30 @@ function ReviewPill({ e, req }: { e?: DocEntry; req: boolean }) {
   );
 }
 
+/** Where a file came from: E-mail and/or Drive, with every place listed on hover.
+ *  The register keeps one copy; further sources of the same bytes are linked here. */
+function SourceTags({ e }: { e: DocEntry }) {
+  const src = (e.sources || []).filter((x) => x.kind === 'email' || x.kind === 'drive');
+  if (!src.length) return null;
+  const kinds = Array.from(new Set(src.map((x) => x.kind)));
+  const tip = src.map((x) => `${x.label || x.kind}${x.account ? ` — ${x.account}` : ''}`).join('\n');
+  return (
+    <Tooltip title={<span style={{ whiteSpace: 'pre-line' }}>{tip}</span>} placement="bottom-start">
+      <Box sx={{ display: 'flex', gap: 0.5, mt: 0.25 }}>
+        {kinds.map((k) => (
+          <Box key={k} component="span" sx={{ fontSize: 10.5, fontWeight: 700, px: 0.75, py: 0.1, borderRadius: 1,
+            color: k === 'email' ? '#1F5FA8' : '#1D7044', bgcolor: k === 'email' ? '#E6EEF8' : '#E5F2EA' }}>
+            {k === 'email' ? 'E-mail' : 'Drive'}
+          </Box>
+        ))}
+        {src.length > 1 && (
+          <Box component="span" sx={{ fontSize: 10.5, color: tokens.muted }}>seen in {src.length} places</Box>
+        )}
+      </Box>
+    </Tooltip>
+  );
+}
+
 type Row = { k: string; n: string; req: number };
 type FileRef = { key: string; e: DocEntry };
 // Add files to a checklist slot (each gets the next free key), REPLACE one file (its own
@@ -300,6 +324,7 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
             <Typography noWrap sx={{ fontSize: 14, color: tokens.ink }}>{shown}</Typography>
           </Tooltip>
           {sub && <Typography noWrap sx={{ fontSize: 11.5, color: tokens.muted }}>{sub}</Typography>}
+          <SourceTags e={f.e} />
         </Box>
       </Box>
       <Box>{busy === f.e.id ? <Typography sx={{ fontSize: 12, color: tokens.muted }}>Working…</Typography> : <ReviewPill e={f.e} req={!!dd.req} />}</Box>

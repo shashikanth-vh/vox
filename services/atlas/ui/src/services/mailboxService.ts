@@ -34,8 +34,11 @@ export interface MailboxStatus {
   last_ok?: number | null;
   reading?: boolean;
   backfill?: { done: boolean; pages: number; threads: number };
-  counts?: { seen: number; filed: number; queued: number; errors: number; skipped: Record<string, number> };
-  last_pass?: { seen: number; filed: number; queued: number; errors: number; note?: string; skipped: Record<string, number> };
+  counts?: { seen: number; filed: number; queued: number; errors: number; skipped: Record<string, number>;
+    documents?: Record<string, number> };
+  last_pass?: { seen: number; filed: number; queued: number; errors: number; note?: string; skipped: Record<string, number>;
+    documents?: Record<string, number> };
+  att_backfill?: { done: boolean; threads: number };
   last_error?: { at: number; thread: string | null; error: string } | null;
 }
 
@@ -88,6 +91,68 @@ export const mailboxService = {
   ignore: (key: string) => call<{ ok: boolean; ignored: boolean }>(() => mail.post('/queue/ignore', { key })),
   coverage: () => call<Coverage>(() => mail.get('/coverage')),
 };
+
+/* The Drive reader (PULSE, /pulse/v1/drive/*): a person's own Drive connection and the
+   folder that holds one folder per customer; the queue of customer folders whose
+   company the reader could not tell. */
+const drive = axios.create({ baseURL: `${PULSE_URL}/v1/drive`, timeout: 60_000 });
+drive.interceptors.request.use((c) => {
+  c.headers = { ...(c.headers || {}), 'X-Tenant': TENANT, ...authHeaders() } as any;
+  return c;
+});
+attach401Recovery(drive);
+
+export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
+
+export interface DriveStatus {
+  email: string;
+  connected: boolean;
+  configured: boolean;
+  enabled?: boolean;
+  client_id?: string;
+  status?: 'connected' | 'reconnect';
+  error?: string | null;
+  root?: { id: string; name: string; link?: string | null; drive_id?: string | null };
+  connected_at?: number;
+  last_run?: number | null;
+  last_ok?: number | null;
+  reading?: boolean;
+  waiting?: number;
+  folders?: { seen: number; mapped: number; waiting: number };
+  counts?: { files: number; errors: number; documents: Record<string, number>; skipped: Record<string, number> };
+  last_pass?: { files: number; errors: number; note?: string; documents: Record<string, number> };
+}
+
+export interface DriveFolder {
+  folder_id: string;
+  name: string;
+  owner: string;
+  link?: string | null;
+  queued_at: number;
+  suggested: { entity_id: string; name: string; confidence: number; how: string } | null;
+}
+
+export const driveService = {
+  me: () => call<DriveStatus>(() => drive.get('/me')),
+  connect: (code: string, folder: string, name: string) =>
+    call<DriveStatus>(() => drive.post('/connect', { code, folder, name })),
+  setFolder: (folder: string) => call<DriveStatus>(() => drive.post('/folder', { folder })),
+  disconnect: () => call<{ ok: boolean; disconnected: boolean }>(() => drive.post('/disconnect')),
+  readNow: () => call<{ ok: boolean; started: boolean }>(() => drive.post('/read-now')),
+  queue: () => call<{ items: DriveFolder[]; total: number }>(() => drive.get('/queue')),
+  map: (folderId: string, entityId: string) =>
+    call<{ ok: boolean }>(() => drive.post('/queue/map', { folder_id: folderId, entity_id: entityId })),
+  ignore: (folderId: string) => call<{ ok: boolean; ignored: boolean }>(() => drive.post('/queue/ignore', { folder_id: folderId })),
+};
+
+/** "new 4 · already on file 2 · new version 1" — what the Register made of found files. */
+export function docSummary(d?: Record<string, number>): string {
+  if (!d) return '';
+  const label: Record<string, string> = { new: 'filed', duplicate: 'already on file', version: 'new version',
+    seen: 'unchanged', 'left out': 'left out', failed: 'failed' };
+  return ['new', 'version', 'duplicate', 'seen', 'left out', 'failed']
+    .filter((k) => d[k]).map((k) => `${label[k]} ${d[k]}`).join(' · ');
+}
 
 export const when = (t?: number | null) => (t ? new Date(t * 1000).toLocaleString('en-IN', {
   day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—');

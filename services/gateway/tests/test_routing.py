@@ -90,6 +90,10 @@ def test_capability_routes_map_to_operations():
     assert operation_for("GET", "/pulse/v1/mail/coverage") == "edit_employee"
     assert operation_for("GET", "/pulse/v1/mail/me") is None
     assert operation_for("POST", "/pulse/v1/mail/connect") is None
+    assert operation_for("POST", "/pulse/v1/drive/queue/map") == "upload_remove_documents"
+    assert operation_for("POST", "/pulse/v1/drive/queue/ignore") == "upload_remove_documents"
+    assert operation_for("GET", "/pulse/v1/drive/coverage") == "edit_employee"
+    assert operation_for("POST", "/pulse/v1/drive/connect") is None
     assert operation_for("GET", "/pulse/v1/mail/queue") is None
     assert operation_for("POST", "/orchestrator/v1/workflows/lead-conversions") == \
         "push_lead_to_deals"

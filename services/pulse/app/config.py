@@ -128,6 +128,21 @@ class Settings(BaseSettings):
     mail_queue_days: int = 60
     mail_engine_concurrency: int = 4
     mail_tenants: str = ""               # blank = the register tenant
+    # Attachments of filed conversations go to the Register's ingest door (one copy
+    # per company). Mailboxes connected before this existed are re-read once, this
+    # many threads a pass, to file the attachments of what was already filed.
+    mail_attachments: bool = True
+    mail_attachment_backfill_threads: int = 300
+    # ---- The Drive reader (opt-in per person) --------------------------------------
+    # Each analyst connects their Drive (read-only) and names the folder that holds a
+    # folder per customer; every subfolder is matched to a company and its files are
+    # filed in that company's Data Register. Same Google client and token key as the
+    # mailbox reader.
+    drive_enabled: bool = True
+    drive_interval_s: int = 3600
+    drive_max_files_per_run: int = 300   # downloads per person per pass; the rest wait
+    drive_max_depth: int = 5             # subfolder levels read under a company's folder
+    drive_min_confidence: float = 0.75   # a folder name matched below this waits for a person
     # Tenants the monitor covers (comma-separated); blank = PULSE_REGISTER_TENANT.
     monitor_tenants: str = ""
     # Google searches the monitor may spend an hour. Google allows a cloud host ~450;
@@ -244,7 +259,16 @@ class Settings(BaseSettings):
             interval_s=self.mail_interval_s, max_threads_per_run=self.mail_max_threads_per_run,
             backfill_pages_per_run=self.mail_backfill_pages_per_run,
             min_confidence=self.mail_min_confidence, queue_days=self.mail_queue_days,
-            engine_concurrency=self.mail_engine_concurrency)
+            engine_concurrency=self.mail_engine_concurrency, attachments=self.mail_attachments,
+            attachment_backfill_threads=self.mail_attachment_backfill_threads)
+
+    def drive_config(self):  # noqa: ANN201 - the reader's own dataclass, imported lazily
+        from app.drive.reader import DriveConfig
+
+        return DriveConfig(interval_s=self.drive_interval_s,
+                           max_files_per_run=self.drive_max_files_per_run,
+                           max_depth=self.drive_max_depth,
+                           min_confidence=self.drive_min_confidence)
 
     def monitor_tenant_list(self) -> list[str]:
         return ([t.strip() for t in self.monitor_tenants.split(",") if t.strip()]

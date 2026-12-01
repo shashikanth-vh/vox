@@ -15,9 +15,17 @@ export interface DocEntry {
    * comes from here.
    */
   checksum?: string;
+  /**
+   * Where the register has seen this file — the mailbox and Drive readers link every
+   * further source of the same bytes here instead of filing a copy.
+   */
+  sources?: DocSource[];
   /** Mock mode only: a data: URI kept in the session. */
   data?: string; inline?: boolean;
 }
+
+export interface DocSource { kind: 'email' | 'drive' | 'upload' | string; label?: string; account?: string;
+  at?: string; link?: string; name?: string }
 
 // The required-document checklist, per section (ports v11's REQ_DOCS). `k` is the
 // register's `section`, and each item's `k` its `slot_key` — so what the UI calls a
@@ -65,6 +73,7 @@ function toEntry(r: any): DocEntry {
     status: r.status,
     verifiedBy: r.verified_by ?? null,
     checksum: r.checksum || undefined,
+    sources: Array.isArray(r.meta?.sources) ? r.meta.sources : undefined,
   };
 }
 

@@ -97,6 +97,11 @@ _RAW: list[tuple[str, str, str]] = [
     # coverage page is the Employees master's concern.
     ("POST",   r"^/pulse/v1/mail/queue/(attach|ignore)$", "log_interaction"),
     ("GET",    r"^/pulse/v1/mail/coverage$", "edit_employee"),
+    # The Drive reader, the same way: a person's own connection is theirs to manage
+    # (PULSE checks the identity headers); saying which company a customer folder is
+    # files that folder's documents, so it takes the document grant.
+    ("POST",   r"^/pulse/v1/drive/queue/(map|ignore)$", "upload_remove_documents"),
+    ("GET",    r"^/pulse/v1/drive/coverage$", "edit_employee"),
     # DocRAG — uploaded documents (KYC, CIBIL consents, sanction letters) are the same
     # material the Data Register's document routes guard, so every data route — upload,
     # delete, read, and query (which returns document text) — needs the document grant.

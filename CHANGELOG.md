@@ -6,6 +6,28 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Two sources feed one Data Register — e-mail attachments and each analyst's Drive —
+  with one copy per company.** The mailbox reader now files the attachments of every
+  conversation it files (documents, zips kept whole, attached images; logos, small
+  pictures and invites left out) in that company's Data Register, in the folder the
+  file name points to or *From email*. Mailboxes connected earlier are gone over once
+  for the attachments of what they had filed. The new **Drive reader** (account menu →
+  *My mailbox and Drive*): a person connects their Drive read-only and pastes the link
+  of the folder holding one folder per customer (My Drive or a Shared Drive); every
+  hour each customer folder is matched to a company by name (or waits under Tools →
+  Mail review queue → *Drive folders waiting* until someone maps it, once) and its
+  files are filed — Google Docs/Sheets/Slides exported, subfolders mapped to the
+  register's folders, a file downloaded only when new or changed. Both go through one
+  register door, `POST /v1/entities/{id}/documents/ingest`: the same source item is
+  *seen*, the same bytes from any source are *linked* to the document the company
+  already holds, an edited Drive file is a new *version*, anything else is *new*;
+  removed or rejected documents do not come back. Sources are recorded in
+  `document_sources` (migration 0032) and shown as E-mail / Drive tags on each file.
+  A person's upload of a file the company already holds is refused with where it is.
+  `GET /v1/documents/duplicates` (Admin / Management) lists copies filed before.
+  svc_pulse gains only `ingest_documents`. Setup: enable the Google Drive API and add
+  the `drive.readonly` scope to the consent screen (docs/MAILBOX.md).
+
 - **The Data Register is redesigned, and a checklist row can hold several files.**
   Tabs across the top (Files; Conversations, Tasks, Decisions and Lenders reserved),
   the folders down the left with a *got / required* count on any that is short, and

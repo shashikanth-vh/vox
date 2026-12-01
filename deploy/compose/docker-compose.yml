@@ -488,6 +488,13 @@ services:
       PULSE_MAIL_MAX_THREADS_PER_RUN: "${PULSE_MAIL_MAX_THREADS_PER_RUN:-150}"
       PULSE_MAIL_INTERNAL_DOMAINS: "${PULSE_MAIL_INTERNAL_DOMAINS:-evamfinance.com}"
       PULSE_MAIL_EXCLUDE_LABELS: "${PULSE_MAIL_EXCLUDE_LABELS:-Private,HR}"
+      # The attachments of filed conversations, and each analyst's customer folders in
+      # Drive, go to the Register's ingest door (one copy per company). Same Google
+      # client; Drive asks its own read-only permission. See docs/MAILBOX.md.
+      PULSE_MAIL_ATTACHMENTS: "${PULSE_MAIL_ATTACHMENTS:-true}"
+      PULSE_DRIVE_ENABLED: "${PULSE_DRIVE_ENABLED:-true}"
+      PULSE_DRIVE_INTERVAL_S: "${PULSE_DRIVE_INTERVAL_S:-3600}"
+      PULSE_DRIVE_MAX_FILES_PER_RUN: "${PULSE_DRIVE_MAX_FILES_PER_RUN:-300}"
     volumes:
       - pulsedata:/data/pulse
     # No host port: PULSE is reachable ONLY through the gateway (edge → /pulse/...).

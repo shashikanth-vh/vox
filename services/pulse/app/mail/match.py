@@ -31,6 +31,7 @@ class Firm:
     domains: list[str] = field(default_factory=list)
     contacts: set[str] = field(default_factory=set)   # known e-mail addresses
     watch: bool = True
+    code: str = ""                                    # the client master's code
 
 
 @dataclass
@@ -118,4 +119,4 @@ def firm_from_row(row: dict[str, Any]) -> Firm | None:
     return Firm(id=str(row["id"]), name=name, legal_name=row.get("legal_name") or "",
                 aliases=[str(a) for a in (row.get("news_aliases") or [])],
                 domains=[str(d) for d in (row.get("email_domains") or [])],
-                watch=row.get("news_watch") is not False)
+                watch=row.get("news_watch") is not False, code=str(row.get("code") or ""))

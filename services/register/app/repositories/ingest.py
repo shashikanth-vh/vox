@@ -1,0 +1,198 @@
+"""One door for documents the readers find — and the rules that keep ONE copy.
+
+The mailbox reader (attachments) and the Drive reader (each analyst's customer folders)
+hand every file they find to :func:`ingest_document`. It decides, under a per-company
+lock so two readers can never race each other into a second copy:
+
+1. **seen** — this exact source item (``kind`` + ``source_ref``: one attachment of one
+   message, one revision of one Drive file) was filed before. Nothing changes.
+2. **duplicate** — the company already holds these exact bytes (SHA-256), from any
+   source or a person's upload. The source is LINKED to that document; no copy is made.
+   A removed or rejected document counts too: a person took it out on purpose, and the
+   same file arriving from another mailbox must not bring it back.
+3. **version** — the item is a new revision of one filed before (same ``item_key``, e.g.
+   an edited Drive file): it is filed in the same place and SUPERSEDES the old one.
+4. **new** — filed as a new document in the folder the reader suggested.
+
+Every outcome writes (or finds) a ``document_sources`` row, and the document's
+``meta.sources`` keeps a short list of where it was seen, for the Data Register.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import func, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.errors import NotFoundError, ValidationAppError
+from app.models import Document, DocumentSource, Entity
+from app.repositories.documents import store_and_register
+
+KINDS = ("email", "drive", "upload")
+SOURCES_KEPT = 20                      # meta.sources entries kept per document
+DEAD = ("Superseded", "Removed", "Rejected")
+
+
+def _stem(name: str | None) -> str:
+    return re.sub(r"\.[A-Za-z0-9]{1,6}$", "", (name or "").strip()) or "document"
+
+
+def _label(kind: str, meta: dict[str, Any], account: str | None) -> str:
+    if kind == "email":
+        bits = [f"E-mail: {meta.get('subject') or '(no subject)'}"]
+        if meta.get("from"):
+            bits.append(f"from {meta['from']}")
+        return " · ".join(bits)[:200]
+    if kind == "drive":
+        return f"Drive: {meta.get('path') or meta.get('folder') or ''}".strip()[:200]
+    return f"Uploaded by {account or 'someone'}"[:200]
+
+
+async def _note_source(doc: Document, kind: str, account: str | None, name: str | None,
+                       meta: dict[str, Any], actor: str) -> None:
+    entry = {"kind": kind, "account": account, "name": name,
+             "at": meta.get("date") or datetime.now(UTC).isoformat(),
+             "label": _label(kind, meta, account)}
+    for k in ("link", "path", "subject", "from"):
+        if meta.get(k):
+            entry[k] = str(meta[k])[:300]
+    current = dict(doc.meta or {})
+    sources = [s for s in (current.get("sources") or []) if isinstance(s, dict)]
+    if not any(s.get("kind") == kind and s.get("account") == account and s.get("name") == name
+               and s.get("label") == entry["label"] for s in sources):
+        sources.append(entry)
+    current["sources"] = sources[-SOURCES_KEPT:]
+    doc.meta = current
+    doc.updated_by = actor
+
+
+async def ingest_document(
+    session: AsyncSession,
+    tenant_id: uuid.UUID,
+    actor: str,
+    *,
+    entity_id: uuid.UUID,
+    data: bytes,
+    filename: str | None,
+    content_type: str | None,
+    kind: str,
+    source_ref: str,
+    item_key: str | None = None,
+    account: str | None = None,
+    section: str | None = None,
+    title: str | None = None,
+    meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    if kind not in KINDS:
+        raise ValidationAppError(f"kind must be one of {', '.join(KINDS)}.")
+    source_ref = (source_ref or "").strip()
+    if not source_ref or len(source_ref) > 300:
+        raise ValidationAppError("source_ref is required (at most 300 characters).")
+    if not data:
+        raise ValidationAppError("The file is empty.")
+    meta = dict(meta or {})
+    entity = (await session.execute(select(Entity).where(
+        Entity.tenant_id == tenant_id, Entity.id == entity_id,
+        Entity.deleted_at.is_(None)))).scalar_one_or_none()
+    if entity is None:
+        raise NotFoundError(f"entity '{entity_id}' not found.")
+
+    # One company at a time: two readers handing in the same file at the same moment
+    # must not both find "nothing on file" and both create it.
+    await session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+                          {"k": f"ingest:{tenant_id}:{entity_id}"})
+
+    # 1. this exact source item, filed before
+    seen = (await session.execute(select(DocumentSource).where(
+        DocumentSource.tenant_id == tenant_id, DocumentSource.kind == kind,
+        DocumentSource.source_ref == source_ref))).scalar_one_or_none()
+    if seen is not None:
+        doc = await session.get(Document, seen.document_id)
+        return {"outcome": "seen", "document": doc, "source_id": seen.id}
+
+    checksum = hashlib.sha256(data).hexdigest()
+
+    async def _link(doc: Document, outcome: str) -> dict[str, Any]:
+        src = DocumentSource(tenant_id=tenant_id, document_id=doc.id, entity_id=entity_id,
+                             kind=kind, source_ref=source_ref, item_key=item_key,
+                             account=account, name=(filename or "")[:300] or None,
+                             outcome=outcome, meta=meta or None)
+        session.add(src)
+        await _note_source(doc, kind, account, filename, meta, actor)
+        await session.flush()
+        await session.refresh(doc)          # server-side updated_at / version, for the answer
+        return {"outcome": outcome, "document": doc, "source_id": src.id}
+
+    # 2. the same bytes, already held by this company (live first, then any)
+    same = (await session.execute(select(Document).where(
+        Document.tenant_id == tenant_id, Document.entity_id == entity_id,
+        Document.checksum == checksum).order_by(
+            Document.deleted_at.is_(None).desc(),
+            Document.status.in_(DEAD).asc(),
+            Document.created_at.asc()).limit(1))).scalar_one_or_none()
+    if same is not None:
+        return await _link(same, "duplicate")
+
+    # 3. a new revision of an item filed before: same place, supersedes the old one
+    prev: Document | None = None
+    if item_key:
+        prev = (await session.execute(
+            select(Document).join(DocumentSource, DocumentSource.document_id == Document.id)
+            .where(DocumentSource.tenant_id == tenant_id, DocumentSource.item_key == item_key,
+                   Document.deleted_at.is_(None), Document.status.notin_(DEAD))
+            .order_by(DocumentSource.seen_at.desc()).limit(1))).scalar_one_or_none()
+    if prev is not None and prev.slot_key and prev.section:
+        doc = await store_and_register(
+            session, tenant_id, actor, subject_type=prev.subject_type,
+            subject_id=prev.subject_id, data=data, filename=filename,
+            content_type=content_type, slot_key=prev.slot_key, section=prev.section,
+            title=prev.title, is_required=prev.is_required, allow_duplicate=True)
+        return await _link(doc, "version")
+
+    # 4. new: a loose paper in the folder the reader suggested
+    slot = "x_" + hashlib.sha256(f"{kind}:{source_ref}".encode()).hexdigest()[:12]
+    doc = await store_and_register(
+        session, tenant_id, actor, subject_type="Entity", subject_id=entity_id, data=data,
+        filename=filename, content_type=content_type, slot_key=slot,
+        section=(section or ("From Drive" if kind == "drive" else "From email"))[:80],
+        title=(title or _stem(filename))[:300], allow_duplicate=True)
+    return await _link(doc, "new")
+
+
+async def duplicate_groups(session: AsyncSession, tenant_id: uuid.UUID, *,
+                           limit: int = 200) -> list[dict[str, Any]]:
+    """Live documents that share their bytes with another live document of the same
+    company — the copies that arrived before deduplication existed. Read-only: a person
+    decides which to keep and removes the rest from the Data Register."""
+    live = (Document.tenant_id == tenant_id, Document.deleted_at.is_(None),
+            Document.status.notin_(DEAD), Document.checksum.is_not(None))
+    groups = (await session.execute(
+        select(Document.entity_id, Document.checksum, func.count().label("n"))
+        .where(*live).group_by(Document.entity_id, Document.checksum)
+        .having(func.count() > 1).order_by(func.count().desc()).limit(limit))).all()
+    out: list[dict[str, Any]] = []
+    for entity_id, checksum, n in groups:
+        rows = (await session.execute(select(Document).where(
+            *live, Document.checksum == checksum,
+            (Document.entity_id == entity_id) if entity_id else Document.entity_id.is_(None))
+            .order_by(Document.created_at.asc()))).scalars().all()
+        name = None
+        if entity_id:
+            ent = await session.get(Entity, entity_id)
+            name = (ent.display_name or ent.legal_name) if ent else None
+        out.append({
+            "entity_id": str(entity_id) if entity_id else None, "entity_name": name,
+            "checksum": checksum, "copies": n,
+            "documents": [{"id": str(d.id), "title": d.title, "section": d.section,
+                           "slot_key": d.slot_key, "status": d.status,
+                           "original_filename": d.original_filename,
+                           "uploaded_by": d.uploaded_by,
+                           "uploaded_at": d.uploaded_at.isoformat() if d.uploaded_at else None}
+                          for d in rows],
+        })
+    return out

@@ -52,9 +52,11 @@ class GoogleMail:
             await self._http.aclose()
 
     # -- OAuth -------------------------------------------------------------------
-    async def exchange_code(self, code: str, redirect_uri: str = "postmessage") -> dict[str, Any]:
+    async def exchange_code(self, code: str, redirect_uri: str = "postmessage", *,
+                            scope: str = SCOPE, what: str = "Gmail read-only access") -> dict[str, Any]:
         """The one-time exchange after the consent screen. ``postmessage`` is the
-        redirect the GIS popup flow uses."""
+        redirect the GIS popup flow uses. ``scope`` is the permission the token must carry
+        (Gmail for the mailbox reader, Drive for the Drive reader)."""
         if not self.configured:
             raise NotConfiguredError("Google client id / secret are not set on this server "
                                 "(PULSE_GOOGLE_CLIENT_ID / PULSE_GOOGLE_CLIENT_SECRET).")
@@ -68,9 +70,9 @@ class GoogleMail:
         if not body.get("refresh_token"):
             raise GoogleError("Google returned no refresh token — the consent must ask for "
                               "offline access (prompt=consent, access_type=offline).")
-        scope = str(body.get("scope") or "")
-        if SCOPE not in scope:
-            raise GoogleError("The consent did not grant Gmail read-only access.")
+        granted = str(body.get("scope") or "")
+        if scope not in granted:
+            raise GoogleError(f"The consent did not grant {what}.")
         return body
 
     async def access_token(self, refresh_token: str) -> str:
@@ -134,6 +136,17 @@ class GoogleMail:
 
     async def thread(self, access: str, thread_id: str) -> dict[str, Any]:
         return await self._get(access, f"threads/{thread_id}", format="full")
+
+    async def attachment(self, access: str, message_id: str, attachment_id: str) -> bytes:
+        """One attachment's bytes (users.messages.attachments.get)."""
+        body = await self._get(access, f"messages/{message_id}/attachments/{attachment_id}")
+        return decode_b64url(str(body.get("data") or ""))
+
+
+def decode_b64url(data: str) -> bytes:
+    import base64
+
+    return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)) if data else b""
 
 
 def _json(r: httpx.Response) -> dict[str, Any]:

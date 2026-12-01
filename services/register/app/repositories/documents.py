@@ -122,6 +122,36 @@ def _object_key(
     return f"{tenant_id}/{subject_type}/{subject_id}/{uuid.uuid4().hex}-{safe}"
 
 
+_SECTION_TITLES = {"kyc": "KYC & Constitutional", "fin": "Financials", "bank": "Banking & Debt",
+                   "comp": "Compliance & Bureau", "proj": "Project & Technical",
+                   "deal": "Deal Documents"}
+
+
+async def _refuse_duplicate(session: AsyncSession, tenant_id: uuid.UUID, subject_type: str,
+                            subject_id: uuid.UUID, subject: Any, checksum: str) -> None:
+    """409 when the company (or, for a record with no company, the record) already
+    holds these exact bytes in a live document. Rejected copies do not count — the
+    desk may file the same paper again after a rejection about where it was filed."""
+    from app.core.errors import ConflictError
+
+    entity_id = derive_links(subject_type, subject)[0]
+    scope = ([Document.entity_id == entity_id] if entity_id is not None else
+             [Document.subject_type == subject_type, Document.subject_id == subject_id])
+    hit = (await session.execute(select(Document).where(
+        Document.tenant_id == tenant_id, Document.checksum == checksum,
+        Document.deleted_at.is_(None),
+        Document.status.notin_(("Superseded", "Removed", "Rejected")), *scope)
+        .order_by(Document.created_at.asc()).limit(1))).scalar_one_or_none()
+    if hit is None:
+        return
+    where = _SECTION_TITLES.get(hit.section or "", hit.section or "the register")
+    when = hit.uploaded_at.strftime("%d %b %Y") if hit.uploaded_at else ""
+    raise ConflictError(
+        f"This file is already on file as “{hit.title}” in {where}"
+        + (f" (added by {hit.uploaded_by} on {when})" if hit.uploaded_by and when else "")
+        + ". The register keeps one copy of each document.")
+
+
 async def store_and_register(
     session: AsyncSession,
     tenant_id: uuid.UUID,
@@ -139,18 +169,28 @@ async def store_and_register(
     is_required: bool = False,
     status: str = "On File",
     notes: str | None = None,
+    allow_duplicate: bool = False,
 ) -> Document:
     """Store uploaded bytes in the configured object store (or inline) and catalog them.
 
     Validates the subject *before* uploading, so we never leave an orphan object in the
     bucket for a subject that doesn't exist.
+
+    ONE COPY PER COMPANY: a file whose exact bytes the company already holds live is
+    refused, naming where it already is. ``allow_duplicate`` is for the ingest path,
+    which has decided for itself (it links instead of copying, or files a version).
     """
     if subject_type not in SUBJECTS:
         raise ValidationAppError(
             f"Unknown subject_type '{subject_type}'. One of: {', '.join(SUBJECTS)}."
         )
-    if await load_subject(session, tenant_id, subject_type, subject_id) is None:
+    subject = await load_subject(session, tenant_id, subject_type, subject_id)
+    if subject is None:
         raise NotFoundError(f"{subject_type} '{subject_id}' not found.")
+
+    if not allow_duplicate:
+        await _refuse_duplicate(session, tenant_id, subject_type, subject_id, subject,
+                                hashlib.sha256(data).hexdigest())
 
     payload: dict[str, Any] = {
         "subject_type": subject_type, "subject_id": subject_id,

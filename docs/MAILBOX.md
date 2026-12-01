@@ -72,6 +72,66 @@ An interaction dated before a lead's last touch adds history only: the lead's
 last-interaction date and next action are updated by an interaction at or after the
 last touch, never rewound by a backfill.
 
+## Attachments — into the company's Data Register
+
+Release 370. When a conversation is filed, the files attached to it are filed too, in
+the same company's Data Register: PDFs, Office files, CSVs, zip archives (kept as one
+file) and attached images such as scanned KYC (inline images and small pictures —
+signature logos — are left out, and so are calendar invites). Each lands in the folder
+its name points to (a bank statement under *Banking & Debt*, a GST return under
+*Compliance & Bureau*, …) or under **From email**, marked *Needs review*. Nothing
+fills a checklist row by itself.
+
+The same attachment in five people's mailboxes is fetched once and filed once: its
+identity is the message's `Message-ID` plus the part's position, name and size. A
+mailbox connected before release 370 is gone over once (300 conversations a pass) to
+file the attachments of what it had already filed — within the window chosen at
+connect, e.g. 12 months.
+
+## The Drive reader — each analyst's customer folders
+
+Each person connects their Drive once, in the same dialog (account menu → **My mailbox
+and Drive** → *My Drive*): paste the link of the folder that holds **one folder per
+customer** — in My Drive or on a Shared Drive — and allow read-only Drive access. Every
+hour:
+
+* each folder inside it is matched to a company by its name (the client master's name,
+  the legal name without Pvt Ltd, the company code, or a news alias). A folder whose
+  name does not clearly name ONE company waits under **Tools → Mail review queue →
+  Drive folders waiting**; saying which company it is happens once, remembered by the
+  folder's id (renaming it later changes nothing). *Ignore* = never read;
+* each matched folder is read, subfolders too (five levels), and every file is filed in
+  the company's Data Register in the folder its Drive subfolder or name points to
+  ("Financials/FY25/…" → *Financials*), else **From Drive**. Google Docs, Sheets and
+  Slides are exported (PDF / xlsx). Files beside the customer folders are not read;
+* a file is downloaded only when new or changed. An edited file becomes a **new
+  version** of its document (the old one is kept as superseded). A file deleted from
+  Drive stays in the register.
+
+## One copy per company
+
+Both readers file through one register door, `POST /v1/entities/{id}/documents/ingest`,
+which decides under a per-company lock:
+
+| outcome | when | what happens |
+|---|---|---|
+| `seen` | this exact source item was filed before | nothing |
+| `duplicate` | the company already holds these exact bytes (any source, or a person's upload) | the source is linked to that document; no copy |
+| `version` | a new revision of a Drive file filed before | filed in the same place, supersedes the old one |
+| `new` | none of the above | filed in the suggested folder |
+
+A document a person removed or rejected is not brought back by the same file arriving
+from another mailbox. Every source is recorded (`document_sources`, migration 0032), and
+the Data Register shows **E-mail** / **Drive** tags on each file with every place it was
+seen on hover. A person uploading a file the company already holds is told where it is
+("already on file as … in Financials") instead of creating a second copy.
+
+Copies filed before this release are listed (Admin / Management) by
+`GET /v1/documents/duplicates`: groups of live documents of one company with the same
+bytes. Keep one and remove the others from the Data Register. Near-duplicates (the same
+paper rescanned, a Word file and its PDF) are not caught yet — they will go to a review
+list, never merged automatically.
+
 ## Set-up, once
 
 1. **Google.** In Google Cloud, the OAuth client the login button already uses
@@ -80,6 +140,9 @@ last touch, never rewound by a backfill.
    mode Google expires every refresh token after seven days and people would be asked
    weekly; an Internal app needs no Google review for the read-only Gmail scope. Add
    the Gmail API to the project if it is not enabled.
+   **For the Drive reader (release 370):** enable the **Google Drive API** in the same
+   project, and add the scope `https://www.googleapis.com/auth/drive.readonly` to the
+   consent screen's scopes (Data access → Add or remove scopes).
 2. **`.env`** in `deploy/compose/`:
    ```
    GOOGLE_SSO_CLIENT_SECRET=<the client's secret>
@@ -113,6 +176,13 @@ last touch, never rewound by a backfill.
 | `PULSE_MAIL_MIN_CONFIDENCE` | 0.6 | below it, the queue |
 | `PULSE_MAIL_QUEUE_DAYS` | 60 | queue entries older than this fall off |
 | `PULSE_MAIL_TOKEN_KEY` | (key file) | Fernet key for the tokens at rest |
+| `PULSE_MAIL_ATTACHMENTS` | true | file the attachments of filed conversations |
+| `PULSE_MAIL_ATTACHMENT_BACKFILL_THREADS` | 300 | per pass, for mailboxes connected before 370 |
+| `PULSE_DRIVE_ENABLED` | true | off = no Drive Connect, nothing read |
+| `PULSE_DRIVE_INTERVAL_S` | 3600 | each Drive is read this often |
+| `PULSE_DRIVE_MAX_FILES_PER_RUN` | 300 | downloads per person per pass; the rest wait |
+| `PULSE_DRIVE_MAX_DEPTH` | 5 | subfolder levels read under a customer folder |
+| `PULSE_DRIVE_MIN_CONFIDENCE` | 0.75 | a folder name matched below this waits for a person |
 
 ## The routes (through the gateway, `/pulse/v1/mail/…`)
 
@@ -122,6 +192,12 @@ last touch, never rewound by a backfill.
 | `GET /queue` | the person's own items; Admin / Management everyone's |
 | `POST /queue/attach`, `POST /queue/ignore` | `log_interaction` gate; own items, or Admin / Management |
 | `GET /coverage` | `edit_employee` gate: Admin / Management |
+
+The Drive reader's routes, `/pulse/v1/drive/…`: `GET /me`, `POST /connect`
+(`{code, folder}`), `POST /folder`, `POST /disconnect`, `POST /read-now` for the person's
+own Drive; `GET /queue`; `POST /queue/map` (`{folder_id, entity_id}`) and
+`POST /queue/ignore` behind `upload_remove_documents`; `GET /coverage` behind
+`edit_employee`.
 
 The reader's memory is `/data/pulse/mail.json` on the pulse volume (connections,
 what was filed, the queue) with the tokens encrypted; `mail.key` beside it is the

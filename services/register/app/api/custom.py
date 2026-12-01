@@ -1169,6 +1169,55 @@ def _document_routes(path_prefix: str, subject_type: str) -> None:
                                    scope=scope)
 
 
+@router.post("/v1/entities/{entity_id}/documents/ingest", status_code=201, tags=["Documents"],
+             summary="File a document a reader found (e-mail attachment, Drive file) — one copy per company")
+async def ingest_entity_document(
+    entity_id: uuid.UUID,
+    file: UploadFile = File(...),
+    kind: str = Form(...),
+    source_ref: str = Form(...),
+    item_key: str | None = Form(default=None),
+    account: str | None = Form(default=None),
+    section: str | None = Form(default=None),
+    title: str | None = Form(default=None),
+    meta: str | None = Form(default=None),
+    ctx: RequestContext = Depends(get_context),
+) -> Any:
+    """The mailbox and Drive readers' door. Answers ``{"outcome": "new" | "duplicate" |
+    "version" | "seen", "document": …}`` — ``duplicate`` means the company already held
+    these bytes and the source was linked to that document instead of copied."""
+    import json as _json
+
+    from app.repositories.ingest import ingest_document
+
+    # A reader's own key holds the narrow ingest grant; a person needs the desk's upload grant.
+    await _ensure_subject_scope(ctx, "ingest_documents" if ctx.user is None
+                                else "upload_remove_documents", "Entity", entity_id)
+    try:
+        meta_d = _json.loads(meta) if meta else {}
+    except ValueError as exc:
+        raise ValidationAppError(f"meta is not valid JSON: {exc}") from None
+    out = await ingest_document(
+        ctx.session, ctx.tenant_id, ctx.actor, entity_id=entity_id, data=await file.read(),
+        filename=file.filename, content_type=file.content_type, kind=kind.strip().lower(),
+        source_ref=source_ref, item_key=item_key, account=account, section=section,
+        title=title, meta=meta_d if isinstance(meta_d, dict) else {})
+    return {"outcome": out["outcome"], "source_id": str(out["source_id"]),
+            "document": s.DocumentRead.model_validate(out["document"]).model_dump(mode="json")}
+
+
+@router.get("/v1/documents/duplicates", tags=["Documents"],
+            summary="Admin: documents whose bytes another live document of the company already holds")
+async def document_duplicates(ctx: RequestContext = Depends(get_context),
+                              limit: int = Query(default=200, ge=1, le=1000)) -> Any:
+    from app.repositories.ingest import duplicate_groups
+
+    if ctx.user is None or not ({"Admin", "Management"} & set(ctx.user.roles)):
+        raise ForbiddenError("Admin or Management only.")
+    groups = await duplicate_groups(ctx.session, ctx.tenant_id, limit=limit)
+    return {"groups": groups, "total": len(groups)}
+
+
 # Nested document + data-register routes for every subject type (matches ATLAS refType).
 _document_routes("leads", "Lead")
 _document_routes("deals", "Deal")

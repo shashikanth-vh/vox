@@ -21,8 +21,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from app.docs.classify import keep_reason, section_for
 from app.mail.extract import Extractor
-from app.mail.google import GoogleError, GoogleMail, TokenDeadError
+from app.mail.google import GoogleError, GoogleMail, TokenDeadError, decode_b64url
 from app.mail.match import Firm, Match, match_thread
 from app.mail.store import MailStore
 from app.mail.threads import PUBLIC_DOMAINS, Thread, parse_thread, skip_reason
@@ -36,6 +37,9 @@ SubjectFn = Callable[[str, str], Awaitable[tuple[str, str]]]
 FileFn = Callable[[str, str, dict[str, Any]], Awaitable[dict[str, Any]]]
 IntelFn = Callable[[str, str, dict[str, Any]], Awaitable[Any]]
 DomainFn = Callable[[str, str, str], Awaitable[None]]
+# (tenant, entity_id, bytes, filename, mime, fields) -> the Register's ingest answer
+IngestFn = Callable[[str, str, bytes, str, str, dict[str, Any]], Awaitable[dict[str, Any]]]
+DOC_OUTCOMES = ("new", "duplicate", "version", "seen", "left out", "failed")
 
 
 @dataclass
@@ -48,6 +52,8 @@ class MailConfig:
     min_confidence: float = 0.6
     queue_days: int = 60
     engine_concurrency: int = 4
+    attachments: bool = True             # file the attachments of filed conversations
+    attachment_backfill_threads: int = 300   # per pass, re-reading already-filed threads once
 
 
 class MailError(RuntimeError):
@@ -65,7 +71,8 @@ def _gmail_date(d: datetime) -> str:
 class MailReader:
     def __init__(self, store: MailStore, google: GoogleMail, extractor: Extractor,
                  firms: FirmsFn, subject: SubjectFn, file: FileFn, intel: IntelFn,
-                 config: MailConfig, tenants: list[str], *, add_domain: DomainFn | None = None) -> None:
+                 config: MailConfig, tenants: list[str], *, add_domain: DomainFn | None = None,
+                 ingest: IngestFn | None = None) -> None:
         self.store = store
         self.google = google
         self.extractor = extractor
@@ -74,6 +81,7 @@ class MailReader:
         self._file = file
         self._intel = intel
         self._add_domain = add_domain
+        self._ingest = ingest
         self.config = config
         self.tenants = [t.upper() for t in tenants]
         self.running: dict[str, asyncio.Task] = {}
@@ -99,6 +107,9 @@ class MailReader:
             "connected_at": time.time(), "since": since.isoformat() if since else None,
             "history_id": str(profile.get("historyId") or ""),
             "backfill": {"done": since is None, "page": None, "pages": 0, "threads": 0},
+            # A mailbox connected from this release on reads attachments in its first pass;
+            # only mailboxes connected before it need the one-time re-read.
+            "att_backfill": {"done": True, "page": None, "threads": 0},
             "status": "connected", "error": None, "last_run": None, "last_ok": None,
             "counts": {"seen": 0, "filed": 0, "queued": 0, "skipped": {}, "errors": 0},
         }
@@ -144,7 +155,8 @@ class MailReader:
         task = asyncio.current_task()
         if task is not None:
             self.running[key] = task
-        stats: dict[str, Any] = {"seen": 0, "filed": 0, "queued": 0, "skipped": {}, "errors": 0, "note": ""}
+        stats: dict[str, Any] = {"seen": 0, "filed": 0, "queued": 0, "skipped": {}, "errors": 0, "note": "",
+                                 "documents": {}}
         rec["last_run"] = time.time()
         try:
             refresh = self.store.open_token(rec["token"])
@@ -187,6 +199,9 @@ class MailReader:
                                        "attempt": n, "error": why})
             if len(thread_ids) > budget:
                 stats["note"] = f"{len(thread_ids) - budget} more threads wait for the next pass"
+            # 4. once per mailbox connected before attachments were read: go back over the
+            #    window and file the attachments of the conversations already filed.
+            await self._attachment_backfill(tenant, email, access, rec, firms, stats)
             if new_hist:
                 rec["history_id"] = new_hist
             rec["status"] = "connected" if rec["backfill"].get("done") else "backfill"
@@ -214,10 +229,14 @@ class MailReader:
                 c[k] = c.get(k, 0) + stats[k]
             for why, n in stats["skipped"].items():
                 c.setdefault("skipped", {})[why] = c["skipped"].get(why, 0) + n
+            cd = c.setdefault("documents", {})
+            for what, n in stats["documents"].items():
+                cd[what] = cd.get(what, 0) + n
             rec["last_pass"] = stats
             log.info("pulse_mail_pass", extra={"tenant": tenant, "mailbox": email, "seen": stats["seen"],
                                                "filed": stats["filed"], "queued": stats["queued"],
                                                "errors": stats["errors"], "skipped": stats["skipped"],
+                                               "documents": stats["documents"],
                                                "ok": rec.get("error") is None})
             self.store.put_mailbox(tenant, email, rec)
             self.store.expire_queue(tenant, self.config.queue_days)
@@ -264,7 +283,8 @@ class MailReader:
         return out
 
     async def _one_thread(self, tenant: str, mailbox: str, access: str, thread_id: str,
-                          firms: list[Firm], stats: dict[str, Any]) -> None:
+                          firms: list[Firm], stats: dict[str, Any], *,
+                          attachments_only: bool = False) -> None:
         raw = await self.google.thread(access, thread_id)
         t = parse_thread(raw)
         if t is None:
@@ -280,12 +300,22 @@ class MailReader:
             return
         known = self.store.conversation(tenant, key)
         last_rfc = t.last.message_id or ""
-        if known and known.get("last_message_id") == t.last.id and known.get("last_message_rfc") == last_rfc:
-            self._skip(stats, "already filed")
-            return
-        if known and known.get("last_message_rfc") and known.get("last_message_rfc") == last_rfc:
+        unchanged = bool(known and (
+            (known.get("last_message_id") == t.last.id and known.get("last_message_rfc") == last_rfc)
             # same conversation seen from another mailbox, nothing newer
-            self._skip(stats, "already filed")
+            or (known.get("last_message_rfc") and known.get("last_message_rfc") == last_rfc)))
+        if attachments_only and not (known and known.get("entity_id")):
+            self._skip(stats, "not filed")
+            return
+        if unchanged or attachments_only:
+            # Filed already. Its attachments may still be owed: filed before attachments
+            # were read, or a filing that could not finish them (retried here).
+            if (known and known.get("entity_id") and not known.get("attachments_done")
+                    and self.config.attachments and self._ingest is not None):
+                await self._attachments_of(tenant, mailbox, access, t, key,
+                                           self._firm(firms, known), stats)
+            else:
+                self._skip(stats, "already filed")
             return
         match = match_thread(t, firms, self.config.internal_domains)
         if known and known.get("entity_id"):
@@ -300,10 +330,107 @@ class MailReader:
             return
         await self.file_conversation(tenant, mailbox, t, match, known)
         stats["filed"] += 1
+        await self._attachments_of(tenant, mailbox, access, t, key, match.firm, stats)
 
     @staticmethod
     def _skip(stats: dict[str, Any], why: str) -> None:
         stats["skipped"][why] = stats["skipped"].get(why, 0) + 1
+
+    @staticmethod
+    def _firm(firms: list[Firm], known: dict[str, Any]) -> Firm:
+        return next((f for f in firms if f.id == known["entity_id"]), None) or Firm(
+            id=known["entity_id"], name=known.get("entity_name") or "")
+
+    # ------------------------------------------------------------------ attachments
+    @staticmethod
+    def attachment_ref(message_rfc: str, message_id: str, index: int, filename: str, size: int) -> str:
+        """One attachment's identity ACROSS mailboxes: the message's Message-ID (the
+        same in every recipient's box) and the part's position, name and size."""
+        msg = hashlib.sha256((message_rfc or message_id).strip().lower().encode()).hexdigest()[:24]
+        part = hashlib.sha256(f"{index}|{filename}|{size}".encode()).hexdigest()[:12]
+        return f"email:{msg}:{part}"
+
+    async def _attachments_of(self, tenant: str, mailbox: str, access: str, t: Thread, key: str,
+                              firm: Firm, stats: dict[str, Any]) -> None:
+        """File every kept attachment of a filed conversation through the Register's
+        ingest door. The Register keeps one copy per company; here we only avoid
+        fetching what has been handed over before."""
+        if not (self.config.attachments and self._ingest is not None):
+            return
+        docs = stats.setdefault("documents", {})
+        failures: list[str] = []
+        for m in t.messages:
+            for i, a in enumerate(m.attachments):
+                why = keep_reason(a.filename, a.mime, a.size, inline=a.inline)
+                if why:
+                    docs["left out"] = docs.get("left out", 0) + 1
+                    continue
+                ref = self.attachment_ref(m.message_id, m.id, i, a.filename, a.size)
+                if self.store.attachment_seen(tenant, ref):
+                    docs["seen"] = docs.get("seen", 0) + 1
+                    continue
+                try:
+                    content = (decode_b64url(a.data) if a.data
+                               else await self.google.attachment(access, m.id, a.attachment_id))
+                    if not content:
+                        raise MailError("Gmail returned no bytes")
+                    ans = await self._ingest(tenant, firm.id, content, a.filename,
+                                             a.mime or "application/octet-stream", {
+                        "kind": "email", "source_ref": ref, "account": mailbox,
+                        "section": section_for(a.filename),
+                        "meta": {"subject": t.subject, "from": m.sender.email,
+                                 "date": _iso(m.date), "mailbox": mailbox, "conversation": key}})
+                    outcome = str(ans.get("outcome") or "new")
+                    self.store.mark_attachment(tenant, ref, {
+                        "outcome": outcome, "doc": (ans.get("document") or {}).get("id"),
+                        "entity_id": firm.id, "at": time.time()})
+                    docs[outcome] = docs.get(outcome, 0) + 1
+                except TokenDeadError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - one file never sinks the others
+                    docs["failed"] = docs.get("failed", 0) + 1
+                    failures.append(f"{a.filename}: {type(exc).__name__}: {exc}"[:200])
+        known = self.store.conversation(tenant, key)
+        if known is not None:
+            known["attachments_done"] = not failures
+            self.store.put_conversation(tenant, key, known)
+        if failures:
+            # Raised AFTER the conversation is filed: the thread goes on the retry list,
+            # and the retry files only what is still owed (the rest is remembered).
+            raise MailError(f"{len(failures)} attachment(s) not filed: " + "; ".join(failures[:3]))
+
+    async def _attachment_backfill(self, tenant: str, email: str, access: str, rec: dict[str, Any],
+                                   firms: list[Firm], stats: dict[str, Any]) -> None:
+        if not (self.config.attachments and self._ingest is not None and rec.get("since")):
+            return
+        ab = rec.get("att_backfill")
+        if ab is None:          # connected before this release: owed one re-read
+            ab = rec["att_backfill"] = {"done": False, "page": None, "threads": 0}
+        if ab.get("done"):
+            return
+        q = f"after:{rec['since'].replace('-', '/')}"
+        budget = self.config.attachment_backfill_threads
+        while budget > 0:
+            ids, nxt = await self.google.list_threads(access, q, page_token=ab.get("page"),
+                                                      max_results=min(100, budget))
+            for tid in ids:
+                try:
+                    await self._one_thread(tenant, email, access, tid, firms, stats,
+                                           attachments_only=True)
+                except TokenDeadError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - a thread that fails is retried
+                    stats["errors"] += 1
+                    rec.setdefault("retry", {})[tid] = int(rec.get("retry", {}).get(tid, 0))
+                    log.warning("pulse_mail_attachments_failed",
+                                extra={"tenant": tenant, "mailbox": email, "thread_id": tid,
+                                       "error": f"{type(exc).__name__}: {exc}"[:300]})
+            budget -= len(ids)
+            ab["threads"] = int(ab.get("threads") or 0) + len(ids)
+            ab["page"] = nxt
+            if not nxt:
+                ab["done"] = True
+                break
 
     def _queue_entry(self, t: Thread, mailbox: str, match: Match | None) -> dict[str, Any]:
         outsiders = t.outsiders(self.config.internal_domains)
@@ -426,6 +553,9 @@ class MailReader:
                     break
         row = await self.file_conversation(tenant, entry["mailbox"], t,
                                            Match(firm, 1.0, f"attached by {by}"), None)
+        with contextlib.suppress(MailError):   # a file that fails is retried with the thread
+            await self._attachments_of(tenant, entry["mailbox"], access, t, t.key, firm,
+                                       {"documents": {}})
         self.store.save()
         return row
 

@@ -100,13 +100,19 @@ export function tokenSecondsLeft(idToken: string | undefined | null): number | n
  * token every time, so a reconnect after a revoke works too.
  */
 export async function requestGmailCode(clientId: string, loginHint?: string): Promise<string> {
+  return requestGoogleCode(clientId, 'https://www.googleapis.com/auth/gmail.readonly', loginHint);
+}
+
+/** The same consent popup for any read-only permission — Drive uses
+ *  `https://www.googleapis.com/auth/drive.readonly`. */
+export async function requestGoogleCode(clientId: string, scope: string, loginHint?: string): Promise<string> {
   await loadGis();
   const oauth2 = (window as any).google?.accounts?.oauth2;
   if (!oauth2?.initCodeClient) throw new Error('Google sign-in did not load the OAuth client.');
   return new Promise((resolve, reject) => {
     const client = oauth2.initCodeClient({
       client_id: clientId,
-      scope: 'https://www.googleapis.com/auth/gmail.readonly',
+      scope,
       ux_mode: 'popup',
       select_account: false,
       ...(loginHint ? { login_hint: loginHint, hint: loginHint } : {}),

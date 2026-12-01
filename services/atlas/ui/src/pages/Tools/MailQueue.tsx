@@ -4,7 +4,7 @@ import { Alert, Autocomplete, Box, Button, Checkbox, Chip, FormControlLabel, Pap
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../../auth/AuthContext';
 import { entitiesService } from '../../services/entitiesService';
-import { mailboxService, type QueueItem } from '../../services/mailboxService';
+import { driveService, mailboxService, type DriveFolder, type QueueItem } from '../../services/mailboxService';
 import { tokens } from '../../theme';
 
 type Pick = { entityId: string; label: string };
@@ -67,6 +67,8 @@ export default function MailQueue() {
   const items = queue || [];
   return (
     <Box>
+      <DriveFolders companies={companies} byId={byId} oversees={oversees}
+        onToast={(t) => setToast(t)} />
       <Typography sx={{ fontSize: 13, color: tokens.muted, mb: 1 }}>
         Conversations from connected mailboxes that could not be placed on a company. Pick the company and file it;
         with <b>remember the domain</b> ticked, the next mail from that address files by itself.
@@ -116,6 +118,88 @@ export default function MailQueue() {
       <Snackbar open={!!toast} autoHideDuration={5000} onClose={() => setToast(null)} anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}>
         <Alert severity={toast?.sev || 'success'} onClose={() => setToast(null)} sx={{ fontSize: 12.5 }}>{toast?.msg}</Alert>
       </Snackbar>
+    </Box>
+  );
+}
+
+/**
+ * Customer folders from connected Drives whose company the reader could not tell from
+ * the folder's name. Saying which company it is is remembered by folder id (renaming
+ * the folder later changes nothing) and the folder is read right away.
+ */
+function DriveFolders({ companies, byId, oversees, onToast }: {
+  companies: Pick[]; byId: Map<string, Pick>; oversees: boolean;
+  onToast: (t: { sev: 'success' | 'error'; msg: string }) => void;
+}) {
+  const qc = useQueryClient();
+  const [picks, setPicks] = useState<Record<string, Pick | null>>({});
+  const [busy, setBusy] = useState<string | null>(null);
+  const { data: folders = [] } = useQuery({
+    queryKey: ['drive', 'queue'],
+    queryFn: async () => { const r = await driveService.queue(); if (!r.ok) throw new Error(r.error); return r.data!.items; },
+    refetchInterval: 60_000,
+  });
+  if (folders.length === 0) return null;
+
+  const pickFor = (f: DriveFolder): Pick | null => {
+    if (f.folder_id in picks) return picks[f.folder_id];
+    return f.suggested ? (byId.get(f.suggested.entity_id) || { entityId: f.suggested.entity_id, label: f.suggested.name }) : null;
+  };
+  const map = async (f: DriveFolder) => {
+    const p = pickFor(f);
+    if (!p) return;
+    setBusy(f.folder_id);
+    const r = await driveService.map(f.folder_id, p.entityId);
+    setBusy(null);
+    if (!r.ok) { onToast({ sev: 'error', msg: r.error || 'Could not map the folder.' }); return; }
+    onToast({ sev: 'success', msg: `“${f.name}” is ${p.label}. Its files are being filed in the Data Register.` });
+    void qc.invalidateQueries({ queryKey: ['drive'] });
+  };
+  const ignore = async (f: DriveFolder) => {
+    setBusy(f.folder_id);
+    const r = await driveService.ignore(f.folder_id);
+    setBusy(null);
+    if (!r.ok) { onToast({ sev: 'error', msg: r.error || 'Could not ignore it.' }); return; }
+    void qc.invalidateQueries({ queryKey: ['drive', 'queue'] });
+  };
+
+  return (
+    <Box sx={{ mb: 2.5 }}>
+      <Typography sx={{ fontSize: 14, fontWeight: 700, mb: 0.5 }}>Drive folders waiting</Typography>
+      <Typography sx={{ fontSize: 13, color: tokens.muted, mb: 1 }}>
+        Customer folders whose company could not be told from the folder name. Say which company each one is —
+        once; it is remembered even if the folder is renamed. <b>Ignore</b> means the folder is never read.
+      </Typography>
+      <Stack spacing={1}>
+        {folders.map((f) => {
+          const p = pickFor(f);
+          return (
+            <Paper key={f.folder_id} variant="outlined" sx={{ p: 1.5, borderRadius: 2 }}>
+              <Stack direction="row" spacing={1} alignItems="baseline" flexWrap="wrap">
+                <Typography sx={{ fontSize: 14, fontWeight: 600 }}>📁 {f.name}</Typography>
+                <Typography sx={{ fontSize: 12, color: tokens.muted }}>
+                  {oversees ? `in ${f.owner}'s Drive` : 'in your Drive'}
+                  {f.link ? <> · <a href={f.link} target="_blank" rel="noreferrer">open in Drive</a></> : null}
+                </Typography>
+              </Stack>
+              {f.suggested && (
+                <Chip size="small" sx={{ mt: 0.75 }} variant="outlined" color="primary"
+                  label={`Reader's guess: ${f.suggested.name} (${f.suggested.how})`} />
+              )}
+              <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" sx={{ mt: 1 }}>
+                <Autocomplete size="small" sx={{ minWidth: 280, flex: 1 }} options={companies}
+                  value={p} isOptionEqualToValue={(a, b) => a.entityId === b.entityId}
+                  onChange={(_, v) => setPicks((s) => ({ ...s, [f.folder_id]: v }))}
+                  renderInput={(params) => <TextField {...params} label="Company" id={`driveq-company-${f.folder_id}`} />} />
+                <Button size="small" variant="contained" disabled={!p || busy === f.folder_id} onClick={() => map(f)}>
+                  {busy === f.folder_id ? 'Saving…' : 'This is the company'}
+                </Button>
+                <Button size="small" color="inherit" disabled={busy === f.folder_id} onClick={() => ignore(f)}>Ignore</Button>
+              </Stack>
+            </Paper>
+          );
+        })}
+      </Stack>
     </Box>
   );
 }

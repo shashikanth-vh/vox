@@ -41,6 +41,8 @@ from fastapi.responses import ORJSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import Settings, get_settings
+from app.drive import reader as driver
+from app.drive.google import GoogleDrive
 from app.mail import reader as mailr
 from app.mail.extract import ExtractError, Extractor
 from app.mail.google import GoogleError, GoogleMail, NotConfiguredError
@@ -210,11 +212,21 @@ def create_app() -> FastAPI:
         app.state.mail_reader = mailr.MailReader(
             app.state.mail_store, app.state.google_mail, app.state.mail_extractor,
             _mail_firms, _mail_subject, _mail_file, _mail_intel,
-            settings.mail_config(), settings.mail_tenant_list(), add_domain=_mail_add_domain)
+            settings.mail_config(), settings.mail_tenant_list(), add_domain=_mail_add_domain,
+            ingest=_ingest_document)
         app.state.mail_task = None
         if settings.mail_enabled:
             app.state.mail_task = asyncio.create_task(
                 app.state.mail_reader.loop(tick_seconds=settings.scheduler_tick_s))
+        # The Drive reader: same store, same Google client, its own permission.
+        app.state.google_drive = GoogleDrive()
+        app.state.drive_reader = driver.DriveReader(
+            app.state.mail_store, app.state.google_mail, app.state.google_drive, _mail_firms,
+            _ingest_document, settings.drive_config(), settings.mail_tenant_list())
+        app.state.drive_task = None
+        if settings.drive_enabled:
+            app.state.drive_task = asyncio.create_task(
+                app.state.drive_reader.loop(tick_seconds=settings.scheduler_tick_s))
         app.state.scheduler_task = None
         if settings.scheduler_enabled:
             app.state.scheduler_task = asyncio.create_task(
@@ -228,7 +240,7 @@ def create_app() -> FastAPI:
             "schedules": len(app.state.schedules.all()), "store_writable": writable})
         yield
         for task in (app.state.scheduler_task, app.state.monitor_task, app.state.mail_task,
-                     *app.state.monitor.running.values()):
+                     app.state.drive_task, *app.state.monitor.running.values()):
             if task is not None:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -237,6 +249,7 @@ def create_app() -> FastAPI:
         with contextlib.suppress(Exception):
             app.state.mail_store.save()
         await app.state.google_mail.aclose()
+        await app.state.google_drive.aclose()
         await app.state.mail_extractor.aclose()
         for client in app.state.register_clients.values():
             await client.aclose()
@@ -976,6 +989,13 @@ def create_app() -> FastAPI:
     async def _mail_file(tenant: str, key: str, payload: dict[str, Any]) -> dict[str, Any]:
         return await _tenant_client(app, tenant).create("interactions", payload, idempotency_key=key)
 
+    async def _ingest_document(tenant: str, entity_id: str, content: bytes, filename: str,
+                               mime: str, fields: dict[str, Any]) -> dict[str, Any]:
+        """Both readers' door into the Register: one copy per company (linked, versioned
+        or new — the Register decides)."""
+        return await _tenant_client(app, tenant).ingest_document(
+            entity_id, content, filename, content_type=mime, **fields)
+
     async def _mail_intel(tenant: str, key: str, row: dict[str, Any]) -> Any:
         return await _tenant_client(app, tenant).create("external-intelligence", row, idempotency_key=key)
 
@@ -1143,6 +1163,159 @@ def create_app() -> FastAPI:
                 "configured": reader.google.configured, "engine": reader.extractor.engine,
                 "store_ok": writable, "store_error": why,
                 "queue": len(reader.store.queue(tenant))}
+
+    # ------------------------------------------------------------------ the Drive reader
+    def _drive_refused(exc: Exception) -> ORJSONResponse:
+        status = 503 if isinstance(exc, NotConfiguredError) else 400
+        return ORJSONResponse(status_code=status, content={"ok": False, "message": str(exc)})
+
+    def _background(request: Request, coro: Any) -> None:
+        task = asyncio.create_task(coro)
+        request.app.state.background_runs.add(task)
+        task.add_done_callback(request.app.state.background_runs.discard)
+
+    @app.get("/v1/drive/me", tags=["Drive"], summary="The caller's Drive connection")
+    async def drive_me(request: Request, tenant: str = Depends(tenant_of),
+                       x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        email, _ = _caller(request)
+        if not email:
+            return ORJSONResponse(status_code=401, content={"ok": False, "message": "Sign in first."})
+        out = request.app.state.drive_reader.status(tenant, email)
+        out["enabled"] = settings.drive_enabled
+        out["client_id"] = settings.google_client_id
+        return out
+
+    @app.post("/v1/drive/connect", tags=["Drive"],
+              summary="Connect the caller's Drive with Google's consent code and the customers folder")
+    async def drive_connect(payload: dict, request: Request, tenant: str = Depends(tenant_of),
+                            x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        """``{"code": …, "folder": "<link of the folder holding one folder per customer>"}``."""
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        email, _ = _caller(request)
+        if not email:
+            return ORJSONResponse(status_code=401, content={"ok": False, "message": "Sign in first."})
+        if not settings.drive_enabled:
+            return ORJSONResponse(status_code=503, content={
+                "ok": False, "message": "The Drive reader is off on this server."})
+        code = str(payload.get("code") or "").strip()
+        if not code:
+            return ORJSONResponse(status_code=422, content={"ok": False, "message": "No consent code."})
+        dr: driver.DriveReader = request.app.state.drive_reader
+        try:
+            status = await dr.connect(tenant, email, code, str(payload.get("folder") or ""),
+                                      display_name=str(payload.get("name") or ""))
+        except (GoogleError, driver.DriveError) as exc:
+            return _drive_refused(exc)
+        _background(request, dr.run_drive(tenant, email))
+        return {"ok": True, **status}
+
+    @app.post("/v1/drive/folder", tags=["Drive"], summary="Change the caller's customers folder")
+    async def drive_folder(payload: dict, request: Request, tenant: str = Depends(tenant_of),
+                           x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        email, _ = _caller(request)
+        if not email:
+            return ORJSONResponse(status_code=401, content={"ok": False, "message": "Sign in first."})
+        dr: driver.DriveReader = request.app.state.drive_reader
+        try:
+            status = await dr.set_folder(tenant, email, str(payload.get("folder") or ""))
+        except (GoogleError, driver.DriveError) as exc:
+            return _drive_refused(exc)
+        _background(request, dr.run_drive(tenant, email))
+        return {"ok": True, **status}
+
+    @app.post("/v1/drive/disconnect", tags=["Drive"], summary="Forget the caller's Drive token")
+    async def drive_disconnect(request: Request, tenant: str = Depends(tenant_of),
+                               x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        email, _ = _caller(request)
+        if not email:
+            return ORJSONResponse(status_code=401, content={"ok": False, "message": "Sign in first."})
+        return {"ok": True, "disconnected": request.app.state.drive_reader.disconnect(tenant, email)}
+
+    @app.post("/v1/drive/read-now", tags=["Drive"], summary="Read the caller's Drive now (background)")
+    async def drive_read_now(request: Request, tenant: str = Depends(tenant_of),
+                             x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        email, _ = _caller(request)
+        if not email:
+            return ORJSONResponse(status_code=401, content={"ok": False, "message": "Sign in first."})
+        dr: driver.DriveReader = request.app.state.drive_reader
+        if email not in dr.drives(tenant):
+            return ORJSONResponse(status_code=404, content={"ok": False, "message": "Drive not connected."})
+        _background(request, dr.run_drive(tenant, email))
+        return ORJSONResponse(status_code=202, content={"ok": True, "started": True})
+
+    @app.get("/v1/drive/queue", tags=["Drive"],
+             summary="Customer folders waiting for a person to say which company they are")
+    async def drive_queue(request: Request, tenant: str = Depends(tenant_of),
+                          x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        """The caller's own folders; Admin and Management see everyone's."""
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        email, roles = _caller(request)
+        if not email:
+            return ORJSONResponse(status_code=401, content={"ok": False, "message": "Sign in first."})
+        items = request.app.state.drive_reader.queue(tenant, owner=None if _oversees(roles) else email)
+        return {"items": items, "total": len(items)}
+
+    @app.post("/v1/drive/queue/map", tags=["Drive"], summary="Say which company a customer folder is")
+    async def drive_map(payload: dict, request: Request, tenant: str = Depends(tenant_of),
+                        x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        """``{"folder_id": …, "entity_id": …}`` — remembered by folder id, then the folder
+        is read right away."""
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        email, roles = _caller(request)
+        if not email:
+            return ORJSONResponse(status_code=401, content={"ok": False, "message": "Sign in first."})
+        dr: driver.DriveReader = request.app.state.drive_reader
+        fid = str(payload.get("folder_id") or "")
+        entry = dr._sec(tenant, "drive_queue").get(fid)  # noqa: SLF001 - the route's own reader
+        if entry is None:
+            return ORJSONResponse(status_code=404, content={"ok": False, "message": "Not waiting any more."})
+        if entry.get("owner") != email and not _oversees(roles):
+            return ORJSONResponse(status_code=403, content={"ok": False, "message": "Not your folder."})
+        try:
+            entry = await dr.map_folder(tenant, fid, str(payload.get("entity_id") or ""), by=email)
+        except (driver.DriveError, RegisterError) as exc:
+            return _drive_refused(exc)
+        if entry.get("owner") in dr.drives(tenant):
+            _background(request, dr.run_drive(tenant, entry["owner"]))
+        return {"ok": True}
+
+    @app.post("/v1/drive/queue/ignore", tags=["Drive"], summary="Never read this folder")
+    async def drive_ignore(payload: dict, request: Request, tenant: str = Depends(tenant_of),
+                           x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        email, roles = _caller(request)
+        if not email:
+            return ORJSONResponse(status_code=401, content={"ok": False, "message": "Sign in first."})
+        dr: driver.DriveReader = request.app.state.drive_reader
+        fid = str(payload.get("folder_id") or "")
+        entry = dr._sec(tenant, "drive_queue").get(fid)  # noqa: SLF001
+        if entry is not None and entry.get("owner") != email and not _oversees(roles):
+            return ORJSONResponse(status_code=403, content={"ok": False, "message": "Not your folder."})
+        return {"ok": True, "ignored": dr.ignore_folder(tenant, fid)}
+
+    @app.get("/v1/drive/coverage", tags=["Drive"], summary="Admin: every connected Drive and its state")
+    async def drive_coverage(request: Request, tenant: str = Depends(tenant_of),
+                             x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        _, roles = _caller(request)
+        if not _oversees(roles):
+            return ORJSONResponse(status_code=403, content={"ok": False, "message": "Admin or Management only."})
+        dr: driver.DriveReader = request.app.state.drive_reader
+        return {"items": dr.coverage(tenant), "enabled": settings.drive_enabled,
+                "configured": dr.google.configured, "queue": len(dr.queue(tenant))}
 
     return app
 

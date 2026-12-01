@@ -38,11 +38,11 @@ class _Plan:
     """A prepared request — pure data, shared by the async client and sync facade."""
 
     __slots__ = ("method", "path", "params", "json", "idempotency_key", "if_match",
-                 "request_id", "idempotent_write", "extra_headers")
+                 "request_id", "idempotent_write", "extra_headers", "files", "data")
 
     def __init__(self, method: str, path: str, *, params=None, json=None,
                  idempotency_key=None, if_match=None, request_id=None,
-                 extra_headers=None) -> None:
+                 extra_headers=None, files=None, data=None, retry_safe=False) -> None:
         self.method = method.upper()
         self.path = path
         self.params = params
@@ -50,7 +50,11 @@ class _Plan:
         self.idempotency_key = idempotency_key
         self.if_match = if_match
         self.request_id = prepare_request_id(request_id)
-        self.idempotent_write = bool(idempotency_key or if_match)
+        self.idempotent_write = bool(idempotency_key or if_match or retry_safe)
+        # A multipart body (file uploads): ``files`` for the parts, ``data`` for the form
+        # fields. ``retry_safe`` marks a write the server deduplicates by its own key.
+        self.files = files
+        self.data = data
         # Per-call header overrides (e.g. attributing a conversion to the human approver
         # via X-Actor) — merged AFTER the config defaults so they win.
         self.extra_headers = extra_headers
@@ -113,6 +117,7 @@ class AsyncRegisterClient:
             try:
                 resp = await self._client.request(
                     plan.method, plan.path, params=plan.params, json=plan.json, headers=headers,
+                    files=plan.files, data=plan.data,
                 )
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 if attempt < cfg.retry_max_attempts and should_retry(
@@ -142,6 +147,29 @@ class AsyncRegisterClient:
         key = idempotency_key or (new_idempotency_key() if self.config.auto_idempotency else None)
         return await self._send(_Plan("POST", f"/v1/{resource}", json=data,
                                       idempotency_key=key, request_id=request_id))
+
+    async def ingest_document(self, entity_id: str, content: bytes, filename: str, *,
+                              content_type: str | None, kind: str, source_ref: str,
+                              item_key: str | None = None, account: str | None = None,
+                              section: str | None = None, title: str | None = None,
+                              meta: dict | None = None, request_id: str | None = None) -> dict:
+        """Hand a found file to the Register's ingest door (one copy per company).
+        Answers ``{"outcome": "new" | "duplicate" | "version" | "seen", "document": …}``.
+        Safe to retry: the Register recognises the same ``source_ref`` and answers 'seen'."""
+        import json as _json
+
+        form = {"kind": kind, "source_ref": source_ref}
+        for k, v in (("item_key", item_key), ("account", account), ("section", section),
+                     ("title", title)):
+            if v:
+                form[k] = v
+        if meta:
+            form["meta"] = _json.dumps(meta, default=str)
+        return await self._send(_Plan(
+            "POST", f"/v1/entities/{entity_id}/documents/ingest", request_id=request_id,
+            files={"file": (filename or "document", content,
+                            content_type or "application/octet-stream")},
+            data=form, retry_safe=True))
 
     async def get(self, resource: str, obj_id: str, *, include_deleted: bool = False,
                   request_id: str | None = None) -> dict:

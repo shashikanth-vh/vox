@@ -10,6 +10,7 @@ from app.models.sanction import CamReport, CamTurn, SanctionTerms
 from app.models.cpcs import CpcsChecklist
 from app.models.deals import Deal, Lead
 from app.models.decisions import WorkflowDecision, WorkflowDecisionOutbox
+from app.models.document_sources import DocumentSource
 from app.models.documents import Document, DocumentChecklistItem
 from app.models.evidence import GovernanceEvidence, GovernanceEvidenceStatus
 from app.models.interactions import Interaction
@@ -61,6 +62,7 @@ __all__ = [
     "Deal",
     "Document",
     "DocumentChecklistItem",
+    "DocumentSource",
     "Interaction",
     "LendingTracker",
     "SyndicationTracker",

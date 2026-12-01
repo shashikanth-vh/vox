@@ -47,6 +47,18 @@ class Party:
 
 
 @dataclass
+class Attachment:
+    """A file on a message, as Gmail describes it. The bytes are fetched only when the
+    reader decides to keep it (``attachment_id``), unless Gmail sent them inline."""
+    filename: str
+    mime: str
+    size: int
+    attachment_id: str = ""
+    data: str = ""              # base64url, when Gmail included the bytes in the part
+    inline: bool = False        # Content-Disposition inline / has a Content-ID (a logo)
+
+
+@dataclass
 class Message:
     id: str
     message_id: str          # the RFC Message-ID header (identity across mailboxes)
@@ -58,6 +70,7 @@ class Message:
     text: str                # this message's own words, quoted history removed
     labels: list[str] = field(default_factory=list)
     automated: bool = False
+    attachments: list[Attachment] = field(default_factory=list)
 
 
 @dataclass
@@ -110,7 +123,11 @@ class Thread:
         parts = []
         for m in self.messages:
             who = m.sender.name or m.sender.email
-            parts.append(f"[{m.date.strftime('%Y-%m-%d %H:%M')}] {who} <{m.sender.email}>:\n{m.text.strip()}")
+            body = m.text.strip()
+            if m.attachments:
+                body = (body + "\n" if body else "") + "[attached: " + ", ".join(
+                    a.filename for a in m.attachments if not a.inline)[:400] + "]"
+            parts.append(f"[{m.date.strftime('%Y-%m-%d %H:%M')}] {who} <{m.sender.email}>:\n{body}")
         full = "\n\n".join(parts)
         if len(full) <= max_chars:
             return full
@@ -167,6 +184,29 @@ def _body(payload: dict[str, Any]) -> str:
     if html:
         return html_to_text("\n".join(html))
     return str(payload.get("snippet") or "")
+
+
+def _attachments(payload: dict[str, Any]) -> list[Attachment]:
+    """Every part that carries a file name — the message's attachments."""
+    out: list[Attachment] = []
+
+    def walk(part: dict[str, Any]) -> None:
+        name = str(part.get("filename") or "").strip()
+        body = part.get("body") or {}
+        if name and (body.get("attachmentId") or body.get("data")):
+            h = _headers(part)
+            disp = h.get("content-disposition", "").lower()
+            out.append(Attachment(
+                filename=name, mime=str(part.get("mimeType") or ""),
+                size=int(body.get("size") or 0), attachment_id=str(body.get("attachmentId") or ""),
+                data=str(body.get("data") or "") if not body.get("attachmentId") else "",
+                inline=disp.startswith("inline") or (bool(h.get("content-id"))
+                                                     and not disp.startswith("attachment"))))
+        for sub in part.get("parts") or []:
+            walk(sub)
+
+    walk(payload)
+    return out
 
 
 def html_to_text(html: str) -> str:
@@ -235,7 +275,7 @@ def parse_thread(raw: dict[str, Any]) -> Thread | None:
             sender=sender, to=_parties(h.get("to", "")), cc=_parties(h.get("cc", "")),
             date=_when(h, m.get("internalDate")), subject=h.get("subject", ""),
             text=text, labels=[str(x) for x in (m.get("labelIds") or [])],
-            automated=is_automated(sender, h)))
+            automated=is_automated(sender, h), attachments=_attachments(payload)))
     messages = [m for m in messages if m.sender.email]
     if not messages:
         return None
@@ -258,6 +298,7 @@ def skip_reason(t: Thread, internal_domains: set[str], excluded_labels: set[str]
         return "automated sender"
     if not t.outsiders(internal_domains):
         return "internal only"
-    if not any(m.text.strip() for m in human):
+    # A mail that only carries a file ("PFA the audited financials") is still a conversation.
+    if not any(m.text.strip() or any(not a.inline for a in m.attachments) for m in human):
         return "no text"
     return None

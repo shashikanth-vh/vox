@@ -25,6 +25,7 @@ log = logging.getLogger("pulse.mail")
 
 QUEUE_MAX = 2000               # per tenant; oldest entries fall off first
 CONVERSATION_MEMORY_MAX = 50_000
+ATTACHMENT_MEMORY_MAX = 200_000  # attachment refs already handed to the Register
 
 
 class MailStoreError(RuntimeError):
@@ -117,6 +118,7 @@ class MailStore:
             t.setdefault("queue", {})          # conversation key -> waiting for a person
             t.setdefault("ignored", {})        # conversation key -> when
             t.setdefault("run", {})
+            t.setdefault("attachments", {})    # attachment ref -> what the Register made of it
             return t
 
     def mailbox(self, tenant: str, email: str) -> dict[str, Any] | None:
@@ -147,6 +149,21 @@ class MailStore:
                 oldest = sorted(convs, key=lambda k: convs[k].get("filed_at", 0))
                 for k in oldest[: len(convs) - CONVERSATION_MEMORY_MAX]:
                     del convs[k]
+
+    def attachment_seen(self, tenant: str, ref: str) -> bool:
+        with self._lock:
+            return ref in self.tenant(tenant)["attachments"]
+
+    def mark_attachment(self, tenant: str, ref: str, record: dict[str, Any]) -> None:
+        """Remembered so the next mailbox holding the same message does not fetch the
+        file again. Losing this memory costs only a download: the Register answers
+        'seen' for a source it already holds."""
+        with self._lock:
+            atts = self.tenant(tenant)["attachments"]
+            atts[ref] = record
+            if len(atts) > ATTACHMENT_MEMORY_MAX:
+                for k in list(atts)[: len(atts) - ATTACHMENT_MEMORY_MAX]:
+                    del atts[k]
 
     def queue(self, tenant: str) -> dict[str, dict[str, Any]]:
         with self._lock:
