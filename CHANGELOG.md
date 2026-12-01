@@ -6,6 +6,20 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **The readers follow Kannan's brief v2 (28 Nov 2026).** Left out: Evam's fee
+  records, multi-customer trackers (collections MIS, portfolio and pipeline reports),
+  PRISM's own mail, calendar replies, conversations of nothing but chasers and
+  acknowledgements, and — when Evam sent them — our fee invoices and PRISM draft CAMs
+  (`PULSE_MAIL_EXCLUDE_SUBJECTS` adds a rule). Masked in all that is kept from mail:
+  account numbers (last 4 kept), Aadhaar, OTPs, passwords. Google Drive links in a filed
+  conversation are opened with the mailbox owner's Drive connection and filed as Drive
+  items (one identity with the Drive reader); SharePoint, OneDrive, Zoho WorkDrive,
+  Dropbox and unshared Drive links go on a **Fetch list** (Tools → Mail review queue),
+  Drive ones retried every six hours. The Drive reader finds company folders inside
+  containers and groups ("01 Customer Groups / Srichakra / Srichakra Polymers"), skips
+  logs, prospect lists and pending piles, takes more than one folder per person, and
+  maps Kannan's 13 folders per company to the Data Register's folders.
+
 - **Two sources feed one Data Register — e-mail attachments and each analyst's Drive —
   with one copy per company.** The mailbox reader now files the attachments of every
   conversation it files (documents, zips kept whole, attached images; logos, small

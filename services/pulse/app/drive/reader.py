@@ -25,13 +25,15 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
 from app.docs.classify import keep_reason, section_for
-from app.drive.google import EXPORTS, FOLDER, SCOPE, SHORTCUT, GoogleDrive, folder_id_from
+from app.drive.google import (EXPORTS, FOLDER, SCOPE, SHORTCUT, GoogleDrive, folder_id_from,
+                              version_of)
 from app.mail.google import GoogleError, GoogleMail, TokenDeadError
 from app.mail.match import _CORP_RX, Firm, Match, _norm, _short_names
 from app.mail.store import MailStore
@@ -52,6 +54,18 @@ class DriveConfig:
 
 class DriveError(RuntimeError):
     pass
+
+
+# Folders that are not customers: the register's own logs, prospect lists (many
+# customers in one sheet), the unidentified pile, archives and templates.
+SKIP_RX = re.compile(r"\bregister\b|processing logs?|prospect lists?|pending identification|"
+                     r"\breview\b|\barchives?\b|\btemplates?\b|\bformats?\b|^\s*_|\bold\b|"
+                     r"\btrash\b|\bpersonal\b", re.I)
+# Folders that HOLD customers rather than being one ("01 Customer Groups",
+# "02 Standalone Companies", "03 Asset Markets Transactions", "Clients", …).
+CONTAINER_RX = re.compile(r"\b(customer groups?|customers|clients|standalone|companies|groups|"
+                          r"asset markets?|transactions|deals|prospects|portfolio|borrowers|"
+                          r"live cases|closed cases)\b", re.I)
 
 
 def match_folder(name: str, firms: list[Firm]) -> Match | None:
@@ -88,11 +102,7 @@ def match_folder(name: str, firms: list[Firm]) -> Match | None:
     return best[1]
 
 
-def _version(item: dict[str, Any]) -> str:
-    """What changes when the file changes: its checksum (uploaded files), else Drive's
-    own version counter (Google Docs and friends have no checksum)."""
-    return str(item.get("md5Checksum") or (f"v{item['version']}" if item.get("version") else "")
-               or item.get("modifiedTime") or "")
+_version = version_of
 
 
 class DriveReader:
@@ -145,7 +155,8 @@ class DriveReader:
         root = await self._resolve_root(access, folder)
         self.drives(tenant)[email] = {
             "email": email, "name": display_name, "token": self.store.seal(str(tokens["refresh_token"])),
-            "connected_at": time.time(), "root": root, "status": "connected", "error": None,
+            "connected_at": time.time(), "root": root, "roots": [root], "status": "connected",
+            "error": None,
             "last_run": None, "last_ok": None,
             "counts": {"files": 0, "documents": {}, "skipped": {}, "errors": 0},
         }
@@ -158,7 +169,40 @@ class DriveReader:
         if rec is None:
             raise DriveError("Drive not connected.")
         access = await self.google.access_token(self.store.open_token(rec["token"]) or "")
-        rec["root"] = await self._resolve_root(access, folder)
+        root = await self._resolve_root(access, folder)
+        rec["root"], rec["roots"] = root, [root]
+        self.store.save()
+        return self.status(tenant, email)
+
+    @staticmethod
+    def roots_of(rec: dict[str, Any]) -> list[dict[str, Any]]:
+        return list(rec.get("roots") or ([rec["root"]] if rec.get("root") else []))
+
+    async def add_folder(self, tenant: str, email: str, folder: str) -> dict[str, Any]:
+        """Another folder of customers (a second Shared Drive, a team's intake folder)."""
+        rec = self.drives(tenant).get(email.lower())
+        if rec is None:
+            raise DriveError("Drive not connected.")
+        access = await self.google.access_token(self.store.open_token(rec["token"]) or "")
+        root = await self._resolve_root(access, folder)
+        roots = self.roots_of(rec)
+        if any(r["id"] == root["id"] for r in roots):
+            raise DriveError(f"\u201c{root['name']}\u201d is already being read.")
+        if len(roots) >= 10:
+            raise DriveError("At most 10 folders per person.")
+        rec["roots"] = [*roots, root]
+        rec["root"] = rec["roots"][0]
+        self.store.save()
+        return self.status(tenant, email)
+
+    def remove_folder(self, tenant: str, email: str, folder_id: str) -> dict[str, Any]:
+        rec = self.drives(tenant).get(email.lower())
+        if rec is None:
+            raise DriveError("Drive not connected.")
+        roots = [r for r in self.roots_of(rec) if r["id"] != folder_id]
+        if not roots:
+            raise DriveError("Keep at least one folder, or disconnect Drive.")
+        rec["roots"], rec["root"] = roots, roots[0]
         self.store.save()
         return self.status(tenant, email)
 
@@ -205,17 +249,10 @@ class DriveReader:
                 raise TokenDeadError("stored token unreadable")
             access = await self.google.access_token(refresh)
             firms = await self._firms(tenant)
-            root = rec["root"]
             budget = [self.config.max_files_per_run]
-            for item in await self.drive.children(access, root["id"], drive_id=root.get("drive_id")):
-                if item.get("mimeType") != FOLDER:
-                    continue
-                stats["folders"] += 1
-                mapping = self._mapping(tenant, email, item, firms, stats)
-                if mapping is None:
-                    continue
-                stats["mapped"] += 1
-                await self._walk(tenant, email, access, root, item, mapping, budget, stats)
+            for root in self.roots_of(rec):
+                await self._customers_in(tenant, email, access, root, root["id"], [], 0, firms,
+                                         budget, stats)
             if budget[0] <= 0:
                 stats["note"] = "More files wait for the next pass."
             rec["status"] = "connected"
@@ -256,29 +293,77 @@ class DriveReader:
             self.running.pop(key, None)
         return stats
 
-    def _mapping(self, tenant: str, owner: str, item: dict[str, Any], firms: list[Firm],
-                 stats: dict[str, Any]) -> dict[str, Any] | None:
-        fid = item["id"]
-        if fid in self._sec(tenant, "drive_ignored"):
-            stats["skipped"]["ignored folder"] = stats["skipped"].get("ignored folder", 0) + 1
-            return None
+    async def _customers_in(self, tenant: str, owner: str, access: str, root: dict[str, Any],
+                            folder_id: str, trail: list[str], level: int, firms: list[Firm],
+                            budget: list[int], stats: dict[str, Any]) -> None:
+        """Each folder here is a customer (matched or waiting), a folder that HOLDS
+        customers (a "Customer Groups" container, or a group whose subfolders are its
+        companies) — read one level down, up to two levels — or not a customer at all."""
+        for item in await self.drive.children(access, folder_id, drive_id=root.get("drive_id")):
+            if item.get("mimeType") != FOLDER:
+                continue
+            name = str(item.get("name") or "")
+            if item["id"] in self._sec(tenant, "drive_ignored"):
+                self._skip(stats, "ignored folder")
+                continue
+            if SKIP_RX.search(name) and item["id"] not in self._sec(tenant, "drive_folders"):
+                self._skip(stats, "not a customer folder")
+                continue
+            maps = self._sec(tenant, "drive_folders")
+            if item["id"] in maps:
+                stats["folders"] += 1
+                stats["mapped"] += 1
+                await self._walk(tenant, owner, access, root, {**item, "_trail": trail},
+                                 maps[item["id"]], budget, stats)
+                continue
+            m = match_folder(name, firms)
+            exact = m is not None and m.confidence >= 0.95
+            # A group is often named after its flagship ("Srichakra" holds "Srichakra
+            # Polymers"): unless the name IS a company's, a folder holding company
+            # folders is read as a group, not filed as one company.
+            if level < 2 and not exact and (CONTAINER_RX.search(name) or await self._holds_customers(
+                    tenant, access, root, item, firms)):
+                stats["groups"] = stats.get("groups", 0) + 1
+                await self._customers_in(tenant, owner, access, root, item["id"], [*trail, name],
+                                         level + 1, firms, budget, stats)
+                continue
+            if m is not None and m.confidence >= self.config.min_confidence:
+                maps[item["id"]] = {"entity_id": m.firm.id, "entity_name": m.firm.name,
+                                    "name": name, "how": m.how, "by": "auto", "at": time.time()}
+                self._sec(tenant, "drive_queue").pop(item["id"], None)
+                stats["folders"] += 1
+                stats["mapped"] += 1
+                await self._walk(tenant, owner, access, root, {**item, "_trail": trail},
+                                 maps[item["id"]], budget, stats)
+                continue
+            stats["folders"] += 1
+            self._wait(tenant, owner, item, trail, m, stats)
+
+    async def _holds_customers(self, tenant: str, access: str, root: dict[str, Any],
+                               item: dict[str, Any], firms: list[Firm]) -> bool:
+        """A group folder: at least one of its subfolders is a known or matching company."""
         maps = self._sec(tenant, "drive_folders")
-        if fid in maps:
-            return maps[fid]
-        m = match_folder(str(item.get("name") or ""), firms)
-        if m is not None and m.confidence >= self.config.min_confidence:
-            maps[fid] = {"entity_id": m.firm.id, "entity_name": m.firm.name,
-                         "name": item.get("name"), "how": m.how, "by": "auto", "at": time.time()}
-            self._sec(tenant, "drive_queue").pop(fid, None)
-            return maps[fid]
+        for child in await self.drive.children(access, item["id"], drive_id=root.get("drive_id")):
+            if child.get("mimeType") != FOLDER:
+                continue
+            if child["id"] in maps:
+                return True
+            m = match_folder(str(child.get("name") or ""), firms)
+            if m is not None and m.confidence >= 0.95:
+                return True
+        return False
+
+    def _wait(self, tenant: str, owner: str, item: dict[str, Any], trail: list[str],
+              m: Match | None, stats: dict[str, Any]) -> None:
         q = self._sec(tenant, "drive_queue")
+        fid = item["id"]
         if fid not in q:
             q[fid] = {"folder_id": fid, "name": item.get("name") or "", "owner": owner,
+                      "path": "/".join([*trail, str(item.get("name") or "")]),
                       "link": item.get("webViewLink"), "queued_at": time.time(),
                       "suggested": ({"entity_id": m.firm.id, "name": m.firm.name,
                                      "confidence": m.confidence, "how": m.how} if m else None)}
         stats["waiting"] += 1
-        return None
 
     async def _walk(self, tenant: str, owner: str, access: str, root: dict[str, Any],
                     folder: dict[str, Any], mapping: dict[str, Any], budget: list[int],
@@ -334,7 +419,8 @@ class DriveReader:
             content, fname, fmime = await self.drive.content(access, item)
             if not content:
                 raise DriveError("Drive returned no bytes")
-            where = "/".join(x for x in (root.get("name"), folder.get("name"), *path) if x)
+            where = "/".join(x for x in (root.get("name"), *(folder.get("_trail") or []),
+                                         folder.get("name"), *path) if x)
             ans = await self._ingest(tenant, mapping["entity_id"], content, fname, fmime, {
                 "kind": "drive", "source_ref": f"drive:{item['id']}:{version}"[:300],
                 "item_key": f"drive:{item['id']}", "account": owner,

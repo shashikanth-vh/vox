@@ -36,6 +36,19 @@ _RULES: list[tuple[str, str]] = [
 ]
 _COMPILED = [(k, re.compile(rx, re.I)) for k, rx in _RULES]
 
+# Drive subfolder names that are a filing scheme of their own — Kannan's 13 folders per
+# company (brief v2, 28 Nov 2026). Read before the generic words: "10 Sanctions,
+# Agreements & Disbursements" is Evam's deal, not an existing lender's sanction.
+_FOLDER_RULES: list[tuple[str | None, re.Pattern[str]]] = [(k, re.compile(rx, re.I)) for k, rx in [
+    ("kyc", r"company kyc|corporate documents|promoters?\s*(and|&)\s*management"),
+    ("deal", r"business\s*(and|&)\s*operations|funding requests?|credit appraisal|"
+             r"sanctions?,?\s*agreements|disbursements?"),
+    ("fin", r"financial statements|analyst workings?"),
+    ("bank", r"banking\s*(and|&)\s*existing|monitoring\s*(and|&)\s*collections?"),
+    ("proj", r"projects?,?\s*assets"),
+    (None, r"general correspondence|meetings?\s*(and|&)?\s*meeting records|^\s*\d*\s*meetings?\b"),
+]]
+
 
 def _clean(s: str) -> str:
     return re.sub(r"[_\-.]+", " ", s or "").lower()
@@ -46,9 +59,16 @@ def section_for(filename: str, folders: list[str] | None = None) -> str | None:
     under the company's folder, outermost first — the innermost that says something
     wins over the file name."""
     for name in reversed(folders or []):
-        hit = _match(_clean(name))
-        if hit:
-            return hit
+        cleaned = _clean(name)
+        for key, rx in _FOLDER_RULES:
+            if rx.search(cleaned):
+                if key is not None:
+                    return key
+                break          # a folder that names no section: the file name decides
+        else:
+            hit = _match(cleaned)
+            if hit:
+                return hit
     stem = re.sub(r"\.[a-z0-9]{1,6}$", "", filename or "", flags=re.I)
     return _match(_clean(stem))
 
@@ -96,3 +116,23 @@ def keep_reason(filename: str, mime: str, size: int, *, inline: bool = False) ->
     if ext in DOC_EXT:
         return None
     return "not a document"
+
+
+# Evam's own papers that ride on a customer thread (Kannan, 28 Nov 2026): our fee
+# invoices and fee notes, and PRISM's draft CAMs. Only when WE sent them — a customer's
+# own invoices are its business data.
+_EVAM_FEE_RX = re.compile(r"(tax\s*)?invoice|proforma|fee\s*(note|letter|request|schedule)|"
+                          r"\bfees?\b.*\b(evam|advisory|retainer)\b|retainer", re.I)
+_DRAFT_CAM_RX = re.compile(r"\bcam\b.*\bdraft\b|\bdraft\b.*\bcam\b|prism.{0,10}cam", re.I)
+
+
+def evam_own_reason(filename: str, *, from_us: bool) -> str | None:
+    """None = file it. Else why it is Evam's own paper, not the customer's."""
+    if not from_us:
+        return None
+    stem = _clean(re.sub(r"\.[a-z0-9]{1,6}$", "", filename or "", flags=re.I))
+    if _DRAFT_CAM_RX.search(stem):
+        return "PRISM draft CAM"
+    if _EVAM_FEE_RX.search(stem):
+        return "Evam fee record"
+    return None

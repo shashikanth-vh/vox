@@ -108,6 +108,46 @@ hour:
   version** of its document (the old one is kept as superseded). A file deleted from
   Drive stays in the register.
 
+## What is left out, and what is masked (release 371)
+
+From Kannan's brief v2 (28 Nov 2026), on top of the rules above:
+
+* **Left out by subject:** Evam's fee records (fee invoices, requests, pipelines),
+  multi-customer trackers (collections MIS, portfolio reports, deal / pipeline
+  trackers), PRISM's own mail (digests, notifications), calendar replies. An extra
+  regex can be added with `PULSE_MAIL_EXCLUDE_SUBJECTS`.
+* **Left out when it says nothing new:** a conversation whose every message is a
+  short chaser, acknowledgement or thank-you with no file.
+* **Attachments left out:** Evam's own fee invoices and PRISM draft CAMs — only when
+  WE sent them; a customer's own invoices are its data.
+* **Masked** in everything kept from a mail (the interaction, the extracted fields, the
+  review queue): bank account numbers (last 4 digits kept), Aadhaar numbers, OTPs and
+  passwords. Amounts are not touched.
+
+## Links in mail, and the Fetch list
+
+A filed conversation that links to a **Google Drive** file or folder (a data room) has
+it opened with the Drive connection of the person whose mailbox it is, and the files are
+filed like attachments — as Drive items, so the Drive reader and the mailbox reader agree
+on their identity and never file one twice. Links PRISM cannot open — **SharePoint,
+OneDrive, Zoho WorkDrive, Dropbox, WeTransfer, Box, Read AI / Otter reports** — and Drive
+links that are not shared with the mailbox owner, or whose owner has not connected Drive,
+go on the **Fetch list** (Tools → Mail review queue): company, service, who sent it and
+why it could not be opened. Someone asks the sender for the file and dismisses the line.
+Drive items on the list are tried again every six hours.
+
+## Drive folders laid out by group
+
+The Drive reader finds the company folders under each folder a person names, however
+they are grouped: a folder whose name is a container ("01 Customer Groups", "02
+Standalone Companies", "03 Asset Markets Transactions", "Clients") or a group holding
+company folders ("Srichakra" → "Srichakra Polymers") is read one level down, up to two
+levels. Folders that are not customers are skipped: the register's logs, prospect lists,
+the pending-identification pile, archives and templates. A person can name more than
+one folder (*Add another folder*). Kannan's 13 folders per company map to the Data
+Register's folders (01–02 → KYC, 03/07/09/10 → Deal Documents, 04/08 → Financials,
+05/11 → Banking & Debt, 06 → Project & Technical; 12–13 by the file's name).
+
 ## One copy per company
 
 Both readers file through one register door, `POST /v1/entities/{id}/documents/ingest`,
@@ -178,6 +218,8 @@ list, never merged automatically.
 | `PULSE_MAIL_TOKEN_KEY` | (key file) | Fernet key for the tokens at rest |
 | `PULSE_MAIL_ATTACHMENTS` | true | file the attachments of filed conversations |
 | `PULSE_MAIL_ATTACHMENT_BACKFILL_THREADS` | 300 | per pass, for mailboxes connected before 370 |
+| `PULSE_MAIL_LINKS` | true | open Drive links in filed conversations; others to the Fetch list |
+| `PULSE_MAIL_EXCLUDE_SUBJECTS` | (none) | an extra regex of subjects never read |
 | `PULSE_DRIVE_ENABLED` | true | off = no Drive Connect, nothing read |
 | `PULSE_DRIVE_INTERVAL_S` | 3600 | each Drive is read this often |
 | `PULSE_DRIVE_MAX_FILES_PER_RUN` | 300 | downloads per person per pass; the rest wait |

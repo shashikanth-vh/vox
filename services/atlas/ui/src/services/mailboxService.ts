@@ -90,7 +90,26 @@ export const mailboxService = {
       () => mail.post('/queue/attach', { key, entity_id: entityId, add_domain: addDomain })),
   ignore: (key: string) => call<{ ok: boolean; ignored: boolean }>(() => mail.post('/queue/ignore', { key })),
   coverage: () => call<Coverage>(() => mail.get('/coverage')),
+  fetchList: () => call<{ items: FetchItem[]; total: number }>(() => mail.get('/fetch-list')),
+  dismissFetch: (key: string) => call<{ ok: boolean }>(() => mail.post('/fetch-list/dismiss', { key })),
 };
+
+/** A document a filed conversation links to that PRISM could not open. */
+export interface FetchItem {
+  key: string;
+  url: string;
+  service: string;           // "Google Drive", "SharePoint", "Zoho WorkDrive", …
+  reason: string;
+  entity_id: string;
+  entity_name: string;
+  mailbox: string;
+  who?: string | null;       // who sent the link — who can provide the file
+  subject?: string | null;
+  date?: string | null;
+  first_seen: number;
+  last_try?: number;
+  tries?: number;
+}
 
 /* The Drive reader (PULSE, /pulse/v1/drive/*): a person's own Drive connection and the
    folder that holds one folder per customer; the queue of customer folders whose
@@ -113,6 +132,7 @@ export interface DriveStatus {
   status?: 'connected' | 'reconnect';
   error?: string | null;
   root?: { id: string; name: string; link?: string | null; drive_id?: string | null };
+  roots?: { id: string; name: string; link?: string | null; drive_id?: string | null }[];
   connected_at?: number;
   last_run?: number | null;
   last_ok?: number | null;
@@ -127,6 +147,7 @@ export interface DriveFolder {
   folder_id: string;
   name: string;
   owner: string;
+  path?: string;
   link?: string | null;
   queued_at: number;
   suggested: { entity_id: string; name: string; confidence: number; how: string } | null;
@@ -137,6 +158,8 @@ export const driveService = {
   connect: (code: string, folder: string, name: string) =>
     call<DriveStatus>(() => drive.post('/connect', { code, folder, name })),
   setFolder: (folder: string) => call<DriveStatus>(() => drive.post('/folder', { folder })),
+  addFolder: (folder: string) => call<DriveStatus>(() => drive.post('/folders/add', { folder })),
+  removeFolder: (id: string) => call<DriveStatus>(() => drive.post('/folders/remove', { id })),
   disconnect: () => call<{ ok: boolean; disconnected: boolean }>(() => drive.post('/disconnect')),
   readNow: () => call<{ ok: boolean; started: boolean }>(() => drive.post('/read-now')),
   queue: () => call<{ items: DriveFolder[]; total: number }>(() => drive.get('/queue')),
@@ -149,8 +172,8 @@ export const driveService = {
 export function docSummary(d?: Record<string, number>): string {
   if (!d) return '';
   const label: Record<string, string> = { new: 'filed', duplicate: 'already on file', version: 'new version',
-    seen: 'unchanged', 'left out': 'left out', failed: 'failed' };
-  return ['new', 'version', 'duplicate', 'seen', 'left out', 'failed']
+    seen: 'unchanged', 'left out': 'left out', 'to fetch': 'could not be opened', failed: 'failed' };
+  return ['new', 'version', 'duplicate', 'seen', 'left out', 'to fetch', 'failed']
     .filter((k) => d[k]).map((k) => `${label[k]} ${d[k]}`).join(' · ');
 }
 

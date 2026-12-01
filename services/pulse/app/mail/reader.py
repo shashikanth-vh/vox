@@ -21,7 +21,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from app.docs.classify import keep_reason, section_for
+from app.docs.classify import evam_own_reason, keep_reason, section_for
+from app.docs.fetch import DriveLinkFetcher, FetchError
+from app.drive.google import EXPORTS, version_of
+from app.mail.privacy import mask, mask_deep
 from app.mail.extract import Extractor
 from app.mail.google import GoogleError, GoogleMail, TokenDeadError, decode_b64url
 from app.mail.match import Firm, Match, match_thread
@@ -53,6 +56,8 @@ class MailConfig:
     queue_days: int = 60
     engine_concurrency: int = 4
     attachments: bool = True             # file the attachments of filed conversations
+    links: bool = True                   # fetch Drive links in filed conversations
+    exclude_subjects: str = ""           # an extra regex: subjects never read
     attachment_backfill_threads: int = 300   # per pass, re-reading already-filed threads once
 
 
@@ -72,7 +77,7 @@ class MailReader:
     def __init__(self, store: MailStore, google: GoogleMail, extractor: Extractor,
                  firms: FirmsFn, subject: SubjectFn, file: FileFn, intel: IntelFn,
                  config: MailConfig, tenants: list[str], *, add_domain: DomainFn | None = None,
-                 ingest: IngestFn | None = None) -> None:
+                 ingest: IngestFn | None = None, links: DriveLinkFetcher | None = None) -> None:
         self.store = store
         self.google = google
         self.extractor = extractor
@@ -82,6 +87,9 @@ class MailReader:
         self._intel = intel
         self._add_domain = add_domain
         self._ingest = ingest
+        self._links = links
+        self._extra_subjects = (re.compile(config.exclude_subjects, re.I)
+                                if config.exclude_subjects.strip() else None)
         self.config = config
         self.tenants = [t.upper() for t in tenants]
         self.running: dict[str, asyncio.Task] = {}
@@ -202,6 +210,8 @@ class MailReader:
             # 4. once per mailbox connected before attachments were read: go back over the
             #    window and file the attachments of the conversations already filed.
             await self._attachment_backfill(tenant, email, access, rec, firms, stats)
+            # 5. links that could not be opened before, tried again now and then
+            await self._retry_fetch_list(tenant, email, stats)
             if new_hist:
                 rec["history_id"] = new_hist
             rec["status"] = "connected" if rec["backfill"].get("done") else "backfill"
@@ -290,7 +300,8 @@ class MailReader:
         if t is None:
             self._skip(stats, "no text")
             return
-        why = skip_reason(t, self.config.internal_domains, self.config.excluded_labels)
+        why = skip_reason(t, self.config.internal_domains, self.config.excluded_labels,
+                          self._extra_subjects)
         if why:
             self._skip(stats, why)
             return
@@ -360,8 +371,10 @@ class MailReader:
         docs = stats.setdefault("documents", {})
         failures: list[str] = []
         for m in t.messages:
+            from_us = m.sender.domain in self.config.internal_domains
             for i, a in enumerate(m.attachments):
-                why = keep_reason(a.filename, a.mime, a.size, inline=a.inline)
+                why = (keep_reason(a.filename, a.mime, a.size, inline=a.inline)
+                       or evam_own_reason(a.filename, from_us=from_us))
                 if why:
                     docs["left out"] = docs.get("left out", 0) + 1
                     continue
@@ -390,6 +403,7 @@ class MailReader:
                 except Exception as exc:  # noqa: BLE001 - one file never sinks the others
                     docs["failed"] = docs.get("failed", 0) + 1
                     failures.append(f"{a.filename}: {type(exc).__name__}: {exc}"[:200])
+        failures += await self._links_of(tenant, mailbox, t, firm, docs)
         known = self.store.conversation(tenant, key)
         if known is not None:
             known["attachments_done"] = not failures
@@ -398,6 +412,129 @@ class MailReader:
             # Raised AFTER the conversation is filed: the thread goes on the retry list,
             # and the retry files only what is still owed (the rest is remembered).
             raise MailError(f"{len(failures)} attachment(s) not filed: " + "; ".join(failures[:3]))
+
+    # ------------------------------------------------------------------ links
+    async def _links_of(self, tenant: str, mailbox: str, t: Thread, firm: Firm,
+                        docs: dict[str, int]) -> list[str]:
+        """The documents a filed conversation LINKS to. A Google Drive file or folder is
+        opened with the mailbox owner's own Drive connection and filed like an
+        attachment (as a Drive item, so the Drive reader and this agree on its
+        identity). What cannot be opened goes on the Fetch list with the reason."""
+        if not self.config.links:
+            return []
+        failures: list[str] = []
+        done: set[str] = set()
+        for m in t.messages:
+            for link in m.links:
+                if link.url in done:
+                    continue
+                done.add(link.url)
+                where = {"subject": t.subject, "from": m.sender.email, "date": _iso(m.date),
+                         "mailbox": mailbox}
+                if link.kind == "external" or self._links is None or self._ingest is None:
+                    self._fetch_later(tenant, firm, link.url, link.ref if link.kind == "external"
+                                      else "Google Drive", where,
+                                      f"PRISM cannot open {link.ref} links" if link.kind == "external"
+                                      else "Drive links are not read on this server")
+                    docs["to fetch"] = docs.get("to fetch", 0) + 1
+                    continue
+                try:
+                    n_failed = await self._file_link(tenant, mailbox, firm, link.kind, link.ref,
+                                                     link.url, where, docs)
+                except FetchError as exc:
+                    self._fetch_later(tenant, firm, link.url, "Google Drive", where, str(exc))
+                    docs["to fetch"] = docs.get("to fetch", 0) + 1
+                    continue
+                except TokenDeadError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - retried with the thread
+                    failures.append(f"{link.url[:80]}: {type(exc).__name__}: {exc}"[:200])
+                    continue
+                if n_failed:
+                    failures.append(f"{n_failed} file(s) behind {link.url[:80]}")
+                else:
+                    self.store.drop_fetch(tenant, link.url)
+        return failures
+
+    async def _file_link(self, tenant: str, mailbox: str, firm: Firm, kind: str, ref: str,
+                         url: str, where: dict[str, Any], docs: dict[str, int]) -> int:
+        assert self._links is not None and self._ingest is not None
+        access, items = await self._links.items(tenant, mailbox, kind, ref)
+        seen = self.store.tenant(tenant).setdefault("drive_files", {})
+        failed = 0
+        for item in items:
+            version = version_of(item)
+            known = seen.get(item["id"])
+            if known and known.get("v") == version and known.get("entity_id") == firm.id:
+                docs["seen"] = docs.get("seen", 0) + 1
+                continue
+            mime = str(item.get("mimeType") or "")
+            name = str(item.get("name") or "")
+            shown = name + (EXPORTS[mime][1] if mime in EXPORTS and not name.lower().endswith(
+                EXPORTS[mime][1]) else "")
+            why = keep_reason(shown, EXPORTS.get(mime, (mime, ""))[0], int(item.get("size") or 0))
+            if why:
+                docs["left out"] = docs.get("left out", 0) + 1
+                continue
+            try:
+                content, fname, fmime = await self._links.content(access, item)
+                ans = await self._ingest(tenant, firm.id, content, fname, fmime, {
+                    "kind": "drive", "source_ref": f"drive:{item['id']}:{version}"[:300],
+                    "item_key": f"drive:{item['id']}", "account": mailbox,
+                    "section": section_for(fname),
+                    "meta": {**where, "via": "link in an e-mail", "link": item.get("webViewLink") or url}})
+            except TokenDeadError:
+                raise
+            except Exception:  # noqa: BLE001 - counted; the thread is retried
+                failed += 1
+                docs["failed"] = docs.get("failed", 0) + 1
+                continue
+            outcome = str(ans.get("outcome") or "new")
+            seen[item["id"]] = {"v": version, "entity_id": firm.id, "outcome": outcome,
+                                "doc": (ans.get("document") or {}).get("id"), "at": time.time()}
+            docs[outcome] = docs.get(outcome, 0) + 1
+        return failed
+
+    def _fetch_later(self, tenant: str, firm: Firm, url: str, service: str,
+                     where: dict[str, Any], reason: str) -> None:
+        self.store.put_fetch(tenant, url, {
+            "entity_id": firm.id, "entity_name": firm.name, "url": url, "service": service,
+            "reason": reason, "mailbox": where.get("mailbox"), "who": where.get("from"),
+            "subject": where.get("subject"), "date": where.get("date")})
+
+    async def _retry_fetch_list(self, tenant: str, mailbox: str, stats: dict[str, Any], *,
+                                limit: int = 20, every_s: int = 6 * 3600) -> None:
+        """Google links that could not be opened are tried again now and then — the
+        person may have connected Drive since, or the sender shared the file."""
+        if not (self.config.links and self._links is not None and self._ingest is not None):
+            return
+        from app.docs.links import classify
+
+        now = time.time()
+        due = [e for e in self.store.fetch_list(tenant)
+               if e.get("mailbox") == mailbox and e.get("service") == "Google Drive"
+               and now - float(e.get("last_try") or 0) >= every_s][:limit]
+        docs = stats.setdefault("documents", {})
+        for e in due:
+            link = classify(e["url"])
+            if link is None or link.kind == "external":
+                continue
+            e["last_try"] = now
+            e["tries"] = int(e.get("tries") or 0) + 1
+            firm = Firm(id=e["entity_id"], name=e.get("entity_name") or "")
+            try:
+                failed = await self._file_link(tenant, mailbox, firm, link.kind, link.ref, e["url"],
+                                               {k: e.get(k) for k in ("subject", "date", "mailbox")}
+                                               | {"from": e.get("who")}, docs)
+            except FetchError as exc:
+                e["reason"] = str(exc)
+                continue
+            except TokenDeadError:
+                raise
+            except Exception:  # noqa: BLE001 - stays on the list
+                continue
+            if not failed:
+                self.store.drop_fetch(tenant, e["url"])
 
     async def _attachment_backfill(self, tenant: str, email: str, access: str, rec: dict[str, Any],
                                    firms: list[Firm], stats: dict[str, Any]) -> None:
@@ -438,8 +575,8 @@ class MailReader:
             "key": t.key, "mailbox": mailbox, "thread_id": t.thread_id, "subject": t.subject,
             "first_at": _iso(t.first.date), "last_at": _iso(t.last.date), "messages": len(t.messages),
             "parties": [{"email": p.email, "name": p.name} for p in outsiders][:8],
-            "excerpt": re.sub(r"\s+", " ", t.last.text)[:300],
-            "text": t.text(4000),
+            "excerpt": mask(re.sub(r"\s+", " ", t.last.text)[:300]),
+            "text": mask(t.text(4000)),
             "suggested": ({"entity_id": match.firm.id, "name": match.firm.name,
                            "confidence": match.confidence, "how": match.how} if match else None),
             "queued_at": time.time(),
@@ -451,6 +588,8 @@ class MailReader:
         firm = match.firm
         async with self._sem:
             note = await self.extractor.note(t, firm.name)
+        # Account numbers, Aadhaar, OTPs and passwords never reach the timeline.
+        note = mask_deep(note)
         subject_type, subject_id = await self._subject(tenant, firm.id)
         outsiders = t.outsiders(self.config.internal_domains)
         last = t.last

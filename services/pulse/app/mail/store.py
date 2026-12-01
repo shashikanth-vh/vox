@@ -12,6 +12,7 @@ little the reviewer needs to place it (subject, parties, date, a short excerpt).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -119,6 +120,7 @@ class MailStore:
             t.setdefault("ignored", {})        # conversation key -> when
             t.setdefault("run", {})
             t.setdefault("attachments", {})    # attachment ref -> what the Register made of it
+            t.setdefault("fetch", {})          # linked documents PRISM could not open
             return t
 
     def mailbox(self, tenant: str, email: str) -> dict[str, Any] | None:
@@ -164,6 +166,33 @@ class MailStore:
             if len(atts) > ATTACHMENT_MEMORY_MAX:
                 for k in list(atts)[: len(atts) - ATTACHMENT_MEMORY_MAX]:
                     del atts[k]
+
+    # -- the Fetch list: documents a mail links to that could not be opened -----
+    @staticmethod
+    def fetch_key(url: str) -> str:
+        return hashlib.sha256(url.strip().encode()).hexdigest()[:20]
+
+    def put_fetch(self, tenant: str, url: str, entry: dict[str, Any]) -> None:
+        with self._lock:
+            f = self.tenant(tenant)["fetch"]
+            key = self.fetch_key(url)
+            old = f.get(key) or {}
+            f[key] = {**old, **entry, "key": key,
+                      "first_seen": old.get("first_seen") or time.time(),
+                      "last_try": time.time(), "tries": int(old.get("tries") or 0)}
+            if len(f) > QUEUE_MAX:
+                for k in sorted(f, key=lambda k: f[k].get("first_seen", 0))[: len(f) - QUEUE_MAX]:
+                    del f[k]
+
+    def drop_fetch(self, tenant: str, url_or_key: str) -> bool:
+        with self._lock:
+            f = self.tenant(tenant)["fetch"]
+            key = url_or_key if url_or_key in f else self.fetch_key(url_or_key)
+            return f.pop(key, None) is not None
+
+    def fetch_list(self, tenant: str) -> list[dict[str, Any]]:
+        with self._lock:
+            return list(self.tenant(tenant)["fetch"].values())
 
     def queue(self, tenant: str) -> dict[str, dict[str, Any]]:
         with self._lock:

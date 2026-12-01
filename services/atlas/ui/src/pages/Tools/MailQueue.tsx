@@ -4,7 +4,7 @@ import { Alert, Autocomplete, Box, Button, Checkbox, Chip, FormControlLabel, Pap
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../../auth/AuthContext';
 import { entitiesService } from '../../services/entitiesService';
-import { driveService, mailboxService, type DriveFolder, type QueueItem } from '../../services/mailboxService';
+import { driveService, mailboxService, type DriveFolder, type FetchItem, type QueueItem } from '../../services/mailboxService';
 import { tokens } from '../../theme';
 
 type Pick = { entityId: string; label: string };
@@ -69,6 +69,7 @@ export default function MailQueue() {
     <Box>
       <DriveFolders companies={companies} byId={byId} oversees={oversees}
         onToast={(t) => setToast(t)} />
+      <FetchList oversees={oversees} onToast={(t) => setToast(t)} />
       <Typography sx={{ fontSize: 13, color: tokens.muted, mb: 1 }}>
         Conversations from connected mailboxes that could not be placed on a company. Pick the company and file it;
         with <b>remember the domain</b> ticked, the next mail from that address files by itself.
@@ -176,7 +177,7 @@ function DriveFolders({ companies, byId, oversees, onToast }: {
           return (
             <Paper key={f.folder_id} variant="outlined" sx={{ p: 1.5, borderRadius: 2 }}>
               <Stack direction="row" spacing={1} alignItems="baseline" flexWrap="wrap">
-                <Typography sx={{ fontSize: 14, fontWeight: 600 }}>📁 {f.name}</Typography>
+                <Typography sx={{ fontSize: 14, fontWeight: 600 }}>📁 {f.path || f.name}</Typography>
                 <Typography sx={{ fontSize: 12, color: tokens.muted }}>
                   {oversees ? `in ${f.owner}'s Drive` : 'in your Drive'}
                   {f.link ? <> · <a href={f.link} target="_blank" rel="noreferrer">open in Drive</a></> : null}
@@ -199,6 +200,60 @@ function DriveFolders({ companies, byId, oversees, onToast }: {
             </Paper>
           );
         })}
+      </Stack>
+    </Box>
+  );
+}
+
+/**
+ * The Fetch list: documents a filed conversation LINKS to that PRISM could not open —
+ * SharePoint, OneDrive, Zoho WorkDrive, Dropbox shares, or a Google Drive file not
+ * shared with the person whose mailbox it came through. Someone asks the sender for
+ * the file (as an attachment, or shared to them) and dismisses the item. Google Drive
+ * items are tried again by themselves every few hours.
+ */
+function FetchList({ oversees, onToast }: {
+  oversees: boolean; onToast: (t: { sev: 'success' | 'error'; msg: string }) => void;
+}) {
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState<string | null>(null);
+  const { data: items = [] } = useQuery({
+    queryKey: ['mailbox', 'fetch'],
+    queryFn: async () => { const r = await mailboxService.fetchList(); if (!r.ok) throw new Error(r.error); return r.data!.items; },
+    refetchInterval: 120_000,
+  });
+  if (items.length === 0) return null;
+  const dismiss = async (it: FetchItem) => {
+    setBusy(it.key);
+    const r = await mailboxService.dismissFetch(it.key);
+    setBusy(null);
+    if (!r.ok) { onToast({ sev: 'error', msg: r.error || 'Could not dismiss it.' }); return; }
+    void qc.invalidateQueries({ queryKey: ['mailbox', 'fetch'] });
+  };
+  return (
+    <Box sx={{ mb: 2.5 }}>
+      <Typography sx={{ fontSize: 14, fontWeight: 700, mb: 0.5 }}>Fetch list — linked documents not yet in PRISM</Typography>
+      <Typography sx={{ fontSize: 13, color: tokens.muted, mb: 1 }}>
+        Files a customer sent as a link that PRISM could not open. Ask the sender for the file, then dismiss the
+        line. Google Drive links are tried again by themselves once the file is shared or the mailbox owner connects Drive.
+      </Typography>
+      <Stack spacing={0.75}>
+        {items.map((it) => (
+          <Paper key={it.key} variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
+            <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+              <Chip size="small" label={it.service} variant="outlined" />
+              <Typography sx={{ fontSize: 13.5, fontWeight: 600 }}>{it.entity_name || 'Unknown company'}</Typography>
+              <Typography sx={{ fontSize: 12, color: tokens.muted }}>
+                {it.subject ? `“${it.subject}”` : ''}{it.date ? ` · ${it.date.slice(0, 10)}` : ''}
+                {it.who ? ` · from ${it.who}` : ''}{oversees ? ` · ${it.mailbox}` : ''}
+              </Typography>
+              <Box sx={{ flex: 1 }} />
+              <Button size="small" href={it.url} target="_blank" rel="noreferrer">Open link</Button>
+              <Button size="small" color="inherit" disabled={busy === it.key} onClick={() => void dismiss(it)}>Dismiss</Button>
+            </Stack>
+            <Typography sx={{ fontSize: 12, color: tokens.muted, mt: 0.25 }}>Why: {it.reason}</Typography>
+          </Paper>
+        ))}
       </Stack>
     </Box>
   );

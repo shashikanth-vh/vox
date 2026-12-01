@@ -12,7 +12,9 @@ import { DRIVE_SCOPE, docSummary, driveService, when, type DriveStatus } from '.
  * Not connected: the link of the folder that holds one folder per customer (in My
  * Drive or a Shared Drive), then Connect — Google's consent screen asks once for
  * read-only Drive. Connected: the folder, what was read and filed, folders waiting
- * for someone to say which company they are, Change folder, Read now, Disconnect.
+ * for someone to say which company they are, more folders, Read now, Disconnect.
+ * A folder may hold customers directly, or as groups and containers ("01 Customer
+ * Groups / Srichakra / Srichakra Polymers") — the reader finds the company folders.
  */
 export default function DriveSection({ open }: { open: boolean }) {
   const { user, session } = useAuth();
@@ -45,12 +47,20 @@ export default function DriveSection({ open }: { open: boolean }) {
       setFolder(''); refresh();
     } catch (e: any) { setErr(e?.message || String(e)); } finally { setBusy(null); }
   };
-  const changeFolder = async () => {
+  const addFolder = async () => {
     setErr(null); setBusy('folder');
-    const r = await driveService.setFolder(folder.trim());
+    const r = await driveService.addFolder(folder.trim());
     setBusy(null);
     if (!r.ok) { setErr(r.error || 'That folder could not be used.'); return; }
-    setEditing(false); setFolder(''); setNote('Folder changed. Reading it now.'); refresh();
+    setEditing(false); setFolder(''); setNote('Folder added. Reading it now.'); refresh();
+  };
+  const removeFolder = async (id: string, name: string) => {
+    if (!confirm(`Stop reading \u201c${name}\u201d? What was filed from it stays.`)) return;
+    setErr(null); setBusy('folder');
+    const r = await driveService.removeFolder(id);
+    setBusy(null);
+    if (!r.ok) { setErr(r.error || 'Could not remove it.'); return; }
+    refresh();
   };
   const disconnect = async () => {
     setErr(null); setBusy('disconnect');
@@ -72,7 +82,7 @@ export default function DriveSection({ open }: { open: boolean }) {
     <TextField size="small" fullWidth id="drive-folder" label="Customers folder link"
       placeholder="https://drive.google.com/drive/folders/…" value={folder}
       onChange={(e) => setFolder(e.target.value)}
-      helperText="The folder that holds one folder per customer — in My Drive or a Shared Drive." />
+      helperText="The folder that holds your customer folders (directly, or grouped) — in My Drive or a Shared Drive." />
   );
 
   return (
@@ -105,11 +115,22 @@ export default function DriveSection({ open }: { open: boolean }) {
           <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
             <Chip size="small" label={st.status === 'reconnect' ? 'Needs reconnect' : 'Connected'}
               color={st.status === 'reconnect' ? 'error' : 'success'} variant="outlined" />
-            <Typography sx={{ fontSize: 12.5, color: 'text.secondary' }}>
-              Folder {st.root?.link ? <Link href={st.root.link} target="_blank" rel="noreferrer">{st.root?.name}</Link> : st.root?.name}
-              {' '}· connected {when(st.connected_at)}
-            </Typography>
+            <Typography sx={{ fontSize: 12.5, color: 'text.secondary' }}>connected {when(st.connected_at)}</Typography>
           </Stack>
+          <Box>
+            <Typography sx={{ fontSize: 12, color: 'text.secondary', mb: 0.25 }}>Folders read</Typography>
+            {(st.roots?.length ? st.roots : st.root ? [st.root] : []).map((r, _i, all) => (
+              <Stack key={r.id} direction="row" spacing={1} alignItems="center">
+                <Typography sx={{ fontSize: 13 }}>
+                  📁 {r.link ? <Link href={r.link} target="_blank" rel="noreferrer">{r.name}</Link> : r.name}
+                </Typography>
+                {all.length > 1 && (
+                  <Button size="small" color="inherit" sx={{ minWidth: 0, fontSize: 11.5 }} disabled={!!busy}
+                    onClick={() => void removeFolder(r.id, r.name)}>Stop reading</Button>
+                )}
+              </Stack>
+            ))}
+          </Box>
           {st.error && <Alert severity="error" sx={{ fontSize: 12.5 }}>{st.error}</Alert>}
           <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 1 }}>
             {[['Last read', when(st.last_run)], ['Customer folders', String(st.folders?.seen ?? 0)],
@@ -133,8 +154,8 @@ export default function DriveSection({ open }: { open: boolean }) {
           {editing && (
             <Stack direction="row" spacing={1} alignItems="flex-start">
               {folderField}
-              <Button size="small" variant="contained" onClick={changeFolder} disabled={!!busy || !folder.trim()} sx={{ mt: 0.5 }}>
-                {busy === 'folder' ? 'Saving…' : 'Use this folder'}
+              <Button size="small" variant="contained" onClick={addFolder} disabled={!!busy || !folder.trim()} sx={{ mt: 0.5 }}>
+                {busy === 'folder' ? 'Saving…' : 'Add'}
               </Button>
             </Stack>
           )}
@@ -144,7 +165,7 @@ export default function DriveSection({ open }: { open: boolean }) {
                 {st.reading ? 'Reading…' : busy === 'read' ? 'Starting…' : 'Read now'}
               </Button>
             )}
-            {!editing && <Button size="small" onClick={() => setEditing(true)} disabled={!!busy}>Change folder</Button>}
+            {!editing && <Button size="small" onClick={() => setEditing(true)} disabled={!!busy}>Add another folder</Button>}
             {st.status === 'reconnect' && (
               <Button size="small" variant="contained" disabled={!!busy} onClick={() => void connect(st.root?.id || '')}>
                 Reconnect my Drive

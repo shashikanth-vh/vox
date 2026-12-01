@@ -41,6 +41,7 @@ from fastapi.responses import ORJSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import Settings, get_settings
+from app.docs.fetch import DriveLinkFetcher
 from app.drive import reader as driver
 from app.drive.google import GoogleDrive
 from app.mail import reader as mailr
@@ -206,6 +207,7 @@ def create_app() -> FastAPI:
         # The mailbox reader: opt-in per person, read every hour, filed into the Register.
         app.state.mail_store = MailStore(settings.mail_file, settings.mail_token_key)
         app.state.google_mail = GoogleMail(settings.google_client_id, settings.google_client_secret)
+        app.state.google_drive = GoogleDrive()
         app.state.mail_extractor = Extractor(settings.mail_engine, anthropic_key=settings.anthropic_api_key,
                                              sarvam_key=settings.sarvam_api_key,
                                              sarvam_base_url=settings.sarvam_base_url)
@@ -213,13 +215,13 @@ def create_app() -> FastAPI:
             app.state.mail_store, app.state.google_mail, app.state.mail_extractor,
             _mail_firms, _mail_subject, _mail_file, _mail_intel,
             settings.mail_config(), settings.mail_tenant_list(), add_domain=_mail_add_domain,
-            ingest=_ingest_document)
+            ingest=_ingest_document,
+            links=DriveLinkFetcher(app.state.mail_store, app.state.google_mail, app.state.google_drive))
         app.state.mail_task = None
         if settings.mail_enabled:
             app.state.mail_task = asyncio.create_task(
                 app.state.mail_reader.loop(tick_seconds=settings.scheduler_tick_s))
         # The Drive reader: same store, same Google client, its own permission.
-        app.state.google_drive = GoogleDrive()
         app.state.drive_reader = driver.DriveReader(
             app.state.mail_store, app.state.google_mail, app.state.google_drive, _mail_firms,
             _ingest_document, settings.drive_config(), settings.mail_tenant_list())
@@ -1164,6 +1166,42 @@ def create_app() -> FastAPI:
                 "store_ok": writable, "store_error": why,
                 "queue": len(reader.store.queue(tenant))}
 
+    @app.get("/v1/mail/fetch-list", tags=["Mailbox"],
+             summary="Documents linked from filed conversations that PRISM could not open")
+    async def mail_fetch_list(request: Request, tenant: str = Depends(tenant_of),
+                              x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        """The caller's own mailbox's items; Admin and Management see everyone's."""
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        email, roles = _caller(request)
+        if not email:
+            return ORJSONResponse(status_code=401, content={"ok": False, "message": "Sign in first."})
+        reader: mailr.MailReader = request.app.state.mail_reader
+        items = [e for e in reader.store.fetch_list(tenant)
+                 if _oversees(roles) or e.get("mailbox") == email]
+        items.sort(key=lambda e: e.get("first_seen") or 0, reverse=True)
+        return {"items": items, "total": len(items)}
+
+    @app.post("/v1/mail/fetch-list/dismiss", tags=["Mailbox"],
+              summary="Take an item off the Fetch list (got it another way, or not needed)")
+    async def mail_fetch_dismiss(payload: dict, request: Request, tenant: str = Depends(tenant_of),
+                                 x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        email, roles = _caller(request)
+        if not email:
+            return ORJSONResponse(status_code=401, content={"ok": False, "message": "Sign in first."})
+        reader: mailr.MailReader = request.app.state.mail_reader
+        key = str(payload.get("key") or "")
+        entry = next((e for e in reader.store.fetch_list(tenant) if e.get("key") == key), None)
+        if entry is None:
+            return ORJSONResponse(status_code=404, content={"ok": False, "message": "Not on the list."})
+        if entry.get("mailbox") != email and not _oversees(roles):
+            return ORJSONResponse(status_code=403, content={"ok": False, "message": "Not your mailbox's item."})
+        gone = reader.store.drop_fetch(tenant, key)
+        reader.store.save()
+        return {"ok": True, "dismissed": gone}
+
     # ------------------------------------------------------------------ the Drive reader
     def _drive_refused(exc: Exception) -> ORJSONResponse:
         status = 503 if isinstance(exc, NotConfiguredError) else 400
@@ -1226,6 +1264,36 @@ def create_app() -> FastAPI:
         except (GoogleError, driver.DriveError) as exc:
             return _drive_refused(exc)
         _background(request, dr.run_drive(tenant, email))
+        return {"ok": True, **status}
+
+    @app.post("/v1/drive/folders/add", tags=["Drive"], summary="Read another folder of customers")
+    async def drive_folder_add(payload: dict, request: Request, tenant: str = Depends(tenant_of),
+                               x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        email, _ = _caller(request)
+        if not email:
+            return ORJSONResponse(status_code=401, content={"ok": False, "message": "Sign in first."})
+        dr: driver.DriveReader = request.app.state.drive_reader
+        try:
+            status = await dr.add_folder(tenant, email, str(payload.get("folder") or ""))
+        except (GoogleError, driver.DriveError) as exc:
+            return _drive_refused(exc)
+        _background(request, dr.run_drive(tenant, email))
+        return {"ok": True, **status}
+
+    @app.post("/v1/drive/folders/remove", tags=["Drive"], summary="Stop reading one of the caller's folders")
+    async def drive_folder_remove(payload: dict, request: Request, tenant: str = Depends(tenant_of),
+                                  x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        email, _ = _caller(request)
+        if not email:
+            return ORJSONResponse(status_code=401, content={"ok": False, "message": "Sign in first."})
+        try:
+            status = request.app.state.drive_reader.remove_folder(tenant, email, str(payload.get("id") or ""))
+        except driver.DriveError as exc:
+            return _drive_refused(exc)
         return {"ok": True, **status}
 
     @app.post("/v1/drive/disconnect", tags=["Drive"], summary="Forget the caller's Drive token")

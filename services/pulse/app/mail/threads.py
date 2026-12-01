@@ -16,6 +16,8 @@ from datetime import UTC, datetime
 from email.utils import getaddresses, parsedate_to_datetime
 from typing import Any
 
+from app.docs.links import DocLink, doc_links
+
 # Senders that are machines, not people. Matched against the local part and the
 # display name, lower-cased.
 AUTOMATED_RX = re.compile(
@@ -71,6 +73,7 @@ class Message:
     labels: list[str] = field(default_factory=list)
     automated: bool = False
     attachments: list[Attachment] = field(default_factory=list)
+    links: list[DocLink] = field(default_factory=list)   # Drive / SharePoint / … shares
 
 
 @dataclass
@@ -186,6 +189,21 @@ def _body(payload: dict[str, Any]) -> str:
     return str(payload.get("snippet") or "")
 
 
+def _raw_bodies(payload: dict[str, Any]) -> str:
+    """The message's text and HTML as sent (links intact), for finding shared documents."""
+    out: list[str] = []
+
+    def walk(part: dict[str, Any]) -> None:
+        data = (part.get("body") or {}).get("data")
+        if data and str(part.get("mimeType") or "") in ("text/plain", "text/html"):
+            out.append(_decode(data))
+        for sub in part.get("parts") or []:
+            walk(sub)
+
+    walk(payload)
+    return "\n".join(out)
+
+
 def _attachments(payload: dict[str, Any]) -> list[Attachment]:
     """Every part that carries a file name — the message's attachments."""
     out: list[Attachment] = []
@@ -275,7 +293,8 @@ def parse_thread(raw: dict[str, Any]) -> Thread | None:
             sender=sender, to=_parties(h.get("to", "")), cc=_parties(h.get("cc", "")),
             date=_when(h, m.get("internalDate")), subject=h.get("subject", ""),
             text=text, labels=[str(x) for x in (m.get("labelIds") or [])],
-            automated=is_automated(sender, h), attachments=_attachments(payload)))
+            automated=is_automated(sender, h), attachments=_attachments(payload),
+            links=doc_links(_raw_bodies(payload))))
     messages = [m for m in messages if m.sender.email]
     if not messages:
         return None
@@ -286,7 +305,39 @@ def parse_thread(raw: dict[str, Any]) -> Thread | None:
 # --------------------------------------------------------------------------- #
 # Filters — why a thread is left out
 # --------------------------------------------------------------------------- #
-def skip_reason(t: Thread, internal_domains: set[str], excluded_labels: set[str]) -> str | None:
+# Kannan's standing instructions (28 Nov 2026): what is about Evam, or about many
+# customers at once, is not filed against a customer. Matched on the subject.
+_EXCLUDED_SUBJECTS: list[tuple[str, re.Pattern[str]]] = [
+    ("Evam fee record", re.compile(
+        r"\b(fee|fees|retainer|success fee|professional charges)\b.{0,40}\b(invoice|request|bill|"
+        r"clarification|pipeline|payment|due|proforma|reminder)\b|\b(invoice|proforma|bill)\b.{0,40}"
+        r"\b(fee|fees|retainer|advisory|professional)\b", re.I)),
+    ("multi-customer tracker", re.compile(
+        r"collections?\s*mis|portfolio\s*(mis|report|tracker|review|summary)|\b(deal|pipeline|"
+        r"lead|disbursement)\s*(tracker|status|summary|table|report)\b|weekly\s*mis|monthly\s*mis|"
+        r"\bmis\s*(report|update)\b", re.I)),
+    ("PRISM's own mail", re.compile(
+        r"\b(prism|atlas)\b.{0,30}\b(digest|notification|alert|news radar|draft cam)\b|"
+        r"\bnews radar\b|\bdaily digest\b", re.I)),
+    ("calendar reply", re.compile(
+        r"^(invitation|updated invitation|accepted|declined|tentatively accepted|"
+        r"canceled event|cancelled event|new event|event updated)\b.{0,5}:", re.I)),
+]
+# A message that says nothing new: a chaser, an acknowledgement, a thank-you.
+_CHASER_RX = re.compile(
+    r"^\W*(gentle\s+)?(reminder|following up|follow[- ]up|any update|awaiting|pl(ease|s)\s+(update|revert|"
+    r"confirm)|noted|received|acknowledged|thanks?( you)?|thank you|ok(ay)?|sure|will do|done|"
+    r"well received|copy that)\b", re.I)
+
+
+def _says_nothing_new(m: Message) -> bool:
+    words = re.sub(r"\s+", " ", m.text).strip()
+    return (len(words) <= 160 and not any(not a.inline for a in m.attachments)
+            and (not words or bool(_CHASER_RX.search(words))))
+
+
+def skip_reason(t: Thread, internal_domains: set[str], excluded_labels: set[str],
+                extra_subjects: re.Pattern[str] | None = None) -> str | None:
     """None = read it. Otherwise the reason, for the status page's counts."""
     labels = {lb.lower() for m in t.messages for lb in m.labels}
     if any(lb.lower() in labels for lb in excluded_labels):
@@ -298,7 +349,15 @@ def skip_reason(t: Thread, internal_domains: set[str], excluded_labels: set[str]
         return "automated sender"
     if not t.outsiders(internal_domains):
         return "internal only"
+    subject = t.subject
+    for why, rx in _EXCLUDED_SUBJECTS:
+        if rx.search(subject):
+            return why
+    if extra_subjects is not None and extra_subjects.search(subject):
+        return "excluded subject"
     # A mail that only carries a file ("PFA the audited financials") is still a conversation.
     if not any(m.text.strip() or any(not a.inline for a in m.attachments) for m in human):
         return "no text"
+    if all(_says_nothing_new(m) for m in human):
+        return "no new information"
     return None

@@ -492,6 +492,8 @@ services:
       # Drive, go to the Register's ingest door (one copy per company). Same Google
       # client; Drive asks its own read-only permission. See docs/MAILBOX.md.
       PULSE_MAIL_ATTACHMENTS: "${PULSE_MAIL_ATTACHMENTS:-true}"
+      PULSE_MAIL_LINKS: "${PULSE_MAIL_LINKS:-true}"
+      PULSE_MAIL_EXCLUDE_SUBJECTS: "${PULSE_MAIL_EXCLUDE_SUBJECTS:-}"
       PULSE_DRIVE_ENABLED: "${PULSE_DRIVE_ENABLED:-true}"
       PULSE_DRIVE_INTERVAL_S: "${PULSE_DRIVE_INTERVAL_S:-3600}"
       PULSE_DRIVE_MAX_FILES_PER_RUN: "${PULSE_DRIVE_MAX_FILES_PER_RUN:-300}"

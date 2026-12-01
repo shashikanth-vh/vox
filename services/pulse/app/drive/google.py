@@ -36,6 +36,13 @@ FILE_FIELDS = "id,name,mimeType,md5Checksum,version,size,modifiedTime,webViewLin
 _ID_RX = re.compile(r"(?:folders/|[?&]id=|/d/)([A-Za-z0-9_-]{10,})")
 
 
+def version_of(item: dict[str, Any]) -> str:
+    """What changes when the file changes: its checksum (uploaded files), else Drive's
+    own version counter (Google Docs and friends have no checksum)."""
+    return str(item.get("md5Checksum") or (f"v{item['version']}" if item.get("version") else "")
+               or item.get("modifiedTime") or "")
+
+
 def folder_id_from(ref: str) -> str:
     """A folder id from what a person pastes: the folder's link (…/folders/<id>,
     …?id=<id>) or the bare id."""

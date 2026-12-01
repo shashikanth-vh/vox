@@ -133,6 +133,12 @@ class Settings(BaseSettings):
     # many threads a pass, to file the attachments of what was already filed.
     mail_attachments: bool = True
     mail_attachment_backfill_threads: int = 300
+    # Drive links in a filed conversation are opened with the mailbox owner's own Drive
+    # connection; links PRISM cannot open (SharePoint, Zoho, …) go on the Fetch list.
+    mail_links: bool = True
+    # An extra regex of subjects never read, on top of the built-in exclusions
+    # (Evam's fee records, multi-customer trackers, PRISM's own mail, calendar replies).
+    mail_exclude_subjects: str = ""
     # ---- The Drive reader (opt-in per person) --------------------------------------
     # Each analyst connects their Drive (read-only) and names the folder that holds a
     # folder per customer; every subfolder is matched to a company and its files are
@@ -260,7 +266,8 @@ class Settings(BaseSettings):
             backfill_pages_per_run=self.mail_backfill_pages_per_run,
             min_confidence=self.mail_min_confidence, queue_days=self.mail_queue_days,
             engine_concurrency=self.mail_engine_concurrency, attachments=self.mail_attachments,
-            attachment_backfill_threads=self.mail_attachment_backfill_threads)
+            attachment_backfill_threads=self.mail_attachment_backfill_threads,
+            links=self.mail_links, exclude_subjects=self.mail_exclude_subjects)
 
     def drive_config(self):  # noqa: ANN201 - the reader's own dataclass, imported lazily
         from app.drive.reader import DriveConfig

@@ -1,0 +1,309 @@
+"""Kannan's brief v2 (28 Nov 2026), as the readers apply it: what is left out, what is
+masked, links in mail (opened with the owner's Drive, or put on the Fetch list), and a
+Drive laid out as groups and containers of customers."""
+
+from __future__ import annotations
+
+import re
+import time
+from typing import Any
+
+import pytest
+
+from app.docs.classify import evam_own_reason, section_for
+from app.docs.fetch import DriveLinkFetcher
+from app.docs.links import classify, doc_links
+from app.drive import reader as driver
+from app.drive.google import FOLDER
+from app.mail import reader as mailr
+from app.mail.extract import Extractor
+from app.mail.match import Firm
+from app.mail.privacy import mask
+from app.mail.store import MailStore
+from app.mail.threads import parse_thread, skip_reason
+from tests.test_document_readers import (ACME, D0, DriveGoogle, FakeDrive, FakeIngest, _att_msg,
+                                         _connected_drive, _tree)
+from tests.test_mailbox import (INTERNAL, LABELS, FakeGoogle, FakeRegister, _b64, _connected, _msg,
+                                _thread)
+
+
+# --------------------------------------------------------------------------- #
+# What is left out
+# --------------------------------------------------------------------------- #
+def _one(subject: str, text: str = "Please find the details for the Jodhpur project loan below. "
+                                   "We need Rs 25 crore over 7 years.") -> Any:
+    return parse_thread(_thread("x", _msg("a", "Ravi <ravi@acmesolar.in>", "madhu@evamfinance.com",
+                                          D0, subject, text)))
+
+
+@pytest.mark.parametrize("subject,why", [
+    ("Invoice for advisory fees - Q3", "Evam fee record"),
+    ("Fee request for the Acme mandate", "Evam fee record"),
+    ("Collections MIS - November", "multi-customer tracker"),
+    ("Deal tracker update 30 Nov", "multi-customer tracker"),
+    ("PRISM daily digest", "PRISM's own mail"),
+    ("Invitation: Acme / Evam call @ Tue 3pm", "calendar reply"),
+    ("Accepted: Acme credit call", "calendar reply"),
+    ("Term loan for the Jodhpur project", None),
+])
+def test_evams_own_and_many_customer_mail_is_left_out(subject, why):
+    assert skip_reason(_one(subject), INTERNAL, LABELS) == why
+
+
+def test_a_thread_of_chasers_says_nothing_new_but_one_real_message_keeps_it():
+    chasers = parse_thread(_thread(
+        "c", _msg("a", "Madhu <madhu@evamfinance.com>", "ravi@acmesolar.in", D0, "Financials",
+                  "Gentle reminder on the above."),
+        _msg("b", "Ravi <ravi@acmesolar.in>", "madhu@evamfinance.com", D0, "Re: Financials", "Noted, thanks.")))
+    assert skip_reason(chasers, INTERNAL, LABELS) == "no new information"
+    real = parse_thread(_thread(
+        "c2", _msg("a", "Madhu <madhu@evamfinance.com>", "ravi@acmesolar.in", D0, "Financials",
+                   "Gentle reminder on the above."),
+        _msg("b", "Ravi <ravi@acmesolar.in>", "madhu@evamfinance.com", D0, "Re: Financials",
+             "FY25 revenue was Rs 182 crore, EBITDA 14 percent; audited accounts follow next week.")))
+    assert skip_reason(real, INTERNAL, LABELS) is None
+
+
+def test_an_extra_subject_rule_from_settings_is_applied():
+    assert skip_reason(_one("Board meeting minutes"), INTERNAL, LABELS,
+                       re.compile(r"board meeting", re.I)) == "excluded subject"
+
+
+def test_our_fee_invoices_and_prism_draft_cams_are_not_filed_but_the_customers_invoices_are():
+    assert evam_own_reason("Evam_Tax_Invoice_123.pdf", from_us=True) == "Evam fee record"
+    assert evam_own_reason("Acme CAM draft v2.docx", from_us=True) == "PRISM draft CAM"
+    assert evam_own_reason("Acme CAM final approved.pdf", from_us=True) is None
+    assert evam_own_reason("Sales invoices Oct.pdf", from_us=False) is None
+
+
+@pytest.mark.parametrize("name,folders,want", [
+    ("scan.pdf", ["04 Financial Statements & Tax"], "fin"),
+    ("scan.pdf", ["05 Banking & Existing Borrowings"], "bank"),
+    ("Evam sanction letter.pdf", ["10 Sanctions, Agreements & Disbursements"], "deal"),
+    ("Promoter PAN.pdf", ["02 Promoters & Management"], "kyc"),
+    ("bank statement.pdf", ["12 General Correspondence & Clarifications"], "bank"),
+    ("notes.pdf", ["13 Meetings & Meeting Records"], None),
+])
+def test_kannans_thirteen_folders_map_to_the_data_registers_folders(name, folders, want):
+    assert section_for(name, folders) == want
+
+
+# --------------------------------------------------------------------------- #
+# What is masked
+# --------------------------------------------------------------------------- #
+def test_account_numbers_aadhaar_otps_and_passwords_are_masked_amounts_are_not():
+    t = ("Please credit A/c No: 50100234567890 (IFSC HDFC0001234). Aadhaar 1234 5678 9012. "
+         "OTP is 482913. Password: Acme@2026. Loan of Rs 25,00,00,000 or 250000000 at 10.5%. "
+         "Ref 123456789012345.")
+    m = mask(t)
+    assert "50100234567890" not in m and "XXXX7890" in m
+    assert "1234 5678" not in m and "XXXX XXXX 9012" in m
+    assert "482913" not in m and "Acme@2026" not in m
+    assert "25,00,00,000" in m and "250000000" in m and "10.5%" in m
+    assert "123456789012345" not in m
+
+
+# --------------------------------------------------------------------------- #
+# Links in mail
+# --------------------------------------------------------------------------- #
+def test_document_links_are_recognised_and_other_links_ignored():
+    text = ("Data room: https://drive.google.com/drive/folders/1DataRoomFolder123?usp=sharing "
+            "and the CMA https://docs.google.com/spreadsheets/d/1CmaSheet4567890/edit#gid=0. "
+            "Old deck on <a href=\"https://acme.sharepoint.com/:b:/s/fin/EaBc\">SharePoint</a>, "
+            "our site https://acmesolar.in and a form https://docs.google.com/forms/d/1FormFormForm/viewform")
+    links = doc_links(text)
+    assert [(x.kind, x.ref) for x in links] == [
+        ("folder", "1DataRoomFolder123"), ("file", "1CmaSheet4567890"), ("external", "SharePoint")]
+    assert classify("https://otter.ai") is None
+
+
+def _link_thread(rfc: str) -> dict[str, Any]:
+    html = ('<p>Hi Madhu, the audited accounts are in our data room '
+            '<a href="https://drive.google.com/drive/folders/1DataRoomFolder123">here</a> and the '
+            'older ones on <a href="https://acme.sharepoint.com/:f:/s/fin/Old">SharePoint</a>.</p>')
+    m = _msg("ml", "Ravi Shah <ravi@acmesolar.in>", "madhu@evamfinance.com", D0,
+             "Audited accounts FY23-FY25", html, html=True, rfc=rfc)
+    return {"id": "tl", "messages": [m]}
+
+
+def _drive_store_with(store: MailStore, owner: str) -> None:
+    store.tenant("EVAM").setdefault("drives", {})[owner] = {
+        "email": owner, "token": store.seal("refr"), "status": "connected"}
+
+
+@pytest.mark.asyncio
+async def test_a_drive_link_is_opened_with_the_owners_drive_and_sharepoint_goes_on_the_fetch_list(tmp_path):
+    google = FakeGoogle("madhu@evamfinance.com", {"tl": _link_thread("<dr1@acmesolar.in>")})
+    google.added = ["tl"]
+    drive = FakeDrive("madhu@evamfinance.com")
+    drive.add(None, "1DataRoomFolder123", "Acme data room", FOLDER)
+    drive.add("1DataRoomFolder123", "FY25AUDITED0001", "FY25 audited.pdf", data=b"%PDF fy25")
+    drive.add("1DataRoomFolder123", "SUBFOLDER000001", "Bank", FOLDER)
+    drive.add("SUBFOLDER000001", "BANKSTMT0000001", "HDFC Apr-Sep.pdf", data=b"%PDF hdfc")
+    store = MailStore(str(tmp_path / "mail.json"))
+    _drive_store_with(store, "madhu@evamfinance.com")
+    reg, ingest = FakeRegister([ACME]), FakeIngest()
+    reader = mailr.MailReader(store, google, Extractor("stub"), reg.firms_fn, reg.subject_fn,
+                              reg.file_fn, reg.intel_fn,
+                              mailr.MailConfig(internal_domains=INTERNAL, excluded_labels=LABELS),
+                              ["EVAM"], ingest=ingest,
+                              links=DriveLinkFetcher(store, DriveGoogle("x", {}), drive))
+    _connected(reader, "madhu@evamfinance.com")
+    stats = await reader.run_mailbox("EVAM", "madhu@evamfinance.com")
+    assert stats["filed"] == 1, stats
+    names = sorted(c["filename"] for c in ingest.calls)
+    assert names == ["FY25 audited.pdf", "HDFC Apr-Sep.pdf"]
+    c = next(c for c in ingest.calls if c["filename"] == "FY25 audited.pdf")
+    assert c["kind"] == "drive" and c["item_key"] == "drive:FY25AUDITED0001"
+    assert c["meta"]["via"] == "link in an e-mail" and c["meta"]["from"] == "ravi@acmesolar.in"
+    [fetch] = store.fetch_list("EVAM")
+    assert fetch["service"] == "SharePoint" and fetch["entity_id"] == "e-acme"
+    assert fetch["who"] == "ravi@acmesolar.in" and "cannot open" in fetch["reason"]
+    assert stats["documents"]["to fetch"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_drive_link_without_a_drive_connection_waits_and_is_fetched_once_connected(tmp_path):
+    google = FakeGoogle("madhu@evamfinance.com", {"tl": _link_thread("<dr2@acmesolar.in>")})
+    google.added = ["tl"]
+    drive = FakeDrive("madhu@evamfinance.com")
+    drive.add(None, "1DataRoomFolder123", "Acme data room", FOLDER)
+    drive.add("1DataRoomFolder123", "FY25AUDITED0001", "FY25 audited.pdf", data=b"%PDF fy25")
+    store = MailStore(str(tmp_path / "mail.json"))
+    reg, ingest = FakeRegister([ACME]), FakeIngest()
+    reader = mailr.MailReader(store, google, Extractor("stub"), reg.firms_fn, reg.subject_fn,
+                              reg.file_fn, reg.intel_fn,
+                              mailr.MailConfig(internal_domains=INTERNAL, excluded_labels=LABELS),
+                              ["EVAM"], ingest=ingest,
+                              links=DriveLinkFetcher(store, DriveGoogle("x", {}), drive))
+    _connected(reader, "madhu@evamfinance.com")
+    await reader.run_mailbox("EVAM", "madhu@evamfinance.com")
+    waiting = {e["service"]: e for e in store.fetch_list("EVAM")}
+    assert "has not connected Drive" in waiting["Google Drive"]["reason"]
+    assert ingest.calls == []
+
+    # Madhu connects Drive; the next pass (after the retry interval) fetches it.
+    _drive_store_with(store, "madhu@evamfinance.com")
+    for e in store.fetch_list("EVAM"):
+        e["last_try"] = time.time() - 7 * 3600
+    await reader.run_mailbox("EVAM", "madhu@evamfinance.com")
+    assert [c["filename"] for c in ingest.calls] == ["FY25 audited.pdf"]
+    assert {e["service"] for e in store.fetch_list("EVAM")} == {"SharePoint"}
+
+
+@pytest.mark.asyncio
+async def test_our_own_fee_invoice_on_a_customer_thread_is_not_filed(tmp_path):
+    raw = {"id": "ta", "messages": [_att_msg("ma", "<fee@acmesolar.in>", D0)]}
+    out = _att_msg("mb", "<fee2@evam>", D0)
+    out["payload"]["headers"][0]["value"] = "Madhu <madhu@evamfinance.com>"
+    out["payload"]["headers"][1]["value"] = "ravi@acmesolar.in"
+    out["payload"]["parts"][1]["filename"] = "Evam Tax Invoice 0042.pdf"
+    raw["messages"].append(out)
+    google = FakeGoogle("madhu@evamfinance.com", {"ta": raw})
+    google.added = ["ta"]
+
+    async def attachment(access, message_id, attachment_id):
+        return b"%PDF-1.4 bytes " + message_id.encode()
+    google.attachment = attachment
+    store = MailStore(str(tmp_path / "mail.json"))
+    reg, ingest = FakeRegister([ACME]), FakeIngest()
+    reader = mailr.MailReader(store, google, Extractor("stub"), reg.firms_fn, reg.subject_fn,
+                              reg.file_fn, reg.intel_fn,
+                              mailr.MailConfig(internal_domains=INTERNAL, excluded_labels=LABELS),
+                              ["EVAM"], ingest=ingest)
+    _connected(reader, "madhu@evamfinance.com")
+    await reader.run_mailbox("EVAM", "madhu@evamfinance.com")
+    assert [c["filename"] for c in ingest.calls] == ["FY25 Audited.pdf"]
+
+
+@pytest.mark.asyncio
+async def test_what_is_kept_from_a_mail_is_masked(tmp_path):
+    raw = _thread("tm", _msg("m1", "Ravi <ravi@acmesolar.in>", "madhu@evamfinance.com", D0,
+                             "Disbursement account for Acme",
+                             "Please disburse to A/c No 50100234567890, HDFC Jodhpur. OTP 112233."))
+    google = FakeGoogle("madhu@evamfinance.com", {"tm": raw})
+    google.added = ["tm"]
+    store = MailStore(str(tmp_path / "mail.json"))
+    reg = FakeRegister([ACME])
+    reader = mailr.MailReader(store, google, Extractor("stub"), reg.firms_fn, reg.subject_fn,
+                              reg.file_fn, reg.intel_fn,
+                              mailr.MailConfig(internal_domains=INTERNAL, excluded_labels=LABELS),
+                              ["EVAM"])
+    _connected(reader, "madhu@evamfinance.com")
+    await reader.run_mailbox("EVAM", "madhu@evamfinance.com")
+    [(_, payload)] = reg.filed
+    blob = repr(payload)
+    assert "50100234567890" not in blob and "112233" not in blob
+    assert "XXXX7890" in blob
+
+
+# --------------------------------------------------------------------------- #
+# A Drive laid out as containers and groups
+# --------------------------------------------------------------------------- #
+SRI = Firm(id="e-sri", name="Srichakra Polymers", legal_name="Srichakra Polymers Private Limited")
+
+
+def _kannans_tree(owner: str) -> FakeDrive:
+    d = FakeDrive(owner)
+    d.add(None, "REGISTERROOT01", "PRISM REGISTER - KANNAN", FOLDER)
+    for fid, name in [("F00LOGS", "00 Register & Processing Logs"), ("F01GROUPS", "01 Customer Groups"),
+                      ("F02STAND", "02 Standalone Companies"), ("F04PROS", "04 Prospect Lists"),
+                      ("F99PEND", "99 Pending Identification & Review")]:
+        d.add("REGISTERROOT01", fid, name, FOLDER)
+    d.add("F00LOGS", "x-sheet", "PRISM Data Register", "application/vnd.google-apps.spreadsheet",
+          data=b"sheet")
+    d.add("F04PROS", "x-pros", "BD prospects Nov.xlsx", data=b"prospects")
+    d.add("F99PEND", "x-pend", "unknown.pdf", data=b"%PDF ?")
+    d.add("F01GROUPS", "GSRICHAKRA", "Srichakra", FOLDER)
+    d.add("GSRICHAKRA", "GSRIGROUPDOCS", "00 Group-Level Documents", FOLDER)
+    d.add("GSRIGROUPDOCS", "x-gstr", "Group structure.pdf", data=b"%PDF group")
+    d.add("GSRICHAKRA", "CSRIPOLY", "Srichakra Polymers", FOLDER)
+    d.add("CSRIPOLY", "CSRIFIN", "04 Financial Statements & Tax", FOLDER)
+    d.add("CSRIFIN", "x-srifin", "scan_0001.pdf", data=b"%PDF sri fy25")
+    d.add("F02STAND", "CACME", "Acme Solar", FOLDER)
+    d.add("CACME", "CACMESANC", "10 Sanctions, Agreements & Disbursements", FOLDER)
+    d.add("CACMESANC", "x-acmesanc", "Sanction letter.pdf", data=b"%PDF acme sanction")
+    return d
+
+
+@pytest.mark.asyncio
+async def test_a_register_laid_out_as_groups_and_containers_is_read_company_by_company(tmp_path):
+    drive, ingest = _kannans_tree("kannan@evamfinance.com"), FakeIngest()
+    store = MailStore(str(tmp_path / "mail.json"))
+    dr = driver.DriveReader(store, DriveGoogle("x", {}), drive, FakeRegister([ACME, SRI]).firms_fn,
+                            ingest, driver.DriveConfig(), ["EVAM"])
+    await dr.connect("EVAM", "kannan@evamfinance.com", "c",
+                     "https://drive.google.com/drive/folders/REGISTERROOT01")
+    stats = await dr.run_drive("EVAM", "kannan@evamfinance.com")
+    by_name = {c["filename"]: c for c in ingest.calls}
+    assert set(by_name) == {"scan_0001.pdf", "Sanction letter.pdf"}, by_name
+    assert by_name["scan_0001.pdf"]["entity_id"] == "e-sri"
+    assert by_name["scan_0001.pdf"]["section"] == "fin"
+    assert by_name["scan_0001.pdf"]["meta"]["path"] == (
+        "PRISM REGISTER - KANNAN/01 Customer Groups/Srichakra/Srichakra Polymers/04 Financial Statements & Tax")
+    assert by_name["Sanction letter.pdf"]["section"] == "deal"
+    [waiting] = dr.queue("EVAM")
+    assert waiting["name"] == "00 Group-Level Documents"
+    assert waiting["path"] == "01 Customer Groups/Srichakra/00 Group-Level Documents"
+    assert stats["skipped"].get("not a customer folder") == 3, "logs, prospect lists, pending"
+
+
+@pytest.mark.asyncio
+async def test_a_person_can_read_more_than_one_folder(tmp_path):
+    drive, ingest = _tree("ravi@evamfinance.com"), FakeIngest()
+    drive.add(None, "SECONDROOT0001", "Shared intake", FOLDER)
+    drive.add("SECONDROOT0001", "CBETA", "Acme Solar Pvt Ltd", FOLDER)
+    drive.add("CBETA", "x-intake", "GST certificate.pdf", data=b"%PDF gst")
+    dr = await _connected_drive(tmp_path, drive, [ACME, SRI], ingest)
+    await dr.add_folder("EVAM", "ravi@evamfinance.com", "https://drive.google.com/drive/folders/SECONDROOT0001")
+    with pytest.raises(driver.DriveError, match="already being read"):
+        await dr.add_folder("EVAM", "ravi@evamfinance.com", "SECONDROOT0001")
+    await dr.run_drive("EVAM", "ravi@evamfinance.com")
+    assert any(c["filename"] == "GST certificate.pdf" and c["section"] == "kyc" for c in ingest.calls)
+    st = dr.remove_folder("EVAM", "ravi@evamfinance.com", "SECONDROOT0001")
+    assert [r["id"] for r in st["roots"]] == ["ROOT1234567"]
+    with pytest.raises(driver.DriveError, match="at least one"):
+        dr.remove_folder("EVAM", "ravi@evamfinance.com", "ROOT1234567")
+
+
+_ = _b64
