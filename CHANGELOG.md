@@ -6,6 +6,14 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Personal and service mail no longer fills the review queue.** A conversation that
+  names no company and whose outside parties are all on personal addresses (gmail.com
+  and the like), or whose subject is service or marketing mail (trial ending, verify
+  your account, welcome to, password reset, newsletter, webinar), is left out and
+  counted instead of queued. Senders like team@, hello@, info@, marketing@ and mail that
+  says it was automatically generated count as automated. A promoter writing from Gmail
+  who names the company is still filed.
+
 - **Drive: the proposed folder standard files with no guessing.** A folder named
   "Legal Name [CODE]" matches the company by the PRISM code in brackets (exact, 0.95);
   "06 Deal Documents" maps to Deal Documents and "07 Other" lets the file name decide;

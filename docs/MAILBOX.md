@@ -118,6 +118,10 @@ From Kannan's brief v2 (28 Nov 2026), on top of the rules above:
   multi-customer trackers (collections MIS, portfolio reports, deal / pipeline
   trackers), PRISM's own mail (digests, notifications), calendar replies. An extra
   regex can be added with `PULSE_MAIL_EXCLUDE_SUBJECTS`.
+* **Left out when nothing names a company and** every outside party is on a personal
+  address (gmail.com, yahoo, outlook, rediffmail…), or the subject is service or
+  marketing mail (trial ending, verify your account, welcome to, password reset,
+  newsletter, webinar). A promoter on Gmail who names the company is still filed.
 * **Left out when it says nothing new:** a conversation whose every message is a
   short chaser, acknowledgement or thank-you with no file.
 * **Attachments left out:** Evam's own fee invoices and PRISM draft CAMs — only when

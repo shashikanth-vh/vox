@@ -29,7 +29,7 @@ from app.mail.extract import EngineUnavailableError, Extractor
 from app.mail.google import GoogleError, GoogleMail, RateLimitedError, TokenDeadError, decode_b64url
 from app.mail.match import Firm, Match, match_thread
 from app.mail.store import MailStore
-from app.mail.threads import PUBLIC_DOMAINS, Thread, parse_thread, skip_reason
+from app.mail.threads import PUBLIC_DOMAINS, SERVICE_SUBJECT_RX, Thread, parse_thread, skip_reason
 
 log = logging.getLogger("pulse.mail")
 
@@ -367,6 +367,17 @@ class MailReader:
             firm = next((f for f in firms if f.id == known["entity_id"]), None)
             if firm is not None:
                 match = Match(firm, 1.0, "continued")
+        if match is None:
+            # Nothing names a company. Only personal addresses (gmail.com and the like),
+            # or a service / marketing mail: not a customer conversation, so it does
+            # not go to a person's queue — it is left out and counted.
+            outsiders = t.outsiders(self.config.internal_domains)
+            if outsiders and all(p.domain in PUBLIC_DOMAINS for p in outsiders):
+                self._skip(stats, "personal address, no company named")
+                return
+            if SERVICE_SUBJECT_RX.search(t.subject):
+                self._skip(stats, "service or marketing mail")
+                return
         if match is None or match.confidence < self.config.min_confidence:
             if self.store.queue(tenant).get(key) is None:
                 self.store.enqueue(tenant, key, self._queue_entry(t, mailbox, match))
