@@ -166,10 +166,11 @@ function DriveFolders({ companies, byId, oversees, onToast }: {
 
   return (
     <Box sx={{ mb: 2.5 }}>
-      <Typography sx={{ fontSize: 14, fontWeight: 700, mb: 0.5 }}>Drive folders waiting</Typography>
+      <Typography sx={{ fontSize: 14, fontWeight: 700, mb: 0.5 }}>Drive folders and files waiting</Typography>
       <Typography sx={{ fontSize: 13, color: tokens.muted, mb: 1 }}>
-        Customer folders whose company could not be told from the folder name. Say which company each one is —
-        once; it is remembered even if the folder is renamed. <b>Ignore</b> means the folder is never read.
+        Customer folders whose company could not be told from the name, and files lying outside any company
+        folder whose name names no company. Say which company each one is — once; it is remembered even if it is
+        renamed. <b>Ignore</b> means it is never read.
       </Typography>
       <Stack spacing={1}>
         {folders.map((f) => {
@@ -177,7 +178,7 @@ function DriveFolders({ companies, byId, oversees, onToast }: {
           return (
             <Paper key={f.folder_id} variant="outlined" sx={{ p: 1.5, borderRadius: 2 }}>
               <Stack direction="row" spacing={1} alignItems="baseline" flexWrap="wrap">
-                <Typography sx={{ fontSize: 14, fontWeight: 600 }}>📁 {f.path || f.name}</Typography>
+                <Typography sx={{ fontSize: 14, fontWeight: 600 }}>{f.kind === 'file' ? '📄' : '📁'} {f.path || f.name}</Typography>
                 <Typography sx={{ fontSize: 12, color: tokens.muted }}>
                   {oversees ? `in ${f.owner}'s Drive` : 'in your Drive'}
                   {f.link ? <> · <a href={f.link} target="_blank" rel="noreferrer">open in Drive</a></> : null}

@@ -146,6 +146,7 @@ export interface DriveStatus {
 
 export interface DriveFolder {
   folder_id: string;
+  kind?: 'folder' | 'file';   // a file outside any company folder ("Credit Notes / MFT.docx")
   name: string;
   owner: string;
   path?: string;

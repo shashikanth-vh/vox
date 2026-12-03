@@ -309,7 +309,7 @@ async def test_drive_files_each_customer_folder_and_queues_the_unknown_one(tmp_p
     drive, ingest = _tree("ravi@evamfinance.com"), FakeIngest()
     dr = await _connected_drive(tmp_path, drive, [ACME, BETA], ingest)
     stats = await dr.run_drive("EVAM", "ravi@evamfinance.com")
-    assert (stats["folders"], stats["mapped"], stats["waiting"]) == (2, 1, 1)
+    assert (stats["folders"], stats["mapped"], stats["waiting"]) == (2, 1, 2)
     by_name = {c["filename"]: c for c in ingest.calls}
     assert set(by_name) == {"FY25.pdf", "Call notes.pdf"}, "the Form is not a document"
     fy = by_name["FY25.pdf"]
@@ -317,9 +317,10 @@ async def test_drive_files_each_customer_folder_and_queues_the_unknown_one(tmp_p
     assert fy["item_key"] == "drive:x-fy25" and fy["source_ref"] == "drive:x-fy25:md5-x-fy25-1"
     assert fy["meta"]["path"] == "Clients/Acme Solar/Financials"
     assert by_name["Call notes.pdf"]["source_ref"] == "drive:x-note:v1"
-    assert "x-loose" not in drive.downloads, "files beside the customer folders are not read"
-    [waiting] = dr.queue("EVAM")
-    assert waiting["name"] == "Gamma Steel" and waiting["owner"] == "ravi@evamfinance.com"
+    assert "x-loose" not in drive.downloads, "a loose file naming no company is not filed"
+    waiting = {e["name"]: e for e in dr.queue("EVAM")}
+    assert waiting["Gamma Steel"]["kind"] == "folder" and waiting["Gamma Steel"]["owner"] == "ravi@evamfinance.com"
+    assert waiting["loose.pdf"]["kind"] == "file", "it waits for a person to say which company"
 
     # The next pass downloads nothing: every file is at the version it was filed at.
     drive.downloads.clear()
@@ -336,7 +337,7 @@ async def test_drive_files_each_customer_folder_and_queues_the_unknown_one(tmp_p
     gamma = Firm(id="e-gamma", name="Gamma Steel Works")
     dr._firms = FakeRegister([ACME, BETA, gamma]).firms_fn  # noqa: SLF001
     await dr.map_folder("EVAM", "F-gamma", "e-gamma", by="divya@evamfinance.com")
-    assert dr.queue("EVAM") == []
+    assert [e["name"] for e in dr.queue("EVAM")] == ["loose.pdf"]
     await dr.run_drive("EVAM", "ravi@evamfinance.com")
     g = [c for c in ingest.calls if c["filename"] == "Bank statement.pdf"]
     assert g and g[0]["entity_id"] == "e-gamma" and g[0]["section"] == "bank"

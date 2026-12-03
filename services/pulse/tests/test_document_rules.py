@@ -459,3 +459,76 @@ async def test_gmail_slow_down_is_retried_then_becomes_a_pause_not_a_failure(tmp
     google.limited = False
     await reader.run_mailbox("EVAM", "madhu@evamfinance.com")
     assert len(reg.filed) == 3 and rec["error"] is None
+
+
+# --------------------------------------------------------------------------- #
+# A Drive laid out by KIND of document first ("Client and related")
+# --------------------------------------------------------------------------- #
+OXYZO = Firm(id="e-oxyzo", name="Oxyzo", legal_name="Oxyzo Financial Services Private Limited")
+AXEL = Firm(id="e-axel", name="Axel Renewables", legal_name="Axel Renewables Private Limited")
+MFT = Firm(id="e-mft", name="MFT", legal_name="MFT Energy Private Limited", code="MFT")
+HYWORTH = Firm(id="e-hyworth", name="Hyworth", legal_name="Hyworth Private Limited")
+WOG = Firm(id="e-wog", name="WOG", legal_name="WOG Technologies Private Limited", code="WOG")
+
+
+def _type_first_tree(owner: str) -> FakeDrive:
+    d = FakeDrive(owner)
+    d.add(None, "CLIENTSROOT01", "Client and related", FOLDER)
+    d.add("CLIENTSROOT01", "TNDA", "NDA's", FOLDER)
+    d.add("TNDA", "TNDAOXY", "Oxyzo", FOLDER)
+    d.add("TNDAOXY", "x-oxynda", "Oxyzo NDA signed.pdf", data=b"%PDF oxyzo nda")
+    d.add("TNDA", "TNDAAXEL", "Axel Renewables 60MW NDA", FOLDER)
+    d.add("TNDAAXEL", "x-axelnda", "signed copy.pdf", data=b"%PDF axel nda")
+    d.add("CLIENTSROOT01", "TMAND", "Mandate letters", FOLDER)
+    d.add("TMAND", "TMANDOXY", "Oxyzo", FOLDER)
+    d.add("TMANDOXY", "x-oxymand", "Mandate.pdf", data=b"%PDF oxyzo mandate")
+    d.add("CLIENTSROOT01", "TCREDIT", "Credit Notes", FOLDER)
+    d.add("TCREDIT", "TCREDFINAL", "Final Credit Notes", FOLDER)
+    d.add("TCREDFINAL", "x-mft", "MFT.docx", data=b"docx mft")
+    d.add("TCREDFINAL", "x-hyworth", "Hyworth.docx", data=b"docx hyworth")
+    d.add("TCREDFINAL", "x-unknown", "Aapaavani.docx", data=b"docx aapaavani")
+    d.add("CLIENTSROOT01", "TMOM", "MOM", FOLDER)
+    d.add("TMOM", "x-mom", "Oxyzo kickoff MOM.pdf", data=b"%PDF oxyzo mom")
+    d.add("CLIENTSROOT01", "TFORMATS", "Legal Documents-Formats", FOLDER)
+    d.add("TFORMATS", "x-format", "NDA template.docx", data=b"docx template")
+    d.add("CLIENTSROOT01", "TCHETAN", "Chetan", FOLDER)
+    d.add("TCHETAN", "x-chetan", "working.xlsx", data=b"xlsx")
+    d.add("CLIENTSROOT01", "TPROG", "Progressed Deals", FOLDER)
+    d.add("TPROG", "TSYND", "Syndication", FOLDER)
+    d.add("TSYND", "TSYNDWOG", "WOG", FOLDER)
+    d.add("TSYNDWOG", "x-wogts", "Term sheet v2.pdf", data=b"%PDF wog ts")
+    return d
+
+
+@pytest.mark.asyncio
+async def test_a_drive_laid_out_by_kind_of_document_is_read_company_by_company(tmp_path):
+    drive, ingest = _type_first_tree("prateek@evamfinance.com"), FakeIngest()
+    store = MailStore(str(tmp_path / "mail.json"))
+    dr = driver.DriveReader(store, DriveGoogle("x", {}), drive,
+                            FakeRegister([ACME, OXYZO, AXEL, MFT, HYWORTH, WOG]).firms_fn, ingest,
+                            driver.DriveConfig(), ["EVAM"])
+    await dr.connect("EVAM", "prateek@evamfinance.com", "c", "CLIENTSROOT01")
+    stats = await dr.run_drive("EVAM", "prateek@evamfinance.com")
+    got = {c["filename"]: (c["entity_id"], c["section"]) for c in ingest.calls}
+    assert got == {
+        "Oxyzo NDA signed.pdf": ("e-oxyzo", "deal"),        # NDA's / Oxyzo
+        "signed copy.pdf": ("e-axel", "deal"),              # NDA's / Axel Renewables 60MW NDA
+        "Mandate.pdf": ("e-oxyzo", "deal"),                 # Mandate letters / Oxyzo
+        "MFT.docx": ("e-mft", "deal"),                      # Credit Notes / …, named by company code
+        "Hyworth.docx": ("e-hyworth", "deal"),              # … named by company name
+        "Oxyzo kickoff MOM.pdf": ("e-oxyzo", None),         # MOM, company in the file name
+        "Term sheet v2.pdf": ("e-wog", "deal"),             # Progressed Deals / Syndication / WOG
+    }, got
+    waiting = {e["name"]: e for e in dr.queue("EVAM")}
+    assert set(waiting) == {"Aapaavani.docx", "Chetan"}
+    assert waiting["Aapaavani.docx"]["kind"] == "file"
+    assert waiting["Aapaavani.docx"]["path"] == "Credit Notes/Final Credit Notes/Aapaavani.docx"
+    assert waiting["Chetan"]["kind"] == "folder"
+    assert stats["skipped"].get("not a customer folder") == 1, "the formats folder"
+
+    # A person says which company the unnamed file is; it is filed on the next read.
+    aap = Firm(id="e-aap", name="Aapaavani Energy")
+    dr._firms = FakeRegister([ACME, OXYZO, AXEL, MFT, HYWORTH, WOG, aap]).firms_fn  # noqa: SLF001
+    await dr.map_folder("EVAM", "x-unknown", "e-aap", by="prateek@evamfinance.com")
+    await dr.run_drive("EVAM", "prateek@evamfinance.com")
+    assert any(c["filename"] == "Aapaavani.docx" and c["entity_id"] == "e-aap" for c in ingest.calls)

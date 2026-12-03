@@ -150,6 +150,25 @@ one folder (*Add another folder*). Kannan's 13 folders per company map to the Da
 Register's folders (01–02 → KYC, 03/07/09/10 → Deal Documents, 04/08 → Financials,
 05/11 → Banking & Debt, 06 → Project & Technical; 12–13 by the file's name).
 
+## Drive folders laid out by kind of document (release 375)
+
+Some teams file by **kind of document first** — "Client and related / NDA's / Oxyzo",
+"Mandate letters / Oxyzo", "Credit Notes / Final Credit Notes / MFT.docx", "Progressed
+Deals / Syndication / WOG" — the opposite of Kannan's company-first layout. The reader
+handles both:
+
+* a folder whose name matches no company but names a kind of document or a deal stage
+  (NDA, mandate, credit, CAM, MOM, minutes, site visit, reports, letters, agreements,
+  sanctions, term sheets, KYC, financials, legal, progressed, syndication, lending,
+  leasing, deals, pipeline, live, closed, …) is opened, up to three levels deep;
+* the kind of document above a company folder counts when choosing the Data Register
+  folder ("NDA's / Oxyzo / x.pdf" → Deal Documents);
+* a **file outside any company folder** is tied to the company its name names (company
+  name, legal name, code or alias, as for folders); otherwise it waits under *Drive
+  folders and files waiting* for a person to say which company, once;
+* the same company under several kind folders is mapped once per folder; duplicates
+  between them are caught by the register as usual.
+
 ## One copy per company
 
 Both readers file through one register door, `POST /v1/entities/{id}/documents/ingest`,

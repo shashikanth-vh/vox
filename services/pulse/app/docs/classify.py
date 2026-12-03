@@ -31,7 +31,8 @@ _RULES: list[tuple[str, str]] = [
             r"llp agreement|\bdin\b"),
     ("proj", r"\bdpr\b|project report|project|technical|ppa|offtake|land|lease deed|"
              r"environment|clearance|epc|engineering|site|capex|quotation|feasibility"),
-    ("deal", r"term ?sheet|mandate|\bim\b|information memorandum|teaser|pitch|deck|nda|"
+    ("deal", r"term ?sheet|mandate|\bim\b|information memorandum|teaser|pitch|deck|\bnda|"
+             r"credit notes?|credit appraisal|credit memo|\bcam\b|"
              r"non.?disclosure|engagement letter|loi|letter of intent|agreement|proposal"),
 ]
 _COMPILED = [(k, re.compile(rx, re.I)) for k, rx in _RULES]

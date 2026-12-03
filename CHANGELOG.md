@@ -6,6 +6,15 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Drive: folders laid out by kind of document are read too.** "Client and related /
+  NDA's / Oxyzo", "Mandate letters / …", "Credit Notes / Final Credit Notes /
+  MFT.docx", "Progressed Deals / Syndication / WOG": a folder naming a kind of document
+  or a deal stage (and no company) is opened, up to three levels; that kind counts when
+  choosing the Data Register folder; files outside any company folder are tied to the
+  company their name names, or wait in the review queue (now *Drive folders and files
+  waiting*) until a person says which company, once. Credit notes / CAM now file under
+  Deal Documents.
+
 - **Gmail's per-user rate limit no longer costs conversations.** The first backfill
   read Gmail flat out and hit "Quota exceeded … Units per minute per user" (403),
   each refusal counted as a failed conversation (98 errors on 3 Dec). Gmail calls are

@@ -63,6 +63,15 @@ SKIP_RX = re.compile(r"\bregister\b|processing logs?|prospect lists?|pending ide
                      r"\btrash\b|\bpersonal\b", re.I)
 # Folders that HOLD customers rather than being one ("01 Customer Groups",
 # "02 Standalone Companies", "03 Asset Markets Transactions", "Clients", …).
+# Folders named for a KIND of document or a deal STAGE, with the customers inside them
+# ("NDA's / Oxyzo", "Mandate letters / Mukka", "Progressed Deals / Syndication / WOG").
+# Read only when the name matches no company.
+TYPE_RX = re.compile(r"\b(nda'?s?|non.?disclosure|mandates?|credit|cam|mom|minutes|meetings?|"
+                     r"site visits?|visit reports?|reports?|letters?|agreements?|sanctions?|"
+                     r"term sheets?|kyc|financials?|legal|progressed|syndication|"
+                     r"lending|leasing|assets?|deals?|pipeline|closed|live|active|disbursed|"
+                     r"rejected|dropped|onboarding|proposals?|teasers?|information memorandum|"
+                     r"due diligence|valuations?|monitoring)\b", re.I)
 CONTAINER_RX = re.compile(r"\b(customer groups?|customers|clients|standalone|companies|groups|"
                           r"asset markets?|transactions|deals|prospects|portfolio|borrowers|"
                           r"live cases|closed cases)\b", re.I)
@@ -341,10 +350,14 @@ class DriveReader:
                             folder_id: str, trail: list[str], level: int, firms: list[Firm],
                             budget: list[int], stats: dict[str, Any]) -> None:
         """Each folder here is a customer (matched or waiting), a folder that HOLDS
-        customers (a "Customer Groups" container, or a group whose subfolders are its
-        companies) — read one level down, up to two levels — or not a customer at all."""
+        customers — a container ("Customer Groups"), a kind of document ("NDA's"), a deal
+        stage ("Progressed Deals / Syndication") or a group whose subfolders are its
+        companies — read one level down, up to three levels, or not a customer at all.
+        A FILE lying here, outside any company folder ("Credit Notes / MFT.docx"), is
+        tied to the company its name names, or waits for a person."""
         for item in await self.drive.children(access, folder_id, drive_id=root.get("drive_id")):
             if item.get("mimeType") != FOLDER:
+                await self._loose_file(tenant, owner, access, root, item, trail, firms, budget, stats)
                 continue
             name = str(item.get("name") or "")
             if item["id"] in self._sec(tenant, "drive_ignored"):
@@ -365,7 +378,9 @@ class DriveReader:
             # A group is often named after its flagship ("Srichakra" holds "Srichakra
             # Polymers"): unless the name IS a company's, a folder holding company
             # folders is read as a group, not filed as one company.
-            if level < 2 and not exact and (CONTAINER_RX.search(name) or await self._holds_customers(
+            matched = m is not None and m.confidence >= self.config.min_confidence
+            looks_like_holder = bool(CONTAINER_RX.search(name)) or (not matched and bool(TYPE_RX.search(name)))
+            if level < 3 and not exact and (looks_like_holder or await self._holds_customers(
                     tenant, access, root, item, firms)):
                 stats["groups"] = stats.get("groups", 0) + 1
                 await self._customers_in(tenant, owner, access, root, item["id"], [*trail, name],
@@ -397,12 +412,44 @@ class DriveReader:
                 return True
         return False
 
+    async def _loose_file(self, tenant: str, owner: str, access: str, root: dict[str, Any],
+                          item: dict[str, Any], trail: list[str], firms: list[Firm],
+                          budget: list[int], stats: dict[str, Any]) -> None:
+        """A file outside any company folder: filed under the company its name names
+        ("Hyworth.docx" in Credit Notes), else it waits for a person, like a folder."""
+        fid = item["id"]
+        if fid in self._sec(tenant, "drive_ignored"):
+            self._skip(stats, "ignored file")
+            return
+        mime = str(item.get("mimeType") or "")
+        if mime == SHORTCUT or (mime.startswith("application/vnd.google-apps.") and mime not in EXPORTS):
+            self._skip(stats, "not a document")
+            return
+        name = str(item.get("name") or "")
+        holder = {"name": "", "_trail": trail}
+        maps = self._sec(tenant, "drive_folders")
+        mapping = maps.get(fid)
+        m = None
+        if mapping is None:
+            stem = re.sub(r"\.[A-Za-z0-9]{1,6}$", "", name)
+            m = match_folder(stem, firms)
+            if m is not None and m.confidence >= self.config.min_confidence:
+                mapping = {"entity_id": m.firm.id, "entity_name": m.firm.name, "name": name,
+                           "how": m.how.replace("folder name", "file name"), "by": "auto"}
+        if mapping is not None:
+            self._sec(tenant, "drive_queue").pop(fid, None)
+            await self._one_file(tenant, owner, access, root, holder, mapping, item, [], budget, stats)
+            return
+        if keep_reason(name, mime, int(item.get("size") or 0)) is None:
+            stats["loose"] = stats.get("loose", 0) + 1
+            self._wait(tenant, owner, item, trail, m, stats, kind="file")
+
     def _wait(self, tenant: str, owner: str, item: dict[str, Any], trail: list[str],
-              m: Match | None, stats: dict[str, Any]) -> None:
+              m: Match | None, stats: dict[str, Any], *, kind: str = "folder") -> None:
         q = self._sec(tenant, "drive_queue")
         fid = item["id"]
         if fid not in q:
-            q[fid] = {"folder_id": fid, "name": item.get("name") or "", "owner": owner,
+            q[fid] = {"folder_id": fid, "kind": kind, "name": item.get("name") or "", "owner": owner,
                       "path": "/".join([*trail, str(item.get("name") or "")]),
                       "link": item.get("webViewLink"), "queued_at": time.time(),
                       "suggested": ({"entity_id": m.firm.id, "name": m.firm.name,
@@ -468,7 +515,8 @@ class DriveReader:
             ans = await self._ingest(tenant, mapping["entity_id"], content, fname, fmime, {
                 "kind": "drive", "source_ref": f"drive:{item['id']}:{version}"[:300],
                 "item_key": f"drive:{item['id']}", "account": owner,
-                "section": section_for(fname, path),
+                # The folders above the company count too: "NDA's / Oxyzo / x.pdf" is an NDA.
+                "section": section_for(fname, [*(folder.get("_trail") or []), *path]),
                 "meta": {"path": where, "link": item.get("webViewLink"),
                          "date": item.get("modifiedTime"), "drive": owner}})
             outcome = str(ans.get("outcome") or "new")
