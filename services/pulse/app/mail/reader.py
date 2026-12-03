@@ -26,7 +26,7 @@ from app.docs.fetch import DriveLinkFetcher, FetchError
 from app.drive.google import EXPORTS, version_of
 from app.mail.privacy import mask, mask_deep
 from app.mail.extract import EngineUnavailableError, Extractor
-from app.mail.google import GoogleError, GoogleMail, TokenDeadError, decode_b64url
+from app.mail.google import GoogleError, GoogleMail, RateLimitedError, TokenDeadError, decode_b64url
 from app.mail.match import Firm, Match, match_thread
 from app.mail.store import MailStore
 from app.mail.threads import PUBLIC_DOMAINS, Thread, parse_thread, skip_reason
@@ -197,7 +197,7 @@ class MailReader:
                     retry.pop(tid, None)
                 except TokenDeadError:
                     raise
-                except EngineUnavailableError as exc:
+                except (EngineUnavailableError, RateLimitedError) as exc:
                     # The model is down for everyone (no credit, bad key, quota): every
                     # thread would fail alike. Stop, keep this one and the rest owed
                     # WITHOUT counting a retry, and pick up from here next pass.
@@ -238,8 +238,10 @@ class MailReader:
                 rec["history_id"] = new_hist
             rec["status"] = "connected" if rec["backfill"].get("done") else "backfill"
             if paused:
-                rec["error"] = (f"Paused: the model that reads conversations is unavailable ({paused}). "
-                                "Nothing is lost — reading resumes from here on the next pass.")
+                what = ("Gmail asked PRISM to slow down" if "slow down" in paused
+                        else f"the model that reads conversations is unavailable ({paused})")
+                rec["error"] = (f"Paused: {what}. Nothing is lost — reading resumes from here "
+                                "on the next pass.")
             else:
                 rec["error"] = None
                 rec["last_ok"] = time.time()
@@ -247,6 +249,11 @@ class MailReader:
             rec["status"] = "reconnect"
             rec["error"] = f"Google no longer accepts this mailbox's permission ({exc}). Reconnect it."
             log.warning("pulse_mail_token_dead", extra={"tenant": tenant, "mailbox": email})
+        except RateLimitedError as exc:
+            rec["error"] = ("Paused: Gmail asked PRISM to slow down. Nothing is lost — reading "
+                            "resumes on the next pass.")
+            log.warning("pulse_mail_rate_limited", extra={"tenant": tenant, "mailbox": email,
+                                                          "error": str(exc)})
         except GoogleError as exc:
             rec["error"] = f"Google could not be read: {exc}"
             stats["errors"] += 1
@@ -424,7 +431,7 @@ class MailReader:
                         "outcome": outcome, "doc": (ans.get("document") or {}).get("id"),
                         "entity_id": firm.id, "at": time.time()})
                     docs[outcome] = docs.get(outcome, 0) + 1
-                except TokenDeadError:
+                except (TokenDeadError, RateLimitedError):
                     raise
                 except Exception as exc:  # noqa: BLE001 - one file never sinks the others
                     docs["failed"] = docs.get("failed", 0) + 1
@@ -576,11 +583,21 @@ class MailReader:
         while budget > 0:
             ids, nxt = await self.google.list_threads(access, q, page_token=ab.get("page"),
                                                       max_results=min(100, budget))
-            for tid in ids:
+            for n_done, tid in enumerate(ids):
                 try:
                     await self._one_thread(tenant, email, access, tid, firms, stats,
                                            attachments_only=True)
                 except TokenDeadError:
+                    raise
+                except RateLimitedError:
+                    # Keep this page's rest owed (the normal pass files what is still
+                    # due) and stop; the page itself is done.
+                    for owed in ids[n_done:]:
+                        rec.setdefault("retry", {}).setdefault(owed, 0)
+                    ab["threads"] = int(ab.get("threads") or 0) + n_done
+                    ab["page"] = nxt
+                    if not nxt:
+                        ab["done"] = True
                     raise
                 except Exception as exc:  # noqa: BLE001 - a thread that fails is retried
                     stats["errors"] += 1

@@ -6,6 +6,13 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Gmail's per-user rate limit no longer costs conversations.** The first backfill
+  read Gmail flat out and hit "Quota exceeded … Units per minute per user" (403),
+  each refusal counted as a failed conversation (98 errors on 3 Dec). Gmail calls are
+  now spaced to at most 10 a second, a "slow down" answer (429, or 403 rate/quota) is
+  retried after 2, 4 and 8 seconds, and if Gmail still refuses the pass PAUSES like a
+  model outage: everything stays owed, no retry is used up, and the dialog says so.
+
 - **The mailbox reader never drops a conversation it listed.** A model refusal that
   hits the whole account — no credit left, a bad key, a quota or rate limit, an
   outage (Claude or Sarvam: HTTP 401/402/403/429/5xx, or a 400 about credit or

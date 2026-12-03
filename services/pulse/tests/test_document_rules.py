@@ -409,3 +409,53 @@ async def test_conversations_past_the_per_pass_limit_wait_for_the_next_pass(tmp_
     assert len(reg.filed) == 2 and "1 more conversations wait" in first["note"]
     await reader.run_mailbox("EVAM", "madhu@evamfinance.com")
     assert len(reg.filed) == 3
+
+
+@pytest.mark.asyncio
+async def test_gmail_slow_down_is_retried_then_becomes_a_pause_not_a_failure(tmp_path):
+    import httpx
+
+    from app.mail.google import GoogleMail, RateLimitedError
+
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            return httpx.Response(403, text='{"error":{"code":403,"message":"Quota exceeded for quota '
+                                           "metric 'Total Query Cost' and limit 'Units per minute per user'\"}}")
+        return httpx.Response(200, json={"emailAddress": "madhu@evamfinance.com", "historyId": "9"})
+
+    g = GoogleMail("id", "secret", http=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+                   min_interval_s=0, backoff_s=0)
+    assert (await g.profile("acc"))["historyId"] == "9" and calls["n"] == 3
+
+    always = GoogleMail("id", "secret", http=httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda r: httpx.Response(429, text="Too Many Requests"))), min_interval_s=0, backoff_s=0)
+    with pytest.raises(RateLimitedError):
+        await always.profile("acc")
+
+    # In the reader: the pass pauses, everything stays owed, no retry is used up.
+    google = FakeGoogle("madhu@evamfinance.com", _three_threads())
+    google.added = ["t0", "t1", "t2"]
+    real_thread = google.thread
+    google.limited = True
+
+    async def thread(access, tid):
+        if google.limited:
+            raise RateLimitedError("Gmail asked PRISM to slow down (403, per-user quota)")
+        return await real_thread(access, tid)
+    google.thread = thread
+    reg = FakeRegister([ACME])
+    reader = mailr.MailReader(MailStore(str(tmp_path / "mail.json")), google, Extractor("stub"),
+                              reg.firms_fn, reg.subject_fn, reg.file_fn, reg.intel_fn,
+                              mailr.MailConfig(internal_domains=INTERNAL, excluded_labels=LABELS), ["EVAM"])
+    _connected(reader, "madhu@evamfinance.com")
+    for _ in range(4):
+        await reader.run_mailbox("EVAM", "madhu@evamfinance.com")
+    rec = reader.store.mailbox("EVAM", "madhu@evamfinance.com")
+    assert reg.filed == [] and set(rec["retry"].values()) == {0} and len(rec["retry"]) == 3
+    assert "slow down" in rec["error"] and rec["counts"]["errors"] == 4
+    google.limited = False
+    await reader.run_mailbox("EVAM", "madhu@evamfinance.com")
+    assert len(reg.filed) == 3 and rec["error"] is None

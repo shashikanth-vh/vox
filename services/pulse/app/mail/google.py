@@ -11,7 +11,10 @@ person revoked the app, reset their password, or the account was suspended) rais
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import re
+import time
 from typing import Any
 
 import httpx
@@ -31,17 +34,34 @@ class TokenDeadError(GoogleError):
     """The refresh token is no longer accepted: the person must reconnect."""
 
 
+class RateLimitedError(GoogleError):
+    """Gmail asked PRISM to slow down (per-user quota, rate limit). Nothing is wrong
+    with the conversation: the reader pauses and resumes on the next pass."""
+
+
+_RATE_RX = re.compile(r"rateLimitExceeded|userRateLimitExceeded|quota|too many requests", re.I)
+
+
 class NotConfiguredError(GoogleError):
     """No client id / secret on the box: the Connect button cannot work yet."""
 
 
 class GoogleMail:
     def __init__(self, client_id: str, client_secret: str, *,
-                 http: httpx.AsyncClient | None = None, timeout_s: float = 30.0) -> None:
+                 http: httpx.AsyncClient | None = None, timeout_s: float = 30.0,
+                 min_interval_s: float = 0.1, backoff_s: float = 2.0) -> None:
         self.client_id = client_id.strip()
         self.client_secret = client_secret.strip()
         self._http = http or httpx.AsyncClient(timeout=timeout_s)
         self._own_http = http is None
+        # Gmail allows each user about 250 quota units a second (a thread read costs
+        # 10). Reading flat out ran into it on the first backfill (3 Dec): calls are
+        # spaced to at most 10 a second, and a "slow down" answer is retried with a
+        # growing wait before the reader is told to pause.
+        self.min_interval_s = min_interval_s
+        self.backoff_s = backoff_s
+        self._next_at = 0.0
+        self._pace_lock = asyncio.Lock()
 
     @property
     def configured(self) -> bool:
@@ -90,9 +110,28 @@ class GoogleMail:
         raise GoogleError(f"token refresh failed: {r.status_code} {err}")
 
     # -- Gmail ---------------------------------------------------------------------
+    async def _pace(self) -> None:
+        if self.min_interval_s <= 0:
+            return
+        async with self._pace_lock:
+            now = time.monotonic()
+            wait = self._next_at - now
+            self._next_at = max(now, self._next_at) + self.min_interval_s
+        if wait > 0:
+            await asyncio.sleep(wait)
+
     async def _get(self, access: str, path: str, **params: Any) -> dict[str, Any]:
-        r = await self._http.get(f"{GMAIL}/{path}", params=params,
-                                 headers={"Authorization": f"Bearer {access}"})
+        for attempt in range(4):
+            await self._pace()
+            r = await self._http.get(f"{GMAIL}/{path}", params=params,
+                                     headers={"Authorization": f"Bearer {access}"})
+            limited = r.status_code == 429 or (r.status_code == 403 and bool(_RATE_RX.search(r.text)))
+            if not limited:
+                break
+            if attempt < 3:
+                await asyncio.sleep(self.backoff_s * (2 ** attempt))
+                continue
+            raise RateLimitedError(f"Gmail asked PRISM to slow down ({r.status_code}, per-user quota)")
         if r.status_code == 401:
             raise TokenDeadError("Gmail refused the access token")
         if r.status_code == 404:
