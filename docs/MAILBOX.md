@@ -91,9 +91,11 @@ connect, e.g. 12 months.
 ## The Drive reader — each analyst's customer folders
 
 Each person connects their Drive once, in the same dialog (account menu → **My mailbox
-and Drive** → *My Drive*): paste the link of the folder that holds **one folder per
-customer** — in My Drive or on a Shared Drive — and allow read-only Drive access. Every
-hour:
+and Drive** → *My Drive*): **Connect my Drive and choose folders** asks Google once for
+read-only Drive, then Google's own folder picker opens and they tick the folders that
+hold their customers — one or several, in My Drive, a Shared drive or Shared with me.
+*Choose more folders* adds others later (up to 10); a folder's link can also be pasted.
+Nothing is read until a folder is chosen. Every hour:
 
 * each folder inside it is matched to a company by its name (the client master's name,
   the legal name without Pvt Ltd, the company code, or a news alias). A folder whose
@@ -183,6 +185,12 @@ list, never merged automatically.
    **For the Drive reader (release 370):** enable the **Google Drive API** in the same
    project, and add the scope `https://www.googleapis.com/auth/drive.readonly` to the
    consent screen's scopes (Data access → Add or remove scopes).
+   **For Choose folders (release 372):** enable the **Google Picker API**, create an
+   **API key** (APIs & Services → Credentials → Create credentials → API key) restricted
+   to the Google Picker API and to PRISM's web addresses (HTTP referrers, e.g.
+   `https://<prism-host>/*`), and note the project NUMBER (Dashboard → Project info).
+   In `.env`: `GOOGLE_PICKER_API_KEY=` and `GOOGLE_PROJECT_NUMBER=`. Without them people
+   paste a folder link instead.
 2. **`.env`** in `deploy/compose/`:
    ```
    GOOGLE_SSO_CLIENT_SECRET=<the client's secret>

@@ -125,3 +125,69 @@ export async function requestGoogleCode(clientId: string, scope: string, loginHi
     client.requestCode();
   });
 }
+
+// --------------------------------------------------------------------------- //
+// Google's folder picker (Drive reader → Choose folders)
+// --------------------------------------------------------------------------- //
+let pickerLoad: Promise<void> | null = null;
+
+function loadPicker(): Promise<void> {
+  const w = window as any;
+  if (w.google?.picker) return Promise.resolve();
+  if (pickerLoad) return pickerLoad;
+  pickerLoad = new Promise((resolve, reject) => {
+    const fail = () => { pickerLoad = null; reject(new Error(
+      'Could not load Google’s folder picker (apis.google.com blocked — check ad-blockers).')); };
+    const load = () => w.gapi.load('picker', { callback: () => resolve(), onerror: fail });
+    if (w.gapi?.load) { load(); return; }
+    const s = document.createElement('script');
+    s.src = 'https://apis.google.com/js/api.js';
+    s.async = true;
+    s.onload = load;
+    s.onerror = fail;
+    document.head.appendChild(s);
+  });
+  return pickerLoad;
+}
+
+export interface PickedFolder { id: string; name: string }
+
+/**
+ * Google's own picker, folders only, several at once: My Drive, Shared drives and
+ * Shared with me. Resolves with what was picked ([] on Cancel). The token is a
+ * short-lived read-only token to the person's own Drive, minted by PULSE.
+ */
+export async function pickDriveFolders(opts: { token: string; key: string; appId?: string;
+  title?: string }): Promise<PickedFolder[]> {
+  await loadPicker();
+  const g = (window as any).google.picker;
+  const FOLDER = 'application/vnd.google-apps.folder';
+  const folders = () => new g.DocsView(g.ViewId.FOLDERS).setIncludeFolders(true)
+    .setSelectFolderEnabled(true).setMimeTypes(FOLDER);
+  return new Promise((resolve) => {
+    let builder = new g.PickerBuilder()
+      .addView(folders().setParent('root'))
+      .addView(folders().setEnableDrives(true))
+      .addView(folders().setOwnedByMe(false))
+      .enableFeature(g.Feature.MULTISELECT_ENABLED)
+      .enableFeature(g.Feature.SUPPORT_DRIVES)
+      .setOAuthToken(opts.token)
+      .setDeveloperKey(opts.key)
+      .setTitle(opts.title || 'Choose the folders that hold your customers')
+      .setCallback((data: any) => {
+        const action = data[g.Response.ACTION];
+        if (action === g.Action.PICKED) {
+          resolve((data[g.Response.DOCUMENTS] || []).map((d: any) => ({
+            id: String(d[g.Document.ID]), name: String(d[g.Document.NAME] || '') })));
+        } else if (action === g.Action.CANCEL) {
+          resolve([]);
+        }
+      });
+    if (opts.appId) builder = builder.setAppId(opts.appId);
+    builder.build().setVisible(true);
+    // The picker opens over the page; lift it above the dialog that opened it.
+    const lift = () => document.querySelectorAll<HTMLElement>('.picker-dialog-bg, .picker-dialog')
+      .forEach((el) => { el.style.zIndex = '2000'; });
+    lift(); setTimeout(lift, 50); setTimeout(lift, 400);
+  });
+}

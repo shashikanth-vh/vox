@@ -70,7 +70,8 @@ export default function MailboxDialog({ open, onClose }: { open: boolean; onClos
   const skipped = counts?.skipped ? Object.entries(counts.skipped).sort((a, b) => b[1] - a[1]) : [];
 
   return (
-    <Dialog open={open} onClose={() => !busy && onClose()} maxWidth="sm" fullWidth>
+    // disableEnforceFocus: Google's folder picker opens in its own frame over this dialog.
+    <Dialog open={open} onClose={() => !busy && onClose()} maxWidth="sm" fullWidth disableEnforceFocus>
       <DialogTitle sx={{ fontSize: 16 }}>My mailbox and Drive</DialogTitle>
       <DialogContent dividers>
         <Typography sx={{ fontSize: 14, fontWeight: 700, mb: 1 }}>My mailbox</Typography>

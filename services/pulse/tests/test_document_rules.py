@@ -307,3 +307,43 @@ async def test_a_person_can_read_more_than_one_folder(tmp_path):
 
 
 _ = _b64
+
+
+# --------------------------------------------------------------------------- #
+# Choosing folders in Google's picker
+# --------------------------------------------------------------------------- #
+@pytest.mark.asyncio
+async def test_drive_connects_first_and_folders_are_chosen_after_several_at_once(tmp_path):
+    drive, ingest = _tree("ravi@evamfinance.com"), FakeIngest()
+    drive.add(None, "SECONDROOT0001", "Shared intake", FOLDER)
+    drive.add("SECONDROOT0001", "CINTAKE", "Acme Solar Pvt Ltd", FOLDER)
+    drive.add("CINTAKE", "x-intake", "GST certificate.pdf", data=b"%PDF gst")
+    store = MailStore(str(tmp_path / "mail.json"))
+    dr = driver.DriveReader(store, DriveGoogle("x", {}), drive, FakeRegister([ACME]).firms_fn, ingest,
+                            driver.DriveConfig(), ["EVAM"])
+    st = await dr.connect("EVAM", "ravi@evamfinance.com", "c")
+    assert st["connected"] and st["roots"] == []
+    idle = await dr.run_drive("EVAM", "ravi@evamfinance.com")
+    assert "No folder chosen" in idle["note"] and ingest.calls == []
+    assert await dr.picker_token("EVAM", "ravi@evamfinance.com") == "acc"
+
+    st = await dr.add_folders("EVAM", "ravi@evamfinance.com", ["ROOT1234567", "SECONDROOT0001", "ROOT1234567"])
+    assert st["added"] == 2 and [r["id"] for r in st["roots"]] == ["ROOT1234567", "SECONDROOT0001"]
+    again = await dr.add_folders("EVAM", "ravi@evamfinance.com", ["SECONDROOT0001"])
+    assert again["added"] == 0, "a folder already read is passed over, not refused"
+    await dr.run_drive("EVAM", "ravi@evamfinance.com")
+    assert {"FY25.pdf", "GST certificate.pdf"} <= {c["filename"] for c in ingest.calls}
+
+    # A reconnect keeps the folders and the counts.
+    dr.drives("EVAM")["ravi@evamfinance.com"]["status"] = "reconnect"
+    st = await dr.connect("EVAM", "ravi@evamfinance.com", "c2")
+    assert st["status"] == "connected" and len(st["roots"]) == 2 and st["counts"]["files"] > 0
+
+
+@pytest.mark.asyncio
+async def test_the_picker_token_route_needs_a_key_and_a_connected_drive(pulse):
+    hdr = {"X-Tenant": "EVAM", "X-User-Email": "ravi@evamfinance.com"}
+    r = await pulse.get("/v1/drive/picker-token", headers=hdr)
+    assert r.status_code == 503 and "PULSE_GOOGLE_PICKER_KEY" in r.json()["message"]
+    me = await pulse.get("/v1/drive/me", headers=hdr)
+    assert me.json()["picker"] is False

@@ -497,6 +497,8 @@ services:
       PULSE_DRIVE_ENABLED: "${PULSE_DRIVE_ENABLED:-true}"
       PULSE_DRIVE_INTERVAL_S: "${PULSE_DRIVE_INTERVAL_S:-3600}"
       PULSE_DRIVE_MAX_FILES_PER_RUN: "${PULSE_DRIVE_MAX_FILES_PER_RUN:-300}"
+      PULSE_GOOGLE_PICKER_KEY: "${GOOGLE_PICKER_API_KEY:-}"
+      PULSE_GOOGLE_PROJECT_NUMBER: "${GOOGLE_PROJECT_NUMBER:-}"
     volumes:
       - pulsedata:/data/pulse
     # No host port: PULSE is reachable ONLY through the gateway (edge → /pulse/...).

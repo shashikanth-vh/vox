@@ -129,6 +129,7 @@ export interface DriveStatus {
   configured: boolean;
   enabled?: boolean;
   client_id?: string;
+  picker?: boolean;          // Google's folder picker is set up on the server
   status?: 'connected' | 'reconnect';
   error?: string | null;
   root?: { id: string; name: string; link?: string | null; drive_id?: string | null };
@@ -155,8 +156,12 @@ export interface DriveFolder {
 
 export const driveService = {
   me: () => call<DriveStatus>(() => drive.get('/me')),
-  connect: (code: string, folder: string, name: string) =>
-    call<DriveStatus>(() => drive.post('/connect', { code, folder, name })),
+  connect: (code: string, folder: string, name: string, folders: string[] = []) =>
+    call<DriveStatus>(() => drive.post('/connect', { code, folder, name, folders })),
+  pickerToken: () => call<{ ok: boolean; access_token: string; key: string; app_id?: string }>(
+    () => drive.get('/picker-token')),
+  addFolders: (folders: string[]) => call<DriveStatus & { added?: number }>(
+    () => drive.post('/folders/add', { folders })),
   setFolder: (folder: string) => call<DriveStatus>(() => drive.post('/folder', { folder })),
   addFolder: (folder: string) => call<DriveStatus>(() => drive.post('/folders/add', { folder })),
   removeFolder: (id: string) => call<DriveStatus>(() => drive.post('/folders/remove', { id })),

@@ -1223,13 +1223,35 @@ def create_app() -> FastAPI:
         out = request.app.state.drive_reader.status(tenant, email)
         out["enabled"] = settings.drive_enabled
         out["client_id"] = settings.google_client_id
+        out["picker"] = bool(settings.google_picker_key)
         return out
+
+    @app.get("/v1/drive/picker-token", tags=["Drive"],
+             summary="A short-lived token to the caller's own Drive, for Google's folder picker")
+    async def drive_picker_token(request: Request, tenant: str = Depends(tenant_of),
+                                 x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        email, _ = _caller(request)
+        if not email:
+            return ORJSONResponse(status_code=401, content={"ok": False, "message": "Sign in first."})
+        if not settings.google_picker_key:
+            return ORJSONResponse(status_code=503, content={
+                "ok": False, "message": "The folder picker is not set up on this server "
+                                        "(PULSE_GOOGLE_PICKER_KEY) — paste a folder link instead."})
+        try:
+            token = await request.app.state.drive_reader.picker_token(tenant, email)
+        except (GoogleError, driver.DriveError) as exc:
+            return _drive_refused(exc)
+        return {"ok": True, "access_token": token, "key": settings.google_picker_key,
+                "app_id": settings.google_project_number}
 
     @app.post("/v1/drive/connect", tags=["Drive"],
               summary="Connect the caller's Drive with Google's consent code and the customers folder")
     async def drive_connect(payload: dict, request: Request, tenant: str = Depends(tenant_of),
                             x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
-        """``{"code": …, "folder": "<link of the folder holding one folder per customer>"}``."""
+        """``{"code": …, "folder": "<a pasted link>", "folders": ["<id from the picker>", …]}``.
+        Both are optional: the person may choose folders in the picker right after."""
         if (denied := _require_api_key(settings, x_api_key)) is not None:
             return denied
         email, _ = _caller(request)
@@ -1244,7 +1266,8 @@ def create_app() -> FastAPI:
         dr: driver.DriveReader = request.app.state.drive_reader
         try:
             status = await dr.connect(tenant, email, code, str(payload.get("folder") or ""),
-                                      display_name=str(payload.get("name") or ""))
+                                      display_name=str(payload.get("name") or ""),
+                                      folders=[str(f) for f in (payload.get("folders") or [])][:10])
         except (GoogleError, driver.DriveError) as exc:
             return _drive_refused(exc)
         _background(request, dr.run_drive(tenant, email))
@@ -1276,7 +1299,9 @@ def create_app() -> FastAPI:
             return ORJSONResponse(status_code=401, content={"ok": False, "message": "Sign in first."})
         dr: driver.DriveReader = request.app.state.drive_reader
         try:
-            status = await dr.add_folder(tenant, email, str(payload.get("folder") or ""))
+            many = [str(f) for f in (payload.get("folders") or [])][:10]
+            status = (await dr.add_folders(tenant, email, many) if many
+                      else await dr.add_folder(tenant, email, str(payload.get("folder") or "")))
         except (GoogleError, driver.DriveError) as exc:
             return _drive_refused(exc)
         _background(request, dr.run_drive(tenant, email))

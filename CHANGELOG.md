@@ -6,6 +6,15 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Drive: choose folders in Google's picker, several at once.** *Connect my Drive and
+  choose folders* asks for read-only Drive, then opens Google's folder picker (My Drive,
+  Shared drives, Shared with me; multi-select); *Choose more folders* adds others later.
+  Pasting a link stays as a fallback. Connecting no longer needs a folder first (nothing
+  is read until one is chosen), and a reconnect keeps the folders and counts. PULSE mints
+  the picker a short-lived token to the person's own Drive (`GET /v1/drive/picker-token`).
+  Setup: enable the Google Picker API, create a referrer-restricted API key, and set
+  `GOOGLE_PICKER_API_KEY` and `GOOGLE_PROJECT_NUMBER` in `.env` (docs/MAILBOX.md).
+
 - **The readers follow Kannan's brief v2 (28 Nov 2026).** Left out: Evam's fee
   records, multi-customer trackers (collections MIS, portfolio and pipeline reports),
   PRISM's own mail, calendar replies, conversations of nothing but chasers and

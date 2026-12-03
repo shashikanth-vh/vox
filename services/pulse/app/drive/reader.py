@@ -143,8 +143,10 @@ class DriveReader:
         return {"id": item["id"], "name": item.get("name") or "", "drive_id": item.get("driveId"),
                 "link": item.get("webViewLink")}
 
-    async def connect(self, tenant: str, email: str, code: str, folder: str, *,
-                      display_name: str = "") -> dict[str, Any]:
+    async def connect(self, tenant: str, email: str, code: str, folder: str = "", *,
+                      display_name: str = "", folders: list[str] | None = None) -> dict[str, Any]:
+        """Connect the Drive. Folders may come now (a pasted link, or ids from Google's
+        picker) or right after — until one is chosen, nothing is read."""
         email = email.lower().strip()
         tokens = await self.google.exchange_code(code, scope=SCOPE, what="Drive read-only access")
         access = str(tokens["access_token"])
@@ -152,16 +154,31 @@ class DriveReader:
         if who != email:
             raise DriveError(f"The Drive you allowed is {who or 'another account'}, but you are "
                              f"signed in as {email}. Connect your own work Drive.")
-        root = await self._resolve_root(access, folder)
+        wanted = [f for f in [folder, *(folders or [])] if str(f or "").strip()]
+        before = self.drives(tenant).get(email)
+        # A RECONNECT keeps the folders and counts it had; new ones are added.
+        roots: list[dict[str, Any]] = self.roots_of(before) if before else []
+        for f in wanted[:10]:
+            r = await self._resolve_root(access, f)
+            if all(x["id"] != r["id"] for x in roots) and len(roots) < 10:
+                roots.append(r)
+        if before is not None:
+            before.update({"token": self.store.seal(str(tokens["refresh_token"])), "status": "connected",
+                           "error": None, "roots": roots, "root": roots[0] if roots else None,
+                           "name": display_name or before.get("name", "")})
+            self.store.save()
+            log.info("pulse_drive_reconnected", extra={"tenant": tenant, "drive": email})
+            return self.status(tenant, email)
         self.drives(tenant)[email] = {
             "email": email, "name": display_name, "token": self.store.seal(str(tokens["refresh_token"])),
-            "connected_at": time.time(), "root": root, "roots": [root], "status": "connected",
-            "error": None,
+            "connected_at": time.time(), "root": roots[0] if roots else None, "roots": roots,
+            "status": "connected", "error": None,
             "last_run": None, "last_ok": None,
             "counts": {"files": 0, "documents": {}, "skipped": {}, "errors": 0},
         }
         self.store.save()
-        log.info("pulse_drive_connected", extra={"tenant": tenant, "drive": email, "root": root["id"]})
+        log.info("pulse_drive_connected", extra={"tenant": tenant, "drive": email,
+                                                 "folders": [r["id"] for r in roots]})
         return self.status(tenant, email)
 
     async def set_folder(self, tenant: str, email: str, folder: str) -> dict[str, Any]:
@@ -180,20 +197,45 @@ class DriveReader:
 
     async def add_folder(self, tenant: str, email: str, folder: str) -> dict[str, Any]:
         """Another folder of customers (a second Shared Drive, a team's intake folder)."""
+        return await self.add_folders(tenant, email, [folder], strict=True)
+
+    async def add_folders(self, tenant: str, email: str, folders: list[str], *,
+                          strict: bool = False) -> dict[str, Any]:
+        """Folders chosen in Google's picker (several at once) or pasted. One already
+        read is passed over (refused when it is the only one, ``strict``)."""
         rec = self.drives(tenant).get(email.lower())
         if rec is None:
             raise DriveError("Drive not connected.")
         access = await self.google.access_token(self.store.open_token(rec["token"]) or "")
-        root = await self._resolve_root(access, folder)
         roots = self.roots_of(rec)
-        if any(r["id"] == root["id"] for r in roots):
-            raise DriveError(f"\u201c{root['name']}\u201d is already being read.")
-        if len(roots) >= 10:
-            raise DriveError("At most 10 folders per person.")
-        rec["roots"] = [*roots, root]
-        rec["root"] = rec["roots"][0]
+        added = 0
+        for folder in folders:
+            root = await self._resolve_root(access, folder)
+            if any(r["id"] == root["id"] for r in roots):
+                if strict:
+                    raise DriveError(f"\u201c{root['name']}\u201d is already being read.")
+                continue
+            if len(roots) >= 10:
+                raise DriveError("At most 10 folders per person.")
+            roots.append(root)
+            added += 1
+        rec["roots"] = roots
+        rec["root"] = roots[0] if roots else None
         self.store.save()
-        return self.status(tenant, email)
+        out = self.status(tenant, email)
+        out["added"] = added
+        return out
+
+    async def picker_token(self, tenant: str, email: str) -> str:
+        """A short-lived access token to the caller's OWN Drive, for Google's folder
+        picker in their browser (read-only, about an hour)."""
+        rec = self.drives(tenant).get(email.lower())
+        if rec is None:
+            raise DriveError("Drive not connected.")
+        refresh = self.store.open_token(rec.get("token") or "")
+        if not refresh:
+            raise DriveError("The Drive connection is unreadable — reconnect it.")
+        return await self.google.access_token(refresh)
 
     def remove_folder(self, tenant: str, email: str, folder_id: str) -> dict[str, Any]:
         rec = self.drives(tenant).get(email.lower())
@@ -250,6 +292,8 @@ class DriveReader:
             access = await self.google.access_token(refresh)
             firms = await self._firms(tenant)
             budget = [self.config.max_files_per_run]
+            if not self.roots_of(rec):
+                stats["note"] = "No folder chosen yet — choose the folders that hold your customers."
             for root in self.roots_of(rec):
                 await self._customers_in(tenant, email, access, root, root["id"], [], 0, firms,
                                          budget, stats)

@@ -2,25 +2,26 @@ import { useState } from 'react';
 import { Alert, Box, Button, Chip, Link, Stack, TextField, Typography } from '@mui/material';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../../auth/AuthContext';
-import { requestGoogleCode } from '../../auth/googleIdentity';
+import { pickDriveFolders, requestGoogleCode } from '../../auth/googleIdentity';
 import { GOOGLE_SSO_CLIENT_ID } from '../../api/axiosClient';
 import { DRIVE_SCOPE, docSummary, driveService, when, type DriveStatus } from '../../services/mailboxService';
 
 /**
  * My Drive — a person's connection to the Drive reader, inside the My mailbox dialog.
  *
- * Not connected: the link of the folder that holds one folder per customer (in My
- * Drive or a Shared Drive), then Connect — Google's consent screen asks once for
- * read-only Drive. Connected: the folder, what was read and filed, folders waiting
- * for someone to say which company they are, more folders, Read now, Disconnect.
- * A folder may hold customers directly, or as groups and containers ("01 Customer
- * Groups / Srichakra / Srichakra Polymers") — the reader finds the company folders.
+ * Connect my Drive asks Google once for read-only Drive; then Google's own folder
+ * picker opens and the person ticks the folders that hold their customers — one or
+ * several, in My Drive, a Shared drive or Shared with me. Choose folders adds more
+ * later. Where the server has no picker key, or for anyone who prefers it, a folder's
+ * link can be pasted instead. A folder may hold customers directly or grouped
+ * ("01 Customer Groups / Srichakra / Srichakra Polymers"); the reader finds the
+ * company folders.
  */
 export default function DriveSection({ open }: { open: boolean }) {
   const { user, session } = useAuth();
   const qc = useQueryClient();
   const [folder, setFolder] = useState('');
-  const [editing, setEditing] = useState(false);
+  const [pasting, setPasting] = useState(false);
   const [busy, setBusy] = useState<'connect' | 'folder' | 'disconnect' | 'read' | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -32,30 +33,58 @@ export default function DriveSection({ open }: { open: boolean }) {
     refetchInterval: open ? 15_000 : false,
   });
   const refresh = () => void qc.invalidateQueries({ queryKey: ['drive'] });
+  const picker = !!st?.picker;
+  const roots = st?.roots?.length ? st.roots : st?.root ? [st.root] : [];
+
+  /** Google's picker over the person's own Drive; the chosen folders are added. */
+  const choose = async (): Promise<number> => {
+    const t = await driveService.pickerToken();
+    if (!t.ok || !t.data) throw new Error(t.error || 'The folder picker could not be opened.');
+    const picked = await pickDriveFolders({ token: t.data.access_token, key: t.data.key, appId: t.data.app_id });
+    if (!picked.length) return 0;
+    const r = await driveService.addFolders(picked.map((p) => p.id));
+    if (!r.ok) throw new Error(r.error);
+    return r.data?.added ?? picked.length;
+  };
 
   const connect = async (given?: string) => {
-    const target = (given ?? folder).trim();
+    const link = (given ?? folder).trim();
     setErr(null); setNote(null); setBusy('connect');
     try {
-      if (!target) throw new Error('Paste the link of your customers folder first.');
+      if (!picker && !link) throw new Error('Paste the link of your customers folder first.');
       const clientId = st?.client_id || GOOGLE_SSO_CLIENT_ID;
       if (!clientId) throw new Error('Google sign-in is not configured on this server (GOOGLE_SSO_CLIENT_ID).');
       const code = await requestGoogleCode(clientId, DRIVE_SCOPE, session?.email);
-      const r = await driveService.connect(code, target, user.full);
+      const r = await driveService.connect(code, link, user.full);
       if (!r.ok) throw new Error(r.error);
-      setNote('Connected. Reading your customer folders in the background; the first pass takes a few minutes.');
-      setFolder(''); refresh();
+      setFolder(''); setPasting(false); refresh();
+      if (link || (r.data?.roots?.length ?? 0) > 0) {
+        setNote('Connected. Reading your customer folders in the background; the first pass takes a few minutes.');
+      } else {
+        const n = await choose();
+        setNote(n ? `Connected, ${n} folder${n === 1 ? '' : 's'} chosen. Reading in the background; the first pass takes a few minutes.`
+          : 'Connected. Choose the folders that hold your customers to start reading.');
+        refresh();
+      }
     } catch (e: any) { setErr(e?.message || String(e)); } finally { setBusy(null); }
   };
-  const addFolder = async () => {
+  const chooseMore = async () => {
+    setErr(null); setNote(null); setBusy('folder');
+    try {
+      const n = await choose();
+      setNote(n ? `${n} folder${n === 1 ? '' : 's'} added. Reading now.` : 'No new folder chosen.');
+      refresh();
+    } catch (e: any) { setErr(e?.message || String(e)); } finally { setBusy(null); }
+  };
+  const addPasted = async () => {
     setErr(null); setBusy('folder');
     const r = await driveService.addFolder(folder.trim());
     setBusy(null);
     if (!r.ok) { setErr(r.error || 'That folder could not be used.'); return; }
-    setEditing(false); setFolder(''); setNote('Folder added. Reading it now.'); refresh();
+    setPasting(false); setFolder(''); setNote('Folder added. Reading it now.'); refresh();
   };
   const removeFolder = async (id: string, name: string) => {
-    if (!confirm(`Stop reading \u201c${name}\u201d? What was filed from it stays.`)) return;
+    if (!confirm(`Stop reading “${name}”? What was filed from it stays.`)) return;
     setErr(null); setBusy('folder');
     const r = await driveService.removeFolder(id);
     setBusy(null);
@@ -78,11 +107,11 @@ export default function DriveSection({ open }: { open: boolean }) {
   };
 
   const connected = !!st?.connected;
-  const folderField = (
-    <TextField size="small" fullWidth id="drive-folder" label="Customers folder link"
+  const linkField = (
+    <TextField size="small" fullWidth id="drive-folder" label="Folder link"
       placeholder="https://drive.google.com/drive/folders/…" value={folder}
       onChange={(e) => setFolder(e.target.value)}
-      helperText="The folder that holds your customer folders (directly, or grouped) — in My Drive or a Shared Drive." />
+      helperText="Open the folder in Drive and copy the address, or Share → Copy link." />
   );
 
   return (
@@ -94,20 +123,26 @@ export default function DriveSection({ open }: { open: boolean }) {
         <Stack spacing={1.25}>
           <Typography sx={{ fontSize: 13.5 }}>
             PRISM can read your customer folders in Drive, <b>read-only</b>, and file each customer's documents in
-            that company's Data Register. A file the register already holds (from e-mail, or a colleague's Drive)
-            is not copied again. Nothing outside the folder you name is read.
+            that company's Data Register. You choose the folders; nothing else in your Drive is read. A file the
+            register already holds (from e-mail, or a colleague's Drive) is not copied again.
           </Typography>
-          {folderField}
+          {(!picker || pasting) && linkField}
           {!st.configured && (
             <Alert severity="warning" sx={{ fontSize: 12.5 }}>
               The server has no Google client secret yet (PULSE_GOOGLE_CLIENT_SECRET), so Connect cannot finish. Ask the Admin.
             </Alert>
           )}
-          <Box>
-            <Button variant="contained" size="small" onClick={() => void connect()} disabled={!!busy || !st.configured || !folder.trim()}>
-              {busy === 'connect' ? 'Waiting for Google…' : 'Connect my Drive'}
+          <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+            <Button variant="contained" size="small" onClick={() => void connect()}
+              disabled={!!busy || !st.configured || ((!picker || pasting) && !folder.trim())}>
+              {busy === 'connect' ? 'Waiting for Google…' : picker && !pasting ? 'Connect my Drive and choose folders' : 'Connect my Drive'}
             </Button>
-          </Box>
+            {picker && (
+              <Button size="small" onClick={() => setPasting((v) => !v)} disabled={!!busy}>
+                {pasting ? 'Use the folder picker instead' : 'Paste a folder link instead'}
+              </Button>
+            )}
+          </Stack>
         </Stack>
       )}
       {st && connected && (
@@ -117,21 +152,28 @@ export default function DriveSection({ open }: { open: boolean }) {
               color={st.status === 'reconnect' ? 'error' : 'success'} variant="outlined" />
             <Typography sx={{ fontSize: 12.5, color: 'text.secondary' }}>connected {when(st.connected_at)}</Typography>
           </Stack>
-          <Box>
-            <Typography sx={{ fontSize: 12, color: 'text.secondary', mb: 0.25 }}>Folders read</Typography>
-            {(st.roots?.length ? st.roots : st.root ? [st.root] : []).map((r, _i, all) => (
-              <Stack key={r.id} direction="row" spacing={1} alignItems="center">
-                <Typography sx={{ fontSize: 13 }}>
-                  📁 {r.link ? <Link href={r.link} target="_blank" rel="noreferrer">{r.name}</Link> : r.name}
-                </Typography>
-                {all.length > 1 && (
-                  <Button size="small" color="inherit" sx={{ minWidth: 0, fontSize: 11.5 }} disabled={!!busy}
-                    onClick={() => void removeFolder(r.id, r.name)}>Stop reading</Button>
-                )}
-              </Stack>
-            ))}
-          </Box>
           {st.error && <Alert severity="error" sx={{ fontSize: 12.5 }}>{st.error}</Alert>}
+          {roots.length === 0 && st.status !== 'reconnect' && (
+            <Alert severity="info" sx={{ fontSize: 12.5 }}>
+              No folder chosen yet. Choose the folders that hold your customers; nothing is read until you do.
+            </Alert>
+          )}
+          {roots.length > 0 && (
+            <Box>
+              <Typography sx={{ fontSize: 12, color: 'text.secondary', mb: 0.25 }}>Folders read</Typography>
+              {roots.map((r) => (
+                <Stack key={r.id} direction="row" spacing={1} alignItems="center">
+                  <Typography sx={{ fontSize: 13 }}>
+                    📁 {r.link ? <Link href={r.link} target="_blank" rel="noreferrer">{r.name}</Link> : r.name}
+                  </Typography>
+                  {roots.length > 1 && (
+                    <Button size="small" color="inherit" sx={{ minWidth: 0, fontSize: 11.5 }} disabled={!!busy}
+                      onClick={() => void removeFolder(r.id, r.name)}>Stop reading</Button>
+                  )}
+                </Stack>
+              ))}
+            </Box>
+          )}
           <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 1 }}>
             {[['Last read', when(st.last_run)], ['Customer folders', String(st.folders?.seen ?? 0)],
               ['Matched', String(st.folders?.mapped ?? 0)], ['Waiting for you', String(st.waiting ?? 0)],
@@ -151,23 +193,30 @@ export default function DriveSection({ open }: { open: boolean }) {
               Folders whose company could not be told from the name wait under Tools → Mail review queue.
             </Typography>
           )}
-          {editing && (
+          {pasting && (
             <Stack direction="row" spacing={1} alignItems="flex-start">
-              {folderField}
-              <Button size="small" variant="contained" onClick={addFolder} disabled={!!busy || !folder.trim()} sx={{ mt: 0.5 }}>
+              {linkField}
+              <Button size="small" variant="contained" onClick={addPasted} disabled={!!busy || !folder.trim()} sx={{ mt: 0.5 }}>
                 {busy === 'folder' ? 'Saving…' : 'Add'}
               </Button>
             </Stack>
           )}
           <Stack direction="row" spacing={1} flexWrap="wrap">
-            {st.status !== 'reconnect' && (
+            {st.status !== 'reconnect' && picker && (
+              <Button size="small" variant={roots.length ? 'text' : 'contained'} onClick={() => void chooseMore()} disabled={!!busy}>
+                {busy === 'folder' ? 'Opening…' : roots.length ? 'Choose more folders' : 'Choose folders'}
+              </Button>
+            )}
+            {st.status !== 'reconnect' && !pasting && (
+              <Button size="small" onClick={() => setPasting(true)} disabled={!!busy}>Paste a folder link</Button>
+            )}
+            {st.status !== 'reconnect' && roots.length > 0 && (
               <Button size="small" onClick={readNow} disabled={!!busy || !!st.reading}>
                 {st.reading ? 'Reading…' : busy === 'read' ? 'Starting…' : 'Read now'}
               </Button>
             )}
-            {!editing && <Button size="small" onClick={() => setEditing(true)} disabled={!!busy}>Add another folder</Button>}
             {st.status === 'reconnect' && (
-              <Button size="small" variant="contained" disabled={!!busy} onClick={() => void connect(st.root?.id || '')}>
+              <Button size="small" variant="contained" disabled={!!busy} onClick={() => void connect(roots[0]?.id || '')}>
                 Reconnect my Drive
               </Button>
             )}

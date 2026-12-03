@@ -149,6 +149,11 @@ class Settings(BaseSettings):
     drive_max_files_per_run: int = 300   # downloads per person per pass; the rest wait
     drive_max_depth: int = 5             # subfolder levels read under a company's folder
     drive_min_confidence: float = 0.75   # a folder name matched below this waits for a person
+    # Google's folder picker in the browser: an API key restricted to the Picker API and
+    # PRISM's web addresses (safe to hand to the browser), and optionally the Cloud
+    # project NUMBER. Blank key = people paste a folder link instead.
+    google_picker_key: str = ""
+    google_project_number: str = ""
     # Tenants the monitor covers (comma-separated); blank = PULSE_REGISTER_TENANT.
     monitor_tenants: str = ""
     # Google searches the monitor may spend an hour. Google allows a cloud host ~450;
