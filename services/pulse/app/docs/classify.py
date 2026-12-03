@@ -18,7 +18,9 @@ import re
 _RULES: list[tuple[str, str]] = [
     ("comp", r"gst ?returns?|gstr|cibil|crif|bureau|experian|equifax|"
              r"statutory|compliance|epf|esic|tds return|roc filing"),
-    ("bank", r"bank ?statement|statement of account|\bsoa\b|bank|sanction letter|sanction|"
+    ("bank", r"bank ?statement|statement of account|"
+             r"\b(hdfc|icici|sbi|axis|kotak|idfc|indusind|federal|canara|pnb|rbl|yes|bob|"
+             r"union|indian|boi|uco|idbi)\b.{0,30}\bstatements?\b|\bsoa\b|bank|sanction letter|sanction|"
              r"loan ?(agreement|statement|outstanding)|repayment|emi|overdraft|\bod\b|\bcc limit|"
              r"cash credit|debt|borrowing|lender"),
     ("fin", r"financial|audited|audit report|balance ?sheet|\bbs\b|p ?& ?l|p ?and ?l|pnl|"
@@ -42,12 +44,13 @@ _COMPILED = [(k, re.compile(rx, re.I)) for k, rx in _RULES]
 # Agreements & Disbursements" is Evam's deal, not an existing lender's sanction.
 _FOLDER_RULES: list[tuple[str | None, re.Pattern[str]]] = [(k, re.compile(rx, re.I)) for k, rx in [
     ("kyc", r"company kyc|corporate documents|promoters?\s*(and|&)\s*management"),
-    ("deal", r"business\s*(and|&)\s*operations|funding requests?|credit appraisal|"
+    ("deal", r"deal documents?|business\s*(and|&)\s*operations|funding requests?|credit appraisal|"
              r"sanctions?,?\s*agreements|disbursements?"),
     ("fin", r"financial statements|analyst workings?"),
     ("bank", r"banking\s*(and|&)\s*existing|monitoring\s*(and|&)\s*collections?"),
     ("proj", r"projects?,?\s*assets"),
-    (None, r"general correspondence|meetings?\s*(and|&)?\s*meeting records|^\s*\d*\s*meetings?\b"),
+    (None, r"general correspondence|meetings?\s*(and|&)?\s*meeting records|^\s*\d*\s*meetings?\b|"
+           r"^\s*\d*\s*others?\s*$"),
 ]]
 
 

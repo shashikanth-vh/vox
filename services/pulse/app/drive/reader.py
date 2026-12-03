@@ -82,6 +82,15 @@ def match_folder(name: str, firms: list[Firm]) -> Match | None:
       0.95  the folder name IS the company's name, legal name (without Pvt Ltd…), alias or code
       0.80  the folder name contains exactly one company's name (or the name contains the folder's)
     Two companies equally good → the better is returned at 0.6 (a person decides)."""
+    # The standard names a company folder "Legal Name [CODE]": the code in brackets is
+    # the exact key, whatever the spelling of the name before it.
+    bracket = re.search(r"\[([^\]]{2,60})\]", name or "")
+    if bracket:
+        code = _norm(bracket.group(1))
+        hits = [f for f in firms if f.code and _norm(f.code) == code]
+        if len(hits) == 1:
+            return Match(hits[0], 0.95, f"code [{hits[0].code}] in the folder name")
+        name = (name[: bracket.start()] + name[bracket.end():]).strip()
     n = _norm(_CORP_RX.sub("", name))
     raw = _norm(name)
     if not n:

@@ -6,6 +6,12 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Drive: the proposed folder standard files with no guessing.** A folder named
+  "Legal Name [CODE]" matches the company by the PRISM code in brackets (exact, 0.95);
+  "06 Deal Documents" maps to Deal Documents and "07 Other" lets the file name decide;
+  a bank statement named after its bank ("HDFC statement Apr-Sep.pdf") goes to
+  Banking & Debt.
+
 - **Drive: folders laid out by kind of document are read too.** "Client and related /
   NDA's / Oxyzo", "Mandate letters / …", "Credit Notes / Final Credit Notes /
   MFT.docx", "Progressed Deals / Syndication / WOG": a folder naming a kind of document

@@ -532,3 +532,48 @@ async def test_a_drive_laid_out_by_kind_of_document_is_read_company_by_company(t
     await dr.map_folder("EVAM", "x-unknown", "e-aap", by="prateek@evamfinance.com")
     await dr.run_drive("EVAM", "prateek@evamfinance.com")
     assert any(c["filename"] == "Aapaavani.docx" and c["entity_id"] == "e-aap" for c in ingest.calls)
+
+
+# --------------------------------------------------------------------------- #
+# The proposed standard: Shared drive / "Legal Name [CODE]" / the seven folders
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("name,folders,want", [
+    ("scan.pdf", ["01 KYC & Constitutional"], "kyc"),
+    ("scan.pdf", ["02 Financials", "FY25"], "fin"),
+    ("scan.pdf", ["03 Banking & Debt"], "bank"),
+    ("scan.pdf", ["04 Compliance & Bureau"], "comp"),
+    ("scan.pdf", ["05 Project & Technical"], "proj"),
+    ("scan.pdf", ["06 Deal Documents"], "deal"),
+    ("notes.pdf", ["07 Other"], None),
+    ("HDFC statement Apr-Sep.pdf", ["07 Other"], "bank"),
+])
+def test_the_standards_seven_folders_map_exactly(name, folders, want):
+    assert section_for(name, folders) == want
+
+
+@pytest.mark.asyncio
+async def test_the_standard_layout_files_everything_with_no_queue(tmp_path):
+    sri = Firm(id="e-sri", name="Srichakra Polymers", legal_name="Srichakra Polymers Private Limited",
+               code="SRIPOLY")
+    acme = Firm(id="e-acme", name="Acme Solar", legal_name="Acme Solar Private Limited", code="ACMESOLAR")
+    d = FakeDrive("ravi@evamfinance.com")
+    d.add(None, "SHAREDROOT001", "PRISM Clients", FOLDER)
+    d.add("SHAREDROOT001", "CACME", "Acme Solar Pvt Ltd [ACMESOLAR]", FOLDER)
+    d.add("CACME", "CACME06", "06 Deal Documents", FOLDER)
+    d.add("CACME06", "x-ts", "Term sheet v2 signed.pdf", data=b"%PDF ts")
+    d.add("SHAREDROOT001", "GSRI", "Srichakra Group [SRICHAKRA]", FOLDER)
+    d.add("GSRI", "CSRI", "Srichakra Polymers [SRIPOLY]", FOLDER)
+    d.add("CSRI", "CSRI02", "02 Financials", FOLDER)
+    d.add("CSRI02", "x-fy", "Audited financials FY25.pdf", data=b"%PDF fy25")
+    d.add("SHAREDROOT001", "TPL", "_Templates", FOLDER)
+    d.add("TPL", "x-tpl", "NDA format.docx", data=b"docx")
+    ingest = FakeIngest()
+    dr = driver.DriveReader(MailStore(str(tmp_path / "mail.json")), DriveGoogle("x", {}), d,
+                            FakeRegister([acme, sri]).firms_fn, ingest, driver.DriveConfig(), ["EVAM"])
+    await dr.connect("EVAM", "ravi@evamfinance.com", "c", "SHAREDROOT001")
+    await dr.run_drive("EVAM", "ravi@evamfinance.com")
+    got = {c["filename"]: (c["entity_id"], c["section"]) for c in ingest.calls}
+    assert got == {"Term sheet v2 signed.pdf": ("e-acme", "deal"),
+                   "Audited financials FY25.pdf": ("e-sri", "fin")}
+    assert dr.queue("EVAM") == [], "the group's own folder has no files here, so nothing waits"
+    assert driver.match_folder("Acme Solar Pvt Ltd [ACMESOLAR]", [acme, sri]).confidence == 0.95
