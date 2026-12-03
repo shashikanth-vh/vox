@@ -6,6 +6,17 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **The mailbox reader never drops a conversation it listed.** A model refusal that
+  hits the whole account — no credit left, a bad key, a quota or rate limit, an
+  outage (Claude or Sarvam: HTTP 401/402/403/429/5xx, or a 400 about credit or
+  billing) — now PAUSES the pass: the conversation and everything after it stay owed
+  without using up their retries, the dialog says "Paused … nothing is lost", and the
+  next pass resumes from there. Seen live on 3 Dec ("credit balance is too low"):
+  before, each conversation counted a failure and was let go after three passes.
+  Conversations listed beyond the per-pass limit (150) are also kept for the next
+  pass instead of falling away, and owed conversations are read first; the backfill
+  fetches more pages only while a pass has room.
+
 - **Drive: choose folders in Google's picker, several at once.** *Connect my Drive and
   choose folders* asks for read-only Drive, then opens Google's folder picker (My Drive,
   Shared drives, Shared with me; multi-select); *Choose more folders* adds others later.

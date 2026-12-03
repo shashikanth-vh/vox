@@ -347,3 +347,65 @@ async def test_the_picker_token_route_needs_a_key_and_a_connected_drive(pulse):
     assert r.status_code == 503 and "PULSE_GOOGLE_PICKER_KEY" in r.json()["message"]
     me = await pulse.get("/v1/drive/me", headers=hdr)
     assert me.json()["picker"] is False
+
+
+# --------------------------------------------------------------------------- #
+# Nothing listed is lost: a model that is down pauses the pass; overflow waits
+# --------------------------------------------------------------------------- #
+class _BrokeExtractor(Extractor):
+    """Claude with no credit left: every conversation is refused for the account."""
+
+    def __init__(self) -> None:
+        super().__init__("stub")
+        self.broke = True
+
+    async def note(self, t, company=None):
+        if self.broke:
+            from app.mail.extract import EngineUnavailableError
+            raise EngineUnavailableError("Claude refused the request (HTTP 400): Your credit balance "
+                                         "is too low to access the Anthropic API.")
+        return await super().note(t, company)
+
+
+def _three_threads() -> dict[str, Any]:
+    return {f"t{i}": _thread(f"t{i}", _msg(f"m{i}", "Ravi <ravi@acmesolar.in>", "madhu@evamfinance.com",
+                                         D0, f"Loan topic {i}", f"Need a term loan of Rs {i + 2} crore for "
+                                         f"the Jodhpur plant, terms by Friday please.",
+                                         rfc=f"<loan{i}@acmesolar.in>"))
+            for i in range(3)}
+
+
+@pytest.mark.asyncio
+async def test_a_model_with_no_credit_pauses_the_pass_and_loses_nothing(tmp_path):
+    google = FakeGoogle("madhu@evamfinance.com", _three_threads())
+    google.added = ["t0", "t1", "t2"]
+    reg, ext = FakeRegister([ACME]), _BrokeExtractor()
+    reader = mailr.MailReader(MailStore(str(tmp_path / "mail.json")), google, ext, reg.firms_fn,
+                              reg.subject_fn, reg.file_fn, reg.intel_fn,
+                              mailr.MailConfig(internal_domains=INTERNAL, excluded_labels=LABELS), ["EVAM"])
+    _connected(reader, "madhu@evamfinance.com")
+    for _ in range(4):                       # more passes than RETRY_PASSES while it is down
+        await reader.run_mailbox("EVAM", "madhu@evamfinance.com")
+    rec = reader.store.mailbox("EVAM", "madhu@evamfinance.com")
+    assert reg.filed == []
+    assert set(rec["retry"]) == {"t0", "t1", "t2"} and set(rec["retry"].values()) == {0}
+    assert rec["error"].startswith("Paused") and "credit balance" in rec["error"]
+    ext.broke = False                        # credit topped up
+    await reader.run_mailbox("EVAM", "madhu@evamfinance.com")
+    assert len(reg.filed) == 3 and rec["retry"] == {} and rec["error"] is None
+
+
+@pytest.mark.asyncio
+async def test_conversations_past_the_per_pass_limit_wait_for_the_next_pass(tmp_path):
+    google = FakeGoogle("madhu@evamfinance.com", _three_threads())
+    google.added = ["t0", "t1", "t2"]
+    reg = FakeRegister([ACME])
+    reader = mailr.MailReader(MailStore(str(tmp_path / "mail.json")), google, Extractor("stub"),
+                              reg.firms_fn, reg.subject_fn, reg.file_fn, reg.intel_fn,
+                              mailr.MailConfig(internal_domains=INTERNAL, excluded_labels=LABELS,
+                                               max_threads_per_run=2), ["EVAM"])
+    _connected(reader, "madhu@evamfinance.com")
+    first = await reader.run_mailbox("EVAM", "madhu@evamfinance.com")
+    assert len(reg.filed) == 2 and "1 more conversations wait" in first["note"]
+    await reader.run_mailbox("EVAM", "madhu@evamfinance.com")
+    assert len(reg.filed) == 3

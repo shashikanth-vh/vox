@@ -25,7 +25,7 @@ from app.docs.classify import evam_own_reason, keep_reason, section_for
 from app.docs.fetch import DriveLinkFetcher, FetchError
 from app.drive.google import EXPORTS, version_of
 from app.mail.privacy import mask, mask_deep
-from app.mail.extract import Extractor
+from app.mail.extract import EngineUnavailableError, Extractor
 from app.mail.google import GoogleError, GoogleMail, TokenDeadError, decode_b64url
 from app.mail.match import Firm, Match, match_thread
 from app.mail.store import MailStore
@@ -173,26 +173,38 @@ class MailReader:
             access = await self.google.access_token(refresh)
             firms = await self._firms(tenant)
             budget = self.config.max_threads_per_run
-            thread_ids: list[str] = []
-            # 1. what is new since the last pass
+            # 1. what an earlier pass owes: threads it listed but did not reach, or
+            #    could not finish (a refusal, retried up to RETRY_PASSES times) — first.
+            retry = rec.setdefault("retry", {})
+            thread_ids: list[str] = list(retry)
+            # 2. what is new since the last pass
             new_ids, new_hist = await self._new_threads(access, rec)
-            thread_ids.extend(new_ids)
-            # 2. the backfill, a few pages at a time
+            thread_ids.extend(x for x in new_ids if x not in thread_ids)
+            # 3. the backfill, a few pages at a time — only while the pass has room, so
+            #    what is owed never piles up past what a pass can read
             bf = rec.setdefault("backfill", {"done": True})
-            if (not bf.get("done") or force_backfill) and rec.get("since"):
+            if ((not bf.get("done") or force_backfill) and rec.get("since")
+                    and len(thread_ids) < budget):
                 bf_ids = await self._backfill_page(access, rec, pages=self.config.backfill_pages_per_run)
                 thread_ids.extend(x for x in bf_ids if x not in thread_ids)
-            # 3. threads a previous pass could not finish (a model or Register refusal):
-            #    tried again, up to RETRY_PASSES times, before being let go.
-            retry = rec.setdefault("retry", {})
-            thread_ids.extend(t for t in list(retry) if t not in thread_ids)
+            reached = 0
+            paused: str | None = None
             for tid in thread_ids[:budget]:
+                reached += 1
                 stats["seen"] += 1
                 try:
                     await self._one_thread(tenant, email, access, tid, firms, stats)
                     retry.pop(tid, None)
                 except TokenDeadError:
                     raise
+                except EngineUnavailableError as exc:
+                    # The model is down for everyone (no credit, bad key, quota): every
+                    # thread would fail alike. Stop, keep this one and the rest owed
+                    # WITHOUT counting a retry, and pick up from here next pass.
+                    paused = str(exc)[:300]
+                    retry.setdefault(tid, int(retry.get(tid, 0)))
+                    stats["seen"] -= 1
+                    break
                 except Exception as exc:  # noqa: BLE001 - one thread never ends the pass
                     stats["errors"] += 1
                     why = f"{type(exc).__name__}: {exc}"[:300]
@@ -205,8 +217,18 @@ class MailReader:
                     log.warning("pulse_mail_thread_failed",
                                 extra={"tenant": tenant, "mailbox": email, "thread_id": tid,
                                        "attempt": n, "error": why})
-            if len(thread_ids) > budget:
-                stats["note"] = f"{len(thread_ids) - budget} more threads wait for the next pass"
+            # Everything listed but not reached is OWED, never dropped: the history
+            # cursor and the backfill page have already moved past it.
+            for tid in thread_ids[reached:]:
+                retry.setdefault(tid, 0)
+            owed = len(thread_ids) - reached + (1 if paused else 0)
+            if owed > 0:
+                stats["note"] = f"{owed} more conversations wait for the next pass"
+            if paused:
+                stats["errors"] += 1
+                rec["last_error"] = {"at": time.time(), "thread": None, "error": paused}
+                log.warning("pulse_mail_paused", extra={"tenant": tenant, "mailbox": email,
+                                                        "owed": owed, "error": paused})
             # 4. once per mailbox connected before attachments were read: go back over the
             #    window and file the attachments of the conversations already filed.
             await self._attachment_backfill(tenant, email, access, rec, firms, stats)
@@ -215,8 +237,12 @@ class MailReader:
             if new_hist:
                 rec["history_id"] = new_hist
             rec["status"] = "connected" if rec["backfill"].get("done") else "backfill"
-            rec["error"] = None
-            rec["last_ok"] = time.time()
+            if paused:
+                rec["error"] = (f"Paused: the model that reads conversations is unavailable ({paused}). "
+                                "Nothing is lost — reading resumes from here on the next pass.")
+            else:
+                rec["error"] = None
+                rec["last_ok"] = time.time()
         except TokenDeadError as exc:
             rec["status"] = "reconnect"
             rec["error"] = f"Google no longer accepts this mailbox's permission ({exc}). Reconnect it."

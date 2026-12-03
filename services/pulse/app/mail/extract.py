@@ -54,6 +54,18 @@ class ExtractError(RuntimeError):
     pass
 
 
+class EngineUnavailableError(ExtractError):
+    """The model refused for the whole ACCOUNT, not for this conversation: no credit
+    left, a bad or revoked key, a quota or rate limit, an outage. Every conversation
+    would fail the same way, so the reader pauses instead of using up retries."""
+
+
+def _account_wide(status: int, msg: str) -> bool:
+    return (status in (401, 402, 403, 429) or status >= 500
+            or (status == 400 and bool(re.search(r"credit balance|billing|quota|insufficient|"
+                                                 r"exceeded|plans? (&|and) billing", msg or "", re.I))))
+
+
 def resolve_engine(engine: str, anthropic_key: str, sarvam_key: str) -> str:
     e = (engine or "auto").strip()
     if e != "auto":
@@ -177,7 +189,8 @@ class Extractor:
         body = _json(r)
         if r.status_code != 200:
             err = (body.get("error") or {}).get("message") or r.text[:200]
-            raise ExtractError(f"Claude refused the request (HTTP {r.status_code}): {err}")
+            kind = EngineUnavailableError if _account_wide(r.status_code, err) else ExtractError
+            raise kind(f"Claude refused the request (HTTP {r.status_code}): {err}")
         usage = body.get("usage") or {}
         self.tokens_in += int(usage.get("input_tokens") or 0)
         self.tokens_out += int(usage.get("output_tokens") or 0)
@@ -199,7 +212,9 @@ class Extractor:
         if r.status_code != 200:
             err = (body.get("error") or {})
             msg = err.get("message") if isinstance(err, dict) else str(err)
-            raise ExtractError(f"Sarvam refused the request (HTTP {r.status_code}): {msg or r.text[:200]}")
+            why = msg or r.text[:200]
+            kind = EngineUnavailableError if _account_wide(r.status_code, why) else ExtractError
+            raise kind(f"Sarvam refused the request (HTTP {r.status_code}): {why}")
         usage = body.get("usage") or {}
         self.tokens_in += int(usage.get("prompt_tokens") or 0)
         self.tokens_out += int(usage.get("completion_tokens") or 0)
