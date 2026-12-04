@@ -313,8 +313,16 @@ admin stops it.
      `iam.disableServiceAccountKeyCreation`), a Cloud org admin must allow it for this
      project.
 2. **PRISM server**: copy the file to `deploy/compose/pulse-secrets/workspace-sa.json`,
-   `chmod 600` it, and recreate `pulse` (`docker compose up -d pulse`). It is mounted
-   read-only; it is git-ignored and the release build refuses any zip that carries it.
+   give it to the user PRISM runs as inside the container, and restart `pulse`:
+
+       cd deploy/compose
+       sudo chown "$(docker compose run --rm --no-deps --entrypoint id pulse -u):$(docker compose run --rm --no-deps --entrypoint id pulse -g)" pulse-secrets/workspace-sa.json
+       sudo chmod 600 pulse-secrets/workspace-sa.json
+       docker compose up -d pulse
+
+   (A `chmod 600` by your own login alone leaves PRISM unable to read it; the panel
+   then says so and prints the chown to run.) It is mounted read-only; it is
+   git-ignored and the release build refuses any zip that carries it.
 3. **PRISM → Employees → Mail & Drive reading**: the window now shows the service
    account's **Client ID** and the two **scopes** with copy buttons.
 4. **Google Admin** (admin.google.com, a super-admin): Security → Access and data

@@ -6,6 +6,11 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Workspace key: PRISM can read it.** PRISM runs as its own user inside the container,
+  so a key file `chmod 600` by the server's login user was unreadable ("could not be
+  read"). The setup now gives the file to that user (one `chown` that looks the user up),
+  and if it is still unreadable the panel says so with the exact command to run.
+
 - **Which months are on file, and a list of what PRISM placed (learning from moves).**
   - Each found document carries the months it covers, read off its name, its folders or
     its own words (FY25, AY 2025-26, "year ended 31 March 2025", 01/04/2025 to 30/09/2025,

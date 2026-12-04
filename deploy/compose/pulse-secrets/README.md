@@ -7,7 +7,14 @@ Employees → Mail & Drive reading, through Google Workspace domain-wide delegat
 Never commit this file, never put it in a release zip, never send it by e-mail or chat.
 It is mounted read-only into the `pulse` container at `/run/pulse-secrets/`.
 
-    chmod 600 deploy/compose/pulse-secrets/workspace-sa.json
+    # PRISM runs as its own user inside the container: give the file to that user
+    cd deploy/compose
+    sudo chown "$(docker compose run --rm --no-deps --entrypoint id pulse -u):$(docker compose run --rm --no-deps --entrypoint id pulse -g)" pulse-secrets/workspace-sa.json
+    sudo chmod 600 pulse-secrets/workspace-sa.json
+    docker compose up -d pulse
+
+A plain `chmod 600` by your own login is NOT enough: PRISM would say it is "not allowed
+to read the key file" (and print the exact chown to run).
 
 The full setup is in docs/MAILBOX.md → "Google Workspace: an admin chooses whose mail
 is read".

@@ -476,7 +476,8 @@ services:
       # PULSE_MAIL_TOKEN_KEY is set. The model that reads mail and meeting notes is
       # Sarvam (sarvam-105b-conversations, SARVAM_API_KEY) — the desk's choice, Dec
       # 2026; Pulse is given no Claude key. Without SARVAM_API_KEY an offline stub
-      # writes plain notes. Document filing (attachments, Drive, zips) uses no model.
+      # writes plain notes. Document filing uses the same model only for a file whose
+      # name and folders say nothing (it reads the document to place it, release 390).
       PULSE_MAIL_ENABLED: "${PULSE_MAIL_ENABLED:-true}"
       PULSE_MAIL_FILE: "/data/pulse/mail.json"
       PULSE_MAIL_TOKEN_KEY: "${PULSE_MAIL_TOKEN_KEY:-}"

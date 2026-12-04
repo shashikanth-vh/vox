@@ -79,6 +79,12 @@ class Workspace:
             self._key = serialization.load_pem_private_key(key_info["private_key"].encode(), password=None)
             self.info = {k: key_info.get(k) for k in ("client_email", "client_id", "project_id", "token_uri")}
             self.error = ""
+        except PermissionError:
+            # chmod 600 by the server's login user: PRISM runs as its own user in the container
+            self.error = (f"PRISM is not allowed to read the key file — on the server run: sudo chown "
+                          f"{os.getuid()}:{os.getgid()} deploy/compose/pulse-secrets/workspace-sa.json, "
+                          f"then docker compose restart pulse")
+            log.error("pulse_workspace_key_unreadable", extra={"error": "permission denied", "uid": os.getuid()})
         except (OSError, ValueError, TypeError) as exc:
             self.error = f"the key file could not be read ({type(exc).__name__})"
             log.error("pulse_workspace_key_unreadable", extra={"error": str(exc)[:200]})

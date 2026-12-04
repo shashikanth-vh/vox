@@ -259,3 +259,25 @@ async def test_only_admin_or_management_see_and_change_workspace_reading(pulse):
     r = await pulse.post("/v1/workspace/mail", headers=admin, json={"emails": ["prateek@evamfinance.com"]})
     assert r.json()["results"][0]["ok"] is False
     assert "not set up" in r.json()["results"][0]["message"]
+
+
+def test_a_key_file_prism_may_not_read_says_how_to_fix_it(tmp_path, monkeypatch):
+    """chmod 600 by the server's login user: PRISM's own user in the container cannot read
+    it — the panel says so with the exact chown, not a bare error."""
+    import builtins
+
+    from app.google_workspace import Workspace
+
+    key = tmp_path / "workspace-sa.json"
+    key.write_text("{}")
+    real_open = builtins.open
+
+    def denied(path, *a, **kw):
+        if str(path) == str(key):
+            raise PermissionError(13, "Permission denied")
+        return real_open(path, *a, **kw)
+
+    monkeypatch.setattr(builtins, "open", denied)
+    ws = Workspace(str(key), {"evamfinance.com"})
+    assert not ws.configured
+    assert "not allowed to read the key file" in ws.error and "sudo chown" in ws.error
