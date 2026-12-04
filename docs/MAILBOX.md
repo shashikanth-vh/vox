@@ -72,6 +72,21 @@ An interaction dated before a lead's last touch adds history only: the lead's
 last-interaction date and next action are updated by an interaction at or after the
 last touch, never rewound by a backfill.
 
+## What happened with one person's mailbox and Drive — the activity report
+
+On the PRISM server, from the release folder:
+
+```
+python3 deploy/mailbox-report.py prateek@evamfinance.com            # everything
+python3 deploy/mailbox-report.py prateek@evamfinance.com --since 2026-11-01
+```
+
+It reads the running database and Pulse's memory (nothing is changed) and writes
+`prism-activity-<name>-<date>.html`: the conversations and meetings logged as
+interactions and the documents filed, company by company; and what waits for a
+person — the Mail review queue, Drive folders and files waiting, the Fetch list, and
+filed documents still marked *Needs review*.
+
 ## Meeting notes (Gemini) — filed as meetings
 
 Release 378. The notes Google Meet's Gemini mails after a meeting ("Notes: “Acme Solar

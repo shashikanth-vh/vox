@@ -6,6 +6,12 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Activity report per person.** `python3 deploy/mailbox-report.py <email>` on the
+  server writes an HTML page of what PRISM did with that person's mailbox and Drive:
+  interactions logged and documents filed, company by company, and everything waiting
+  for a person (review queue, Drive waiting list, Fetch list, documents needing review).
+  Read-only.
+
 - **Zip files are opened.** Each document inside a zip (an e-mail attachment, a Drive
   file or a Drive link) is filed on its own in the company's Data Register, in the folder
   its inner folder or name points to, else the zip's name; each is checked for
