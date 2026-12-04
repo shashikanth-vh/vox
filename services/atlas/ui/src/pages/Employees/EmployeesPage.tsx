@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Button, Chip, Box, Typography, ToggleButtonGroup, ToggleButton, Stack, Dialog as MuiDialog, DialogTitle as MuiDialogTitle, DialogContent as MuiDialogContent, DialogActions as MuiDialogActions, TextField, MenuItem } from '@mui/material';
 import AddIcon from '@mui/icons-material/Add';
+import MarkEmailReadIcon from '@mui/icons-material/MarkEmailRead';
 import TableRowsIcon from '@mui/icons-material/TableRows';
 import GridViewIcon from '@mui/icons-material/GridView';
 import { useNavigate } from 'react-router-dom';
@@ -9,6 +10,7 @@ import type { MRT_ColumnDef } from 'material-react-table';
 import CommonTable from '../../components/table/CommonTable';
 import EmployeeDialog from './EmployeeDialog';
 import EmployeeCards from './EmployeeCards';
+import WorkspaceReadingDialog from './WorkspaceReadingDialog';
 import { employeesService } from '../../services/employeesService';
 import { mailboxService, type MailboxStatus } from '../../services/mailboxService';
 import { useAuth } from '../../auth/AuthContext';
@@ -32,6 +34,7 @@ export default function EmployeesPage({ mode: modeProp, onModeChange }: { mode?:
   const [focus, setFocus] = useState<string | null>(null);
   const [dialog, setDialog] = useState<{ mode: 'add' | 'edit'; emp: Employee | null } | null>(null);
   const [del, setDel] = useState<Employee | null>(null);
+  const [wsOpen, setWsOpen] = useState(false);
   const refresh = () => qc.invalidateQueries({ queryKey: ['employees'] });
   // Who has connected their mailbox (the reader is opt-in): one call for the grid,
   // only for those who may edit employees — the same people the coverage route admits.
@@ -98,10 +101,10 @@ export default function EmployeesPage({ mode: modeProp, onModeChange }: { mode?:
         ? <Chip size="small" label="Approver" color="primary" variant="outlined" /> : <span style={{ color: 'var(--mui-palette-text-disabled)' }}>—</span> },
     ...(!ro && coverage ? [{
       id: 'mailbox', header: 'Mailbox', size: 130, meta: { localFilter: true },
-      accessorFn: (r: any) => { const m = mailboxOf(r.email); return !m?.connected ? 'Not connected' : m.status === 'reconnect' ? 'Needs reconnect' : m.status === 'backfill' ? 'Reading history' : 'Connected'; },
+      accessorFn: (r: any) => { const m = mailboxOf(r.email); return !m?.connected ? 'Not connected' : m.status === 'reconnect' ? (m.auth === 'workspace' ? 'Needs attention' : 'Needs reconnect') : m.status === 'backfill' ? 'Reading history' : m.auth === 'workspace' ? 'Read by admin' : 'Connected'; },
       Cell: ({ cell }: any) => { const v = String(cell.getValue() ?? ''); return v === 'Not connected'
         ? <span style={{ color: 'var(--mui-palette-text-disabled)' }}>—</span>
-        : <Chip size="small" label={v} color={v === 'Needs reconnect' ? 'error' : v === 'Reading history' ? 'warning' : 'success'} variant="outlined" />; },
+        : <Chip size="small" label={v} color={v === 'Needs reconnect' || v === 'Needs attention' ? 'error' : v === 'Reading history' ? 'warning' : 'success'} variant="outlined" />; },
     } as MRT_ColumnDef<Employee>] : []),
     { id: 'inactive', header: 'Status', size: 100, meta: { localFilter: true },
       accessorFn: (r: any) => (r.inactive ? 'Inactive' : 'Active'),
@@ -113,7 +116,13 @@ export default function EmployeesPage({ mode: modeProp, onModeChange }: { mode?:
     },
   ], [ro, coverage]);  // eslint-disable-line react-hooks/exhaustive-deps
 
-  const addBtn = !ro && <Button startIcon={<AddIcon />} variant="contained" onClick={() => setDialog({ mode: 'add', emp: null })}>Add employee</Button>;
+  const addBtn = !ro && (
+    <Stack direction="row" spacing={1}>
+      <Button startIcon={<AddIcon />} variant="contained" onClick={() => setDialog({ mode: 'add', emp: null })}>Add employee</Button>
+      <Button startIcon={<MarkEmailReadIcon />} variant="outlined" onClick={() => setWsOpen(true)}
+        title="Choose whose mailbox and Drive PRISM reads, through Google Workspace">Mail &amp; Drive reading</Button>
+    </Stack>
+  );
 
   return (
     <>
@@ -176,6 +185,7 @@ export default function EmployeesPage({ mode: modeProp, onModeChange }: { mode?:
         </>
       )}
 
+      {wsOpen && <WorkspaceReadingDialog onClose={() => setWsOpen(false)} />}
       {dialog && <EmployeeDialog mode={dialog.mode} emp={dialog.emp} onClose={() => setDialog(null)} onDone={refresh} />}
       {del && <DeleteEmployeeDialog emp={del} by={user.full}
         onClose={() => setDel(null)} onDone={() => { setDel(null); refresh(); }} />}

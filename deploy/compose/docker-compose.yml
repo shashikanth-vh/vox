@@ -503,6 +503,11 @@ services:
       PULSE_GOOGLE_PROJECT_NUMBER: "${GOOGLE_PROJECT_NUMBER:-}"
     volumes:
       - pulsedata:/data/pulse
+      # Google Workspace (admin-chosen mailboxes and Drives): the service account's key
+      # as deploy/compose/pulse-secrets/workspace-sa.json — on the server only, never in
+      # git or a release. Without it the Employees → Mail & Drive reading panel shows
+      # the setup steps and nothing is read through Workspace.
+      - ./pulse-secrets:/run/pulse-secrets:ro
     # No host port: PULSE is reachable ONLY through the gateway (edge → /pulse/...).
     restart: unless-stopped
 

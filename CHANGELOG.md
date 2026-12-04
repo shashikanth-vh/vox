@@ -6,6 +6,17 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Admin chooses whose mail and Drive are read (Google Workspace).** Employees →
+  *Mail & Drive reading* lets Admin / Management pick people whose mailbox (with 3–24
+  months of history) and Drive folders PRISM reads, through Google Workspace
+  domain-wide delegation — no one has to connect. The window shows the Client ID and
+  scopes to paste into Google Admin and checks access per person. A person who had
+  connected themselves is switched over keeping their place; the person's own dialog
+  shows "Read by your admin" without Disconnect. Drive links in a Workspace mailbox open
+  as that person. Only the firm's own domains can be chosen; refusals are shown and
+  retried every 6 hours. The service-account key lives only on the server
+  (`deploy/compose/pulse-secrets/workspace-sa.json`, mounted read-only, git-ignored).
+
 - **Activity report per person.** `python3 deploy/mailbox-report.py <email>` on the
   server writes an HTML page of what PRISM did with that person's mailbox and Drive:
   interactions logged and documents filed, company by company, and everything waiting

@@ -25,10 +25,13 @@ from app.docs.archive import filed_as, ingest_file
 from app.docs.classify import evam_own_reason, keep_reason, section_for
 from app.docs.fetch import DriveLinkFetcher, FetchError
 from app.drive.google import EXPORTS, version_of
-from app.mail.privacy import mask, mask_deep
+from app.google_workspace import Workspace, WorkspaceDeniedError, access_for
+from app.google_workspace import due as _due
 from app.mail.extract import EngineUnavailableError, Extractor
+from app.mail.google import SCOPE as GMAIL_SCOPE
 from app.mail.google import GoogleError, GoogleMail, RateLimitedError, TokenDeadError, decode_b64url
 from app.mail.match import Firm, Match, match_thread, meeting_outsiders
+from app.mail.privacy import mask, mask_deep
 from app.mail.store import MailStore
 from app.mail.threads import PUBLIC_DOMAINS, SERVICE_SUBJECT_RX, Thread, parse_thread, skip_reason
 
@@ -90,8 +93,10 @@ class MailReader:
     def __init__(self, store: MailStore, google: GoogleMail, extractor: Extractor,
                  firms: FirmsFn, subject: SubjectFn, file: FileFn, intel: IntelFn,
                  config: MailConfig, tenants: list[str], *, add_domain: DomainFn | None = None,
-                 ingest: IngestFn | None = None, links: DriveLinkFetcher | None = None) -> None:
+                 ingest: IngestFn | None = None, links: DriveLinkFetcher | None = None,
+                 workspace: Workspace | None = None) -> None:
         self.store = store
+        self.workspace = workspace
         self.google = google
         self.extractor = extractor
         self._firms = firms
@@ -114,6 +119,10 @@ class MailReader:
         """Exchange the consent code, check the token opens THIS person's mailbox (not
         some other account picked in the popup), and remember the connection."""
         email = email.lower().strip()
+        held = self.store.mailbox(tenant, email)
+        if held is not None and held.get("auth") == "workspace":
+            raise MailError("Your mailbox is already read through Google Workspace (set up by "
+                            f"{held.get('enrolled_by') or 'an admin'}). Nothing to connect.")
         tokens = await self.google.exchange_code(code)
         access = str(tokens["access_token"])
         profile = await self.google.profile(access)
@@ -139,6 +148,53 @@ class MailReader:
         log.info("pulse_mail_connected", extra={"tenant": tenant, "mailbox": email,
                                                 "since": rec["since"]})
         return self.status(tenant, email)
+
+    # ------------------------------------------------------------------ Workspace
+    async def enrol(self, tenant: str, email: str, *, since_months: int = 12, by: str = "",
+                    display_name: str = "") -> dict[str, Any]:
+        """An admin has this person's mailbox read through Google Workspace (domain-wide
+        delegation): no consent popup, no token of theirs. Checked by opening the
+        mailbox now. A mailbox the person connected themselves becomes a Workspace one
+        and keeps its place (history read so far, conversations filed)."""
+        email = email.lower().strip()
+        if self.workspace is None or not self.workspace.configured:
+            raise MailError("Google Workspace reading is not set up on this server"
+                            + (f": {self.workspace.error}" if self.workspace else "") + ".")
+        access = await self.workspace.token(email, GMAIL_SCOPE)
+        opened = str((await self.google.profile(access)).get("emailAddress") or "").lower()
+        if opened != email:
+            raise MailError(f"Google opened {opened or 'another mailbox'} instead of {email}.")
+        rec = self.store.mailbox(tenant, email)
+        now = time.time()
+        if rec is not None:
+            rec.pop("token", None)
+            rec.update({"auth": "workspace", "enrolled_by": by, "enrolled_at": now,
+                        "status": "connected" if (rec.get("backfill") or {}).get("done") else "backfill",
+                        "error": None})
+            if display_name and not rec.get("name"):
+                rec["name"] = display_name
+        else:
+            since_months = max(0, min(int(since_months), 36))
+            since = (datetime.now(UTC) - timedelta(days=30 * since_months)).date() if since_months else None
+            profile = await self.google.profile(access)
+            rec = {
+                "email": email, "name": display_name, "auth": "workspace", "token": None,
+                "enrolled_by": by, "enrolled_at": now, "connected_at": now,
+                "since": since.isoformat() if since else None,
+                "history_id": str(profile.get("historyId") or ""),
+                "backfill": {"done": since is None, "page": None, "pages": 0, "threads": 0},
+                "att_backfill": {"done": True, "page": None, "threads": 0},
+                "status": "connected", "error": None, "last_run": None, "last_ok": None,
+                "counts": {"seen": 0, "filed": 0, "queued": 0, "skipped": {}, "errors": 0},
+            }
+        self.store.put_mailbox(tenant, email, rec)
+        self.store.save()
+        log.info("pulse_mail_enrolled", extra={"tenant": tenant, "mailbox": email, "by": by})
+        return self.status(tenant, email)
+
+    async def _access(self, rec: dict[str, Any]) -> str:
+        return await access_for(rec, open_token=self.store.open_token, google=self.google,
+                                workspace=self.workspace, scope=GMAIL_SCOPE)
 
     def disconnect(self, tenant: str, email: str) -> bool:
         gone = self.store.drop_mailbox(tenant, email)
@@ -180,10 +236,7 @@ class MailReader:
                                  "documents": {}}
         rec["last_run"] = time.time()
         try:
-            refresh = self.store.open_token(rec["token"])
-            if not refresh:
-                raise TokenDeadError("stored token unreadable")
-            access = await self.google.access_token(refresh)
+            access = await self._access(rec)
             firms = await self._firms(tenant)
             budget = self.config.max_threads_per_run
             # 1. what an earlier pass owes: threads it listed but did not reach, or
@@ -260,7 +313,9 @@ class MailReader:
                 rec["last_ok"] = time.time()
         except TokenDeadError as exc:
             rec["status"] = "reconnect"
-            rec["error"] = f"Google no longer accepts this mailbox's permission ({exc}). Reconnect it."
+            rec["error"] = (f"Google Workspace refused to open this mailbox: {exc}"
+                            if rec.get("auth") == "workspace" or isinstance(exc, WorkspaceDeniedError)
+                            else f"Google no longer accepts this mailbox's permission ({exc}). Reconnect it.")
             log.warning("pulse_mail_token_dead", extra={"tenant": tenant, "mailbox": email})
         except RateLimitedError as exc:
             rec["error"] = ("Paused: Gmail asked PRISM to slow down. Nothing is lost — reading "
@@ -789,10 +844,10 @@ class MailReader:
         rec = self.store.mailbox(tenant, entry["mailbox"])
         if rec is None:
             raise MailError("the mailbox this came from is no longer connected")
-        refresh = self.store.open_token(rec["token"])
-        if not refresh:
-            raise MailError("the mailbox's permission is no longer readable; reconnect it")
-        access = await self.google.access_token(refresh)
+        try:
+            access = await self._access(rec)
+        except TokenDeadError as exc:
+            raise MailError(f"the mailbox can no longer be opened ({exc})") from None
         t = parse_thread(await self.google.thread(access, entry["thread_id"]))
         if t is None:
             raise MailError("the conversation could not be read again from Gmail")
@@ -834,8 +889,7 @@ class MailReader:
             for tenant in self.tenants:
                 now = time.time()
                 due = [e for e, r in self.store.mailboxes(tenant).items()
-                       if r.get("status") != "reconnect"
-                       and now - float(r.get("last_run") or 0) >= self.config.interval_s]
+                       if _due(r, now, self.config.interval_s)]
                 for email in due:
                     with contextlib.suppress(Exception):
                         await self.run_mailbox(tenant, email)

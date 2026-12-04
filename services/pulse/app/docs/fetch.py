@@ -12,6 +12,8 @@ from __future__ import annotations
 from typing import Any
 
 from app.drive.google import EXPORTS, FOLDER, SHORTCUT, GoogleDrive
+from app.drive.google import SCOPE as DRIVE_SCOPE
+from app.google_workspace import access_for
 from app.mail.google import GoogleError, GoogleMail, TokenDeadError
 from app.mail.store import MailStore
 
@@ -22,25 +24,35 @@ class FetchError(RuntimeError):
 
 class DriveLinkFetcher:
     def __init__(self, store: MailStore, google: GoogleMail, drive: GoogleDrive, *,
-                 max_files: int = 100, max_depth: int = 3) -> None:
+                 max_files: int = 100, max_depth: int = 3, workspace: Any = None) -> None:
         self.store = store
+        self.workspace = workspace
         self.google = google
         self.drive = drive
         self.max_files = max_files
         self.max_depth = max_depth
 
     async def access_for(self, tenant: str, account: str) -> str:
-        rec = self.store.tenant(tenant).get("drives", {}).get(account.lower())
+        t = self.store.tenant(tenant)
+        rec = t.get("drives", {}).get(account.lower())
         if rec is None:
+            # A mailbox the admin has read through Google Workspace: its Drive links are
+            # opened as that same person through Workspace too (when Google Admin allows
+            # the Drive scope), with no Drive connection of their own.
+            mailbox = t.get("mailboxes", {}).get(account.lower()) or {}
+            ws = self.workspace
+            if mailbox.get("auth") == "workspace" and ws is not None and ws.configured:
+                try:
+                    return await ws.token(account.lower(), DRIVE_SCOPE)
+                except TokenDeadError as exc:
+                    raise FetchError(f"Google Workspace would not open {account}'s Drive ({exc})") from None
             raise FetchError(f"{account} has not connected Drive in PRISM — connect it, "
                              "or ask for the file as an attachment")
         if rec.get("status") == "reconnect":
             raise FetchError(f"{account}'s Drive connection needs a reconnect")
-        refresh = self.store.open_token(rec.get("token") or "")
-        if not refresh:
-            raise FetchError(f"{account}'s Drive connection is unreadable — reconnect it")
         try:
-            return await self.google.access_token(refresh)
+            return await access_for(rec, open_token=self.store.open_token, google=self.google,
+                                    workspace=self.workspace, scope=DRIVE_SCOPE)
         except TokenDeadError as exc:
             rec["status"] = "reconnect"
             raise FetchError(f"{account}'s Drive connection needs a reconnect ({exc})") from None

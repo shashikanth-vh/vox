@@ -110,8 +110,15 @@ export default function MailboxDialog({ open, onClose }: { open: boolean; onClos
             <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
               <Chip size="small" label={st.status === 'reconnect' ? 'Needs reconnect' : st.status === 'backfill' ? 'Reading history' : 'Connected'}
                 color={st.status === 'reconnect' ? 'error' : st.status === 'backfill' ? 'warning' : 'success'} variant="outlined" />
+              {st.auth === 'workspace' && <Chip size="small" label="Read by your admin (Google Workspace)" color="info" variant="outlined" />}
               <Typography sx={{ fontSize: 12.5, color: 'text.secondary' }}>{st.email} · since {st.since || 'today'} · connected {when(st.connected_at)}</Typography>
             </Stack>
+            {st.auth === 'workspace' && (
+              <Typography sx={{ fontSize: 12.5, color: 'text.secondary' }}>
+                Your mailbox is read through the firm's Google Workspace, set up by {st.enrolled_by || 'an admin'}. Nothing
+                for you to connect; to stop it, ask them. Mail under your Private and HR labels is never read.
+              </Typography>
+            )}
             {st.error && <Alert severity="error" sx={{ fontSize: 12.5 }}>{st.error}</Alert>}
             <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 1 }}>
               {[['Last read', when(st.last_run)], ['Last success', when(st.last_ok)],
@@ -160,11 +167,11 @@ export default function MailboxDialog({ open, onClose }: { open: boolean; onClos
         <DriveSection open={open} />
       </DialogContent>
       <DialogActions>
-        {connected && <Button color="error" onClick={disconnect} disabled={!!busy}>{busy === 'disconnect' ? 'Disconnecting…' : 'Disconnect mailbox'}</Button>}
+        {connected && st?.auth !== 'workspace' && <Button color="error" onClick={disconnect} disabled={!!busy}>{busy === 'disconnect' ? 'Disconnecting…' : 'Disconnect mailbox'}</Button>}
         {connected && st?.status !== 'reconnect' && <Button onClick={readNow} disabled={!!busy || !!st?.reading}>{st?.reading ? 'Reading…' : busy === 'read' ? 'Starting…' : 'Read now'}</Button>}
         <Box sx={{ flex: 1 }} />
         <Button onClick={onClose} disabled={!!busy}>Close</Button>
-        {st?.enabled && (!connected || st.status === 'reconnect') && (
+        {st?.enabled && st?.auth !== 'workspace' && (!connected || st.status === 'reconnect') && (
           <Button variant="contained" onClick={connect} disabled={!!busy || !st.configured}>
             {busy === 'connect' ? 'Waiting for Google…' : st?.status === 'reconnect' ? 'Reconnect my mailbox' : 'Connect my mailbox'}
           </Button>

@@ -121,6 +121,9 @@ class Settings(BaseSettings):
     sarvam_api_key: str = ""
     sarvam_base_url: str = "https://api.sarvam.ai/v1"
     sarvam_max_tokens: int = 4096
+    # Google Workspace domain-wide delegation: the service account's JSON key, mounted
+    # read-only from deploy/compose/pulse-secrets/ (never in the repository or a zip).
+    google_workspace_key_file: str = "/run/pulse-secrets/workspace-sa.json"
     mail_interval_s: int = 3600          # each connected mailbox is read this often
     mail_max_threads_per_run: int = 150  # per mailbox per pass; the rest wait an hour
     mail_backfill_pages_per_run: int = 3 # 100 threads a page, oldest first

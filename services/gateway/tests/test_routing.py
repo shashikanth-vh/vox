@@ -94,6 +94,11 @@ def test_capability_routes_map_to_operations():
     assert operation_for("POST", "/pulse/v1/drive/queue/ignore") == "upload_remove_documents"
     assert operation_for("GET", "/pulse/v1/drive/coverage") == "edit_employee"
     assert operation_for("POST", "/pulse/v1/drive/connect") is None
+    # Workspace reading (an admin choosing whose mail is read) is never ungated.
+    assert operation_for("GET", "/pulse/v1/workspace") == "edit_employee"
+    for path in ("mail", "mail/remove", "drive", "drive/remove", "drive/remove-folder",
+                 "read-now", "check"):
+        assert operation_for("POST", f"/pulse/v1/workspace/{path}") == "edit_employee"
     assert operation_for("GET", "/pulse/v1/mail/queue") is None
     assert operation_for("POST", "/orchestrator/v1/workflows/lead-conversions") == \
         "push_lead_to_deals"

@@ -43,9 +43,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.config import Settings, get_settings
 from app.docs.fetch import DriveLinkFetcher
 from app.drive import reader as driver
+from app.drive.google import SCOPE as DRIVE_SCOPE
 from app.drive.google import GoogleDrive
+from app.google_workspace import Workspace
 from app.mail import reader as mailr
 from app.mail.extract import ExtractError, Extractor
+from app.mail.google import SCOPE as GMAIL_SCOPE
 from app.mail.google import GoogleError, GoogleMail, NotConfiguredError
 from app.mail.match import Firm, firm_from_row
 from app.mail.store import MailStore
@@ -208,6 +211,10 @@ def create_app() -> FastAPI:
         app.state.mail_store = MailStore(settings.mail_file, settings.mail_token_key)
         app.state.google_mail = GoogleMail(settings.google_client_id, settings.google_client_secret)
         app.state.google_drive = GoogleDrive()
+        # Google Workspace (domain-wide delegation): an admin has mailboxes and Drives
+        # read without each person connecting. Off until the key file is on the server.
+        app.state.workspace = Workspace(settings.google_workspace_key_file,
+                                        settings.mail_config().internal_domains)
         app.state.mail_extractor = Extractor(settings.mail_engine, anthropic_key=settings.anthropic_api_key,
                                              sarvam_key=settings.sarvam_api_key,
                                              sarvam_base_url=settings.sarvam_base_url,
@@ -217,7 +224,9 @@ def create_app() -> FastAPI:
             _mail_firms, _mail_subject, _mail_file, _mail_intel,
             settings.mail_config(), settings.mail_tenant_list(), add_domain=_mail_add_domain,
             ingest=_ingest_document,
-            links=DriveLinkFetcher(app.state.mail_store, app.state.google_mail, app.state.google_drive))
+            links=DriveLinkFetcher(app.state.mail_store, app.state.google_mail, app.state.google_drive,
+                                   workspace=app.state.workspace),
+            workspace=app.state.workspace)
         app.state.mail_task = None
         if settings.mail_enabled:
             app.state.mail_task = asyncio.create_task(
@@ -225,7 +234,8 @@ def create_app() -> FastAPI:
         # The Drive reader: same store, same Google client, its own permission.
         app.state.drive_reader = driver.DriveReader(
             app.state.mail_store, app.state.google_mail, app.state.google_drive, _mail_firms,
-            _ingest_document, settings.drive_config(), settings.mail_tenant_list())
+            _ingest_document, settings.drive_config(), settings.mail_tenant_list(),
+            workspace=app.state.workspace)
         app.state.drive_task = None
         if settings.drive_enabled:
             app.state.drive_task = asyncio.create_task(
@@ -253,6 +263,7 @@ def create_app() -> FastAPI:
             app.state.mail_store.save()
         await app.state.google_mail.aclose()
         await app.state.google_drive.aclose()
+        await app.state.workspace.aclose()
         await app.state.mail_extractor.aclose()
         for client in app.state.register_clients.values():
             await client.aclose()
@@ -1076,6 +1087,11 @@ def create_app() -> FastAPI:
         email, _ = _caller(request)
         if not email:
             return ORJSONResponse(status_code=401, content={"ok": False, "message": "Sign in first."})
+        held = request.app.state.mail_reader.store.mailbox(tenant, email)
+        if held is not None and held.get("auth") == "workspace":
+            return ORJSONResponse(status_code=403, content={
+                "ok": False, "message": "Your mailbox is read through Google Workspace by your admin; "
+                                        "ask them to stop it."})
         return {"ok": True, "disconnected": request.app.state.mail_reader.disconnect(tenant, email)}
 
     @app.post("/v1/mail/read-now", tags=["Mailbox"], summary="Read the caller's mailbox now (background)")
@@ -1213,6 +1229,180 @@ def create_app() -> FastAPI:
         request.app.state.background_runs.add(task)
         task.add_done_callback(request.app.state.background_runs.discard)
 
+    # ------------------------------------------------------------------ Workspace
+    # An admin decides whose mailbox and Drive are read, through Google Workspace's
+    # domain-wide delegation — no one has to connect anything. Admin or Management
+    # only (the gateway gates these on edit_employee as well).
+    def _admin(request: Request) -> tuple[str | None, ORJSONResponse | None]:
+        email, roles = _caller(request)
+        if not _oversees(roles):
+            return None, ORJSONResponse(status_code=403, content={
+                "ok": False, "message": "Admin or Management only."})
+        return email, None
+
+    def _ws_people(tenant: str) -> list[dict[str, Any]]:
+        mr: mailr.MailReader = app.state.mail_reader
+        dr: driver.DriveReader = app.state.drive_reader
+        out: dict[str, dict[str, Any]] = {}
+        for m in mr.coverage(tenant):
+            out.setdefault(m["email"], {"email": m["email"]})["mail"] = m
+        for d in dr.coverage(tenant):
+            out.setdefault(d["email"], {"email": d["email"]})["drive"] = d
+        return sorted(out.values(), key=lambda x: x["email"])
+
+    @app.get("/v1/workspace", tags=["Workspace"],
+             summary="Admin: Google Workspace reading — setup and who is read")
+    async def workspace_status(request: Request, tenant: str = Depends(tenant_of),
+                               x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        _, refused = _admin(request)
+        if refused:
+            return refused
+        return {"ok": True, **app.state.workspace.setup(), "mail_enabled": settings.mail_enabled,
+                "drive_enabled": settings.drive_enabled, "engine": app.state.mail_extractor.engine,
+                "people": _ws_people(tenant)}
+
+    @app.post("/v1/workspace/check", tags=["Workspace"],
+              summary="Admin: does Google Admin allow PRISM to read this person's Gmail and Drive?")
+    async def workspace_check(payload: dict, request: Request, tenant: str = Depends(tenant_of),
+                              x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        _, refused = _admin(request)
+        if refused:
+            return refused
+        who = str(payload.get("email") or "").strip().lower()
+        ws: Workspace = app.state.workspace
+        out: dict[str, Any] = {"ok": True, "email": who}
+        for name, scope in (("gmail", GMAIL_SCOPE), ("drive", DRIVE_SCOPE)):
+            try:
+                await ws.token(who, scope)
+                out[name] = {"ok": True}
+            except GoogleError as exc:
+                out[name] = {"ok": False, "message": str(exc)}
+        return out
+
+    @app.post("/v1/workspace/mail", tags=["Workspace"],
+              summary="Admin: read these people's mailboxes through Google Workspace")
+    async def workspace_mail(payload: dict, request: Request, tenant: str = Depends(tenant_of),
+                             x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        """``{"emails": [...], "since_months": 12, "names": {email: name}}``. Each is checked
+        by opening the mailbox; the first pass starts in the background."""
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        by, refused = _admin(request)
+        if refused:
+            return refused
+        if not settings.mail_enabled:
+            return ORJSONResponse(status_code=503, content={
+                "ok": False, "message": "The mailbox reader is off on this server."})
+        names = payload.get("names") or {}
+        results = []
+        mr: mailr.MailReader = app.state.mail_reader
+        for raw in list(payload.get("emails") or [])[:200]:
+            who = str(raw or "").strip().lower()
+            try:
+                st = await mr.enrol(tenant, who, since_months=int(payload.get("since_months") or 12),
+                                    by=by or "", display_name=str(names.get(who) or ""))
+                _background(request, mr.run_mailbox(tenant, who))
+                results.append({"email": who, "ok": True, "status": st.get("status")})
+            except (GoogleError, mailr.MailError, ValueError) as exc:
+                results.append({"email": who, "ok": False, "message": str(exc)})
+        return {"ok": all(r["ok"] for r in results), "results": results}
+
+    @app.post("/v1/workspace/mail/remove", tags=["Workspace"],
+              summary="Admin: stop reading this person's mailbox")
+    async def workspace_mail_remove(payload: dict, request: Request, tenant: str = Depends(tenant_of),
+                                    x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        by, refused = _admin(request)
+        if refused:
+            return refused
+        who = str(payload.get("email") or "").strip().lower()
+        gone = app.state.mail_reader.disconnect(tenant, who)
+        log.info("pulse_mail_unenrolled", extra={"tenant": tenant, "mailbox": who, "by": by})
+        return {"ok": True, "stopped": gone}
+
+    @app.post("/v1/workspace/drive", tags=["Workspace"],
+              summary="Admin: read this person's Drive folders through Google Workspace")
+    async def workspace_drive(payload: dict, request: Request, tenant: str = Depends(tenant_of),
+                              x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        """``{"email": …, "folders": ["<folder link>", …], "name": …}`` — adds the folders
+        (up to 10 per person) and starts a pass."""
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        by, refused = _admin(request)
+        if refused:
+            return refused
+        if not settings.drive_enabled:
+            return ORJSONResponse(status_code=503, content={
+                "ok": False, "message": "The Drive reader is off on this server."})
+        who = str(payload.get("email") or "").strip().lower()
+        dr: driver.DriveReader = app.state.drive_reader
+        try:
+            st = await dr.enrol(tenant, who, [str(f) for f in payload.get("folders") or []],
+                                by=by or "", display_name=str(payload.get("name") or ""))
+        except (GoogleError, driver.DriveError) as exc:
+            return _drive_refused(exc)
+        if dr.roots_of(st):
+            _background(request, dr.run_drive(tenant, who))
+        return {"ok": True, **st}
+
+    @app.post("/v1/workspace/drive/remove-folder", tags=["Workspace"],
+              summary="Admin: stop reading one of this person's folders")
+    async def workspace_drive_remove_folder(
+            payload: dict, request: Request, tenant: str = Depends(tenant_of),
+            x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        _, refused = _admin(request)
+        if refused:
+            return refused
+        who = str(payload.get("email") or "").strip().lower()
+        dr: driver.DriveReader = app.state.drive_reader
+        rec = dr.drives(tenant).get(who)
+        if rec is None:
+            return ORJSONResponse(status_code=404, content={"ok": False, "message": "Drive not read."})
+        rec["roots"] = [r for r in dr.roots_of(rec) if r["id"] != str(payload.get("id") or "")]
+        rec["root"] = rec["roots"][0] if rec["roots"] else None
+        dr.store.save()
+        return {"ok": True, **dr.status(tenant, who)}
+
+    @app.post("/v1/workspace/drive/remove", tags=["Workspace"],
+              summary="Admin: stop reading this person's Drive")
+    async def workspace_drive_remove(payload: dict, request: Request, tenant: str = Depends(tenant_of),
+                                     x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        by, refused = _admin(request)
+        if refused:
+            return refused
+        who = str(payload.get("email") or "").strip().lower()
+        gone = app.state.drive_reader.disconnect(tenant, who)
+        log.info("pulse_drive_unenrolled", extra={"tenant": tenant, "drive": who, "by": by})
+        return {"ok": True, "stopped": gone}
+
+    @app.post("/v1/workspace/read-now", tags=["Workspace"],
+              summary="Admin: read this person's mailbox and Drive now (background)")
+    async def workspace_read_now(payload: dict, request: Request, tenant: str = Depends(tenant_of),
+                                 x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        _, refused = _admin(request)
+        if refused:
+            return refused
+        who = str(payload.get("email") or "").strip().lower()
+        started = []
+        if app.state.mail_reader.store.mailbox(tenant, who) is not None:
+            _background(request, app.state.mail_reader.run_mailbox(tenant, who))
+            started.append("mail")
+        if who in app.state.drive_reader.drives(tenant):
+            _background(request, app.state.drive_reader.run_drive(tenant, who))
+            started.append("drive")
+        return ORJSONResponse(status_code=202, content={"ok": True, "started": started})
+
     @app.get("/v1/drive/me", tags=["Drive"], summary="The caller's Drive connection")
     async def drive_me(request: Request, tenant: str = Depends(tenant_of),
                        x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
@@ -1330,6 +1520,11 @@ def create_app() -> FastAPI:
         email, _ = _caller(request)
         if not email:
             return ORJSONResponse(status_code=401, content={"ok": False, "message": "Sign in first."})
+        held = request.app.state.drive_reader.drives(tenant).get(email)
+        if held is not None and held.get("auth") == "workspace":
+            return ORJSONResponse(status_code=403, content={
+                "ok": False, "message": "Your Drive is read through Google Workspace by your admin; "
+                                        "ask them to stop it."})
         return {"ok": True, "disconnected": request.app.state.drive_reader.disconnect(tenant, email)}
 
     @app.post("/v1/drive/read-now", tags=["Drive"], summary="Read the caller's Drive now (background)")

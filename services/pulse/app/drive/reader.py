@@ -33,8 +33,9 @@ from typing import Any
 
 from app.docs.archive import filed_as, ingest_file
 from app.docs.classify import keep_reason, section_for
-from app.drive.google import (EXPORTS, FOLDER, SCOPE, SHORTCUT, GoogleDrive, folder_id_from,
-                              version_of)
+from app.drive.google import EXPORTS, FOLDER, SCOPE, SHORTCUT, GoogleDrive, folder_id_from, version_of
+from app.google_workspace import Workspace, WorkspaceDeniedError, access_for
+from app.google_workspace import due as _due
 from app.mail.google import GoogleError, GoogleMail, TokenDeadError
 from app.mail.match import _CORP_RX, Firm, Match, _norm, _short_names
 from app.mail.store import MailStore
@@ -126,8 +127,10 @@ _version = version_of
 
 class DriveReader:
     def __init__(self, store: MailStore, google: GoogleMail, drive: GoogleDrive, firms: FirmsFn,
-                 ingest: IngestFn, config: DriveConfig, tenants: list[str]) -> None:
+                 ingest: IngestFn, config: DriveConfig, tenants: list[str], *,
+                 workspace: Workspace | None = None) -> None:
         self.store = store
+        self.workspace = workspace
         self.google = google
         self.drive = drive
         self._firms = firms
@@ -167,6 +170,10 @@ class DriveReader:
         """Connect the Drive. Folders may come now (a pasted link, or ids from Google's
         picker) or right after — until one is chosen, nothing is read."""
         email = email.lower().strip()
+        held = self.drives(tenant).get(email)
+        if held is not None and held.get("auth") == "workspace":
+            raise DriveError("Your Drive is already read through Google Workspace (set up by "
+                             f"{held.get('enrolled_by') or 'an admin'}). Add folders below instead.")
         tokens = await self.google.exchange_code(code, scope=SCOPE, what="Drive read-only access")
         access = str(tokens["access_token"])
         who = str((await self.drive.whoami(access)).get("emailAddress") or "").lower()
@@ -200,11 +207,58 @@ class DriveReader:
                                                  "folders": [r["id"] for r in roots]})
         return self.status(tenant, email)
 
+    async def _access(self, rec: dict[str, Any]) -> str:
+        return await access_for(rec, open_token=self.store.open_token, google=self.google,
+                                workspace=self.workspace, scope=SCOPE)
+
+    async def enrol(self, tenant: str, email: str, folders: list[str], *, by: str = "",
+                    display_name: str = "") -> dict[str, Any]:
+        """An admin has this person's Drive read through Google Workspace, with the
+        folders the admin names (links). A Drive the person connected themselves becomes
+        a Workspace one and keeps its folders; the new ones are added."""
+        email = email.lower().strip()
+        if self.workspace is None or not self.workspace.configured:
+            raise DriveError("Google Workspace reading is not set up on this server"
+                             + (f": {self.workspace.error}" if self.workspace else "") + ".")
+        access = await self.workspace.token(email, SCOPE)
+        who = str((await self.drive.whoami(access)).get("emailAddress") or "").lower()
+        if who != email:
+            raise DriveError(f"Google opened the Drive of {who or 'another account'} instead of {email}.")
+        rec = self.drives(tenant).get(email)
+        roots = self.roots_of(rec) if rec else []
+        for f in [x for x in folders if str(x or "").strip()][:10]:
+            try:
+                r = await self._resolve_root(access, f)
+            except DriveError as exc:
+                raise DriveError(f"{email}: {exc}".replace("your Google account", "their Google account")
+                                 .replace("shared with you", "shared with them")) from None
+            if all(x["id"] != r["id"] for x in roots):
+                if len(roots) >= 10:
+                    raise DriveError("At most 10 folders per person.")
+                roots.append(r)
+        now = time.time()
+        if rec is not None:
+            rec.pop("token", None)
+            rec.update({"auth": "workspace", "enrolled_by": by, "enrolled_at": now, "status": "connected",
+                        "error": None, "roots": roots, "root": roots[0] if roots else None})
+        else:
+            self.drives(tenant)[email] = {
+                "email": email, "name": display_name, "auth": "workspace", "token": None,
+                "enrolled_by": by, "enrolled_at": now, "connected_at": now,
+                "root": roots[0] if roots else None, "roots": roots,
+                "status": "connected", "error": None, "last_run": None, "last_ok": None,
+                "counts": {"files": 0, "documents": {}, "skipped": {}, "errors": 0},
+            }
+        self.store.save()
+        log.info("pulse_drive_enrolled", extra={"tenant": tenant, "drive": email, "by": by,
+                                                "folders": [r["id"] for r in roots]})
+        return self.status(tenant, email)
+
     async def set_folder(self, tenant: str, email: str, folder: str) -> dict[str, Any]:
         rec = self.drives(tenant).get(email.lower())
         if rec is None:
             raise DriveError("Drive not connected.")
-        access = await self.google.access_token(self.store.open_token(rec["token"]) or "")
+        access = await self._access(rec)
         root = await self._resolve_root(access, folder)
         rec["root"], rec["roots"] = root, [root]
         self.store.save()
@@ -225,7 +279,7 @@ class DriveReader:
         rec = self.drives(tenant).get(email.lower())
         if rec is None:
             raise DriveError("Drive not connected.")
-        access = await self.google.access_token(self.store.open_token(rec["token"]) or "")
+        access = await self._access(rec)
         roots = self.roots_of(rec)
         added = 0
         for folder in folders:
@@ -251,10 +305,10 @@ class DriveReader:
         rec = self.drives(tenant).get(email.lower())
         if rec is None:
             raise DriveError("Drive not connected.")
-        refresh = self.store.open_token(rec.get("token") or "")
-        if not refresh:
-            raise DriveError("The Drive connection is unreadable — reconnect it.")
-        return await self.google.access_token(refresh)
+        try:
+            return await self._access(rec)
+        except TokenDeadError as exc:
+            raise DriveError(f"The Drive connection can no longer be opened ({exc}).") from None
 
     def remove_folder(self, tenant: str, email: str, folder_id: str) -> dict[str, Any]:
         rec = self.drives(tenant).get(email.lower())
@@ -305,10 +359,7 @@ class DriveReader:
                                  "documents": {}, "skipped": {}, "errors": 0, "note": ""}
         rec["last_run"] = time.time()
         try:
-            refresh = self.store.open_token(rec["token"])
-            if not refresh:
-                raise TokenDeadError("stored token unreadable")
-            access = await self.google.access_token(refresh)
+            access = await self._access(rec)
             firms = await self._firms(tenant)
             budget = [self.config.max_files_per_run]
             if not self.roots_of(rec):
@@ -323,7 +374,9 @@ class DriveReader:
             rec["last_ok"] = time.time()
         except TokenDeadError as exc:
             rec["status"] = "reconnect"
-            rec["error"] = f"Google no longer accepts this Drive's permission ({exc}). Reconnect it."
+            rec["error"] = (f"Google Workspace refused to open this Drive: {exc}"
+                            if rec.get("auth") == "workspace" or isinstance(exc, WorkspaceDeniedError)
+                            else f"Google no longer accepts this Drive's permission ({exc}). Reconnect it.")
             log.warning("pulse_drive_token_dead", extra={"tenant": tenant, "drive": email})
         except GoogleError as exc:
             rec["error"] = f"Drive could not be read: {exc}"
@@ -582,8 +635,7 @@ class DriveReader:
             for tenant in self.tenants:
                 now = time.time()
                 due = [e for e, r in list(self.drives(tenant).items())
-                       if r.get("status") != "reconnect"
-                       and now - float(r.get("last_run") or 0) >= self.config.interval_s]
+                       if _due(r, now, self.config.interval_s)]
                 for email in due:
                     with contextlib.suppress(Exception):
                         await self.run_drive(tenant, email)

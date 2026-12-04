@@ -27,6 +27,9 @@ export interface MailboxStatus {
   client_id?: string;
   name?: string;
   status?: MailboxState;
+  auth?: 'workspace' | null;  // read through Google Workspace, chosen by an admin
+  enrolled_by?: string;
+  enrolled_at?: number;
   error?: string | null;
   since?: string | null;
   connected_at?: number;
@@ -131,6 +134,8 @@ export interface DriveStatus {
   client_id?: string;
   picker?: boolean;          // Google's folder picker is set up on the server
   status?: 'connected' | 'reconnect';
+  auth?: 'workspace' | null;
+  enrolled_by?: string;
   error?: string | null;
   root?: { id: string; name: string; link?: string | null; drive_id?: string | null };
   roots?: { id: string; name: string; link?: string | null; drive_id?: string | null }[];
@@ -185,3 +190,47 @@ export function docSummary(d?: Record<string, number>): string {
 
 export const when = (t?: number | null) => (t ? new Date(t * 1000).toLocaleString('en-IN', {
   day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—');
+
+/* Google Workspace (PULSE, /pulse/v1/workspace/*): an admin chooses whose mailbox and
+   Drive are read, through domain-wide delegation — no one connects anything.
+   Admin / Management only (gateway: edit_employee; PULSE checks the roles too). */
+const ws = axios.create({ baseURL: `${PULSE_URL}/v1/workspace`, timeout: 120_000 });
+ws.interceptors.request.use((c) => {
+  c.headers = { ...(c.headers || {}), 'X-Tenant': TENANT, ...authHeaders() } as any;
+  return c;
+});
+attach401Recovery(ws);
+
+export interface WorkspacePerson { email: string; mail?: MailboxStatus; drive?: DriveStatus }
+
+export interface WorkspaceStatus {
+  configured: boolean;
+  error?: string | null;
+  client_id?: string | null;
+  client_email?: string | null;
+  project_id?: string | null;
+  scopes: string[];
+  scopes_csv: string;
+  domains: string[];
+  mail_enabled: boolean;
+  drive_enabled: boolean;
+  engine: string;
+  people: WorkspacePerson[];
+}
+
+export interface WorkspaceCheck { email: string; gmail: { ok: boolean; message?: string }; drive: { ok: boolean; message?: string } }
+
+export const workspaceService = {
+  status: () => call<WorkspaceStatus>(() => ws.get('')),
+  check: (email: string) => call<WorkspaceCheck>(() => ws.post('/check', { email })),
+  readMail: (emails: string[], sinceMonths: number, names: Record<string, string>) =>
+    call<{ ok: boolean; results: { email: string; ok: boolean; message?: string; status?: string }[] }>(
+      () => ws.post('/mail', { emails, since_months: sinceMonths, names })),
+  stopMail: (email: string) => call<{ ok: boolean; stopped: boolean }>(() => ws.post('/mail/remove', { email })),
+  readDrive: (email: string, folders: string[], name: string) =>
+    call<DriveStatus>(() => ws.post('/drive', { email, folders, name })),
+  removeDriveFolder: (email: string, id: string) =>
+    call<DriveStatus>(() => ws.post('/drive/remove-folder', { email, id })),
+  stopDrive: (email: string) => call<{ ok: boolean; stopped: boolean }>(() => ws.post('/drive/remove', { email })),
+  readNow: (email: string) => call<{ ok: boolean; started: string[] }>(() => ws.post('/read-now', { email })),
+};

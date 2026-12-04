@@ -150,6 +150,7 @@ export default function DriveSection({ open }: { open: boolean }) {
           <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
             <Chip size="small" label={st.status === 'reconnect' ? 'Needs reconnect' : 'Connected'}
               color={st.status === 'reconnect' ? 'error' : 'success'} variant="outlined" />
+            {st.auth === 'workspace' && <Chip size="small" label="Read by your admin (Google Workspace)" color="info" variant="outlined" />}
             <Typography sx={{ fontSize: 12.5, color: 'text.secondary' }}>connected {when(st.connected_at)}</Typography>
           </Stack>
           {st.error && <Alert severity="error" sx={{ fontSize: 12.5 }}>{st.error}</Alert>}
@@ -215,15 +216,17 @@ export default function DriveSection({ open }: { open: boolean }) {
                 {st.reading ? 'Reading…' : busy === 'read' ? 'Starting…' : 'Read now'}
               </Button>
             )}
-            {st.status === 'reconnect' && (
+            {st.status === 'reconnect' && st.auth !== 'workspace' && (
               <Button size="small" variant="contained" disabled={!!busy} onClick={() => void connect(roots[0]?.id || '')}>
                 Reconnect my Drive
               </Button>
             )}
             <Box sx={{ flex: 1 }} />
-            <Button size="small" color="error" onClick={disconnect} disabled={!!busy}>
-              {busy === 'disconnect' ? 'Disconnecting…' : 'Disconnect Drive'}
-            </Button>
+            {st.auth !== 'workspace' && (
+              <Button size="small" color="error" onClick={disconnect} disabled={!!busy}>
+                {busy === 'disconnect' ? 'Disconnecting…' : 'Disconnect Drive'}
+              </Button>
+            )}
           </Stack>
         </Stack>
       )}

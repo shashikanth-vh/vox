@@ -72,6 +72,57 @@ An interaction dated before a lead's last touch adds history only: the lead's
 last-interaction date and next action are updated by an interaction at or after the
 last touch, never rewound by a backfill.
 
+## Google Workspace: an admin chooses whose mail is read
+
+Release 380. Instead of each person clicking *Connect my mailbox*, an Admin or
+Management user opens **Employees → Mail & Drive reading** and ticks the people whose
+mailbox (and Drive folders) PRISM reads. It works through Google Workspace's
+*domain-wide delegation*: Google lets PRISM's service account read Gmail and Drive
+read-only as each chosen user. Nothing changes for the person except a note in their
+*My mailbox and Drive* dialog ("Read by your admin"); they cannot disconnect it — the
+admin stops it.
+
+**One-time setup**
+
+1. **Google Cloud console**, the project that holds PRISM's sign-in client:
+   - IAM & Admin → Service accounts → *Create service account* ("prism-reader", no
+     roles) → open it → Keys → *Add key* → JSON. A file downloads.
+   - APIs & Services → Library → enable **Gmail API** and **Google Drive API**.
+   - If the organisation blocks key creation (policy
+     `iam.disableServiceAccountKeyCreation`), a Cloud org admin must allow it for this
+     project.
+2. **PRISM server**: copy the file to `deploy/compose/pulse-secrets/workspace-sa.json`,
+   `chmod 600` it, and recreate `pulse` (`docker compose up -d pulse`). It is mounted
+   read-only; it is git-ignored and the release build refuses any zip that carries it.
+3. **PRISM → Employees → Mail & Drive reading**: the window now shows the service
+   account's **Client ID** and the two **scopes** with copy buttons.
+4. **Google Admin** (admin.google.com, a super-admin): Security → Access and data
+   control → API controls → *Manage domain-wide delegation* → *Add new*: paste the
+   Client ID and the scopes
+   `https://www.googleapis.com/auth/gmail.readonly,https://www.googleapis.com/auth/drive.readonly`.
+   It can take a few minutes to apply.
+5. Back in PRISM: pick a person under *Test with* → **Check access** — Gmail and Drive
+   should both say *allowed*.
+
+**Choosing people**
+
+- Tick people and **Read mail of selected** (with how far back: 3, 6, 12 or 24
+  months), or **Read mail** on one row. PRISM opens the mailbox at once to prove it
+  works, then the first pass starts. Someone who had connected their own mailbox is
+  *switched to admin reading* and keeps everything read so far.
+- **Read Drive / Add folders**: paste the links of the folders that hold customer
+  folders (e.g. Progressed Deals) in that person's Drive. Even with no folder, Drive
+  links in a Workspace mailbox's mail are opened as that person.
+- **Stop mail / Stop Drive**: nothing more is read; what was filed stays.
+- Only addresses in `PULSE_MAIL_INTERNAL_DOMAINS` (evamfinance.com) can be chosen —
+  never a customer's. Labels in `PULSE_MAIL_EXCLUDE_LABELS` (Private, HR) are never read.
+- If Google refuses (the delegation was removed, the user was suspended), the row says
+  why under *Needs attention*, and PRISM tries again every 6 hours.
+
+**Who can do it**: Admin and Management (the Employees master's permission); every
+change is logged with who made it. Removing the entry in Google Admin stops all
+Workspace reading at once.
+
 ## What happened with one person's mailbox and Drive — the activity report
 
 On the PRISM server, from the release folder:

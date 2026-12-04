@@ -102,6 +102,11 @@ _RAW: list[tuple[str, str, str]] = [
     # files that folder's documents, so it takes the document grant.
     ("POST",   r"^/pulse/v1/drive/queue/(map|ignore)$", "upload_remove_documents"),
     ("GET",    r"^/pulse/v1/drive/coverage$", "edit_employee"),
+    # Google Workspace reading: an admin decides whose mailbox and Drive are read,
+    # without the person connecting. Every route is the Employees master's (Admin,
+    # Management) — reading someone else's mail must never fall through ungated.
+    ("GET",    r"^/pulse/v1/workspace$", "edit_employee"),
+    ("POST",   r"^/pulse/v1/workspace/.+$", "edit_employee"),
     # DocRAG — uploaded documents (KYC, CIBIL consents, sanction letters) are the same
     # material the Data Register's document routes guard, so every data route — upload,
     # delete, read, and query (which returns document text) — needs the document grant.

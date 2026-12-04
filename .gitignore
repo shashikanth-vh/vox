@@ -46,6 +46,9 @@ client_secret.json
 vocx_tokens/
 deploy/vocx-secrets/*
 !deploy/vocx-secrets/README.md
+# Pulse: the Google Workspace service-account key (domain-wide delegation)
+deploy/compose/pulse-secrets/*
+!deploy/compose/pulse-secrets/README.md
 
 # Frontend
 node_modules/
