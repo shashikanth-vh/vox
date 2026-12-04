@@ -21,19 +21,21 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from app.docs.archive import filed_as, ingest_file
 from app.docs.classify import evam_own_reason, keep_reason, section_for
 from app.docs.fetch import DriveLinkFetcher, FetchError
 from app.drive.google import EXPORTS, version_of
 from app.mail.privacy import mask, mask_deep
 from app.mail.extract import EngineUnavailableError, Extractor
 from app.mail.google import GoogleError, GoogleMail, RateLimitedError, TokenDeadError, decode_b64url
-from app.mail.match import Firm, Match, match_thread
+from app.mail.match import Firm, Match, match_thread, meeting_outsiders
 from app.mail.store import MailStore
 from app.mail.threads import PUBLIC_DOMAINS, SERVICE_SUBJECT_RX, Thread, parse_thread, skip_reason
 
 log = logging.getLogger("pulse.mail")
 
 INTERACTION_TYPE = "Email / Written Correspondence"
+MEETING_TYPE = "Virtual Meeting / Video Call"      # Gemini's notes of a Google Meet meeting
 RETRY_PASSES = 3               # a thread that fails is tried on this many passes
 FirmsFn = Callable[[str], Awaitable[list[Firm]]]
 SubjectFn = Callable[[str, str], Awaitable[tuple[str, str]]]
@@ -71,6 +73,17 @@ def _iso(dt: datetime) -> str:
 
 def _gmail_date(d: datetime) -> str:
     return d.strftime("%Y/%m/%d")
+
+
+def _count(docs: dict[str, int], answers: list[dict[str, Any]], left_out: int) -> list[str]:
+    """Add the Register's answers (one per filed file; a zip gives one per document
+    inside it) to the pass's document counts."""
+    outcomes = [str(a.get("outcome") or "new") for a in answers]
+    for o in outcomes:
+        docs[o] = docs.get(o, 0) + 1
+    if left_out:
+        docs["left out"] = docs.get("left out", 0) + left_out
+    return outcomes or ["left out"]
 
 
 class MailReader:
@@ -343,6 +356,10 @@ class MailReader:
             self._skip(stats, "ignored")
             return
         known = self.store.conversation(tenant, key)
+        if t.is_meeting_notes:
+            await self._meeting_notes(tenant, mailbox, t, firms, known, stats,
+                                      attachments_only=attachments_only)
+            return
         last_rfc = t.last.message_id or ""
         unchanged = bool(known and (
             (known.get("last_message_id") == t.last.id and known.get("last_message_rfc") == last_rfc)
@@ -386,6 +403,31 @@ class MailReader:
         await self.file_conversation(tenant, mailbox, t, match, known)
         stats["filed"] += 1
         await self._attachments_of(tenant, mailbox, access, t, key, match.firm, stats)
+
+    async def _meeting_notes(self, tenant: str, mailbox: str, t: Thread, firms: list[Firm],
+                             known: dict[str, Any] | None, stats: dict[str, Any], *,
+                             attachments_only: bool) -> None:
+        """Gemini's notes of a meeting, filed as a MEETING interaction. Every attendee
+        gets their own copy, so the meeting (title and day) is filed once; the notes'
+        links (the notes document, the recording) are Evam's, never filed."""
+        if known is not None or attachments_only:
+            self._skip(stats, "meeting already filed" if known else "not filed")
+            return
+        match = match_thread(t, firms, self.config.internal_domains)
+        weak = match is None or match.confidence < self.config.min_confidence
+        if weak and not meeting_outsiders(t, self.config.internal_domains):
+            # No outside invitee and no company in the title: an internal meeting.
+            self._skip(stats, "internal meeting notes")
+            return
+        if weak:
+            if self.store.queue(tenant).get(t.key) is None:
+                self.store.enqueue(tenant, t.key, self._queue_entry(t, mailbox, match))
+                stats["queued"] += 1
+            return
+        assert match is not None
+        await self.file_conversation(tenant, mailbox, t, match, None)
+        stats["filed"] += 1
+        stats["meetings"] = int(stats.get("meetings") or 0) + 1
 
     @staticmethod
     def _skip(stats: dict[str, Any], why: str) -> None:
@@ -431,17 +473,17 @@ class MailReader:
                                else await self.google.attachment(access, m.id, a.attachment_id))
                     if not content:
                         raise MailError("Gmail returned no bytes")
-                    ans = await self._ingest(tenant, firm.id, content, a.filename,
-                                             a.mime or "application/octet-stream", {
-                        "kind": "email", "source_ref": ref, "account": mailbox,
-                        "section": section_for(a.filename),
-                        "meta": {"subject": t.subject, "from": m.sender.email,
-                                 "date": _iso(m.date), "mailbox": mailbox, "conversation": key}})
-                    outcome = str(ans.get("outcome") or "new")
+                    answers, left = await ingest_file(
+                        self._ingest, tenant, firm.id, content, a.filename,
+                        a.mime or "application/octet-stream", {
+                            "kind": "email", "source_ref": ref, "account": mailbox,
+                            "section": section_for(a.filename),
+                            "meta": {"subject": t.subject, "from": m.sender.email,
+                                     "date": _iso(m.date), "mailbox": mailbox, "conversation": key}})
+                    outcomes = _count(docs, answers, left)
                     self.store.mark_attachment(tenant, ref, {
-                        "outcome": outcome, "doc": (ans.get("document") or {}).get("id"),
+                        **filed_as(outcomes, answers),
                         "entity_id": firm.id, "at": time.time()})
-                    docs[outcome] = docs.get(outcome, 0) + 1
                 except (TokenDeadError, RateLimitedError):
                     raise
                 except Exception as exc:  # noqa: BLE001 - one file never sinks the others
@@ -522,7 +564,7 @@ class MailReader:
                 continue
             try:
                 content, fname, fmime = await self._links.content(access, item)
-                ans = await self._ingest(tenant, firm.id, content, fname, fmime, {
+                answers, left = await ingest_file(self._ingest, tenant, firm.id, content, fname, fmime, {
                     "kind": "drive", "source_ref": f"drive:{item['id']}:{version}"[:300],
                     "item_key": f"drive:{item['id']}", "account": mailbox,
                     "section": section_for(fname),
@@ -533,10 +575,10 @@ class MailReader:
                 failed += 1
                 docs["failed"] = docs.get("failed", 0) + 1
                 continue
-            outcome = str(ans.get("outcome") or "new")
-            seen[item["id"]] = {"v": version, "entity_id": firm.id, "outcome": outcome,
-                                "doc": (ans.get("document") or {}).get("id"), "at": time.time()}
-            docs[outcome] = docs.get(outcome, 0) + 1
+            outcomes = _count(docs, answers, left)
+            seen[item["id"]] = {"v": version, "entity_id": firm.id,
+                                **filed_as(outcomes, answers),
+                                "at": time.time()}
         return failed
 
     def _fetch_later(self, tenant: str, firm: Firm, url: str, service: str,
@@ -624,9 +666,12 @@ class MailReader:
                 break
 
     def _queue_entry(self, t: Thread, mailbox: str, match: Match | None) -> dict[str, Any]:
-        outsiders = t.outsiders(self.config.internal_domains)
+        outsiders = (meeting_outsiders(t, self.config.internal_domains) if t.is_meeting_notes
+                     else t.outsiders(self.config.internal_domains))
         return {
-            "key": t.key, "mailbox": mailbox, "thread_id": t.thread_id, "subject": t.subject,
+            "key": t.key, "mailbox": mailbox, "thread_id": t.thread_id,
+            "subject": f"Meeting: {t.meeting_title}" if t.is_meeting_notes else t.subject,
+            "kind": "meeting" if t.is_meeting_notes else "email",
             "first_at": _iso(t.first.date), "last_at": _iso(t.last.date), "messages": len(t.messages),
             "parties": [{"email": p.email, "name": p.name} for p in outsiders][:8],
             "excerpt": mask(re.sub(r"\s+", " ", t.last.text)[:300]),
@@ -640,14 +685,19 @@ class MailReader:
     async def file_conversation(self, tenant: str, mailbox: str, t: Thread, match: Match,
                                 known: dict[str, Any] | None) -> dict[str, Any]:
         firm = match.firm
+        meeting = t.is_meeting_notes
         async with self._sem:
-            note = await self.extractor.note(t, firm.name)
+            note = await self.extractor.note(t, firm.name, meeting=meeting)
         # Account numbers, Aadhaar, OTPs and passwords never reach the timeline.
         note = mask_deep(note)
         subject_type, subject_id = await self._subject(tenant, firm.id)
-        outsiders = t.outsiders(self.config.internal_domains)
         last = t.last
-        direction = "Inbound" if last.sender.domain not in self.config.internal_domains else "Outbound"
+        if meeting:
+            outsiders = meeting_outsiders(t, self.config.internal_domains)
+            direction = "Outbound" if outsiders else "Internal"
+        else:
+            outsiders = t.outsiders(self.config.internal_domains)
+            direction = "Inbound" if last.sender.domain not in self.config.internal_domains else "Outbound"
         # The outside party, never one of ours: the model's name is kept unless it is
         # an insider's, else the first outsider's name or address.
         insiders = {p.name.lower() for p in t.insiders(self.config.internal_domains) if p.name}
@@ -664,21 +714,28 @@ class MailReader:
             lines.append(f'Quote: "{note["evidence_quote"]}"')
         if note.get("signal") and note["signal"] != "NONE":
             lines.append(f"Signal {note['signal']}: {note.get('signal_reason') or ''}".strip())
-        lines.append(f"From the mailbox of {mailbox} · {len(t.messages)} message(s), "
-                     f"{t.first.date.strftime('%d %b %Y')} to {last.date.strftime('%d %b %Y')}"
-                     + (" · continues an earlier filing" if continued else ""))
+        if meeting:
+            lines.append(f"Meeting \u201c{t.meeting_title}\u201d on {t.first.date.strftime('%d %b %Y')} "
+                         f"\u00b7 from Gemini's meeting notes in the mailbox of {mailbox}")
+        else:
+            lines.append(f"From the mailbox of {mailbox} · {len(t.messages)} message(s), "
+                         f"{t.first.date.strftime('%d %b %Y')} to {last.date.strftime('%d %b %Y')}"
+                         + (" · continues an earlier filing" if continued else ""))
         source_ref = f"mail:{t.key[:16]}:{(last.message_id or last.id)[:60]}"[:200]
         payload = {
             "subject_type": subject_type, "subject_id": subject_id,
-            "interaction_type": INTERACTION_TYPE, "direction": direction,
-            "occurred_at": _iso(last.date),
+            "interaction_type": MEETING_TYPE if meeting else INTERACTION_TYPE, "direction": direction,
+            "occurred_at": _iso(t.first.date if meeting else last.date),
             "summary": (("Re: " if continued else "") + note["summary"])[:300],
             "notes": "\n".join(lines), "performed_by": mailbox, "contact_name": contact,
             "next_action": note.get("next_step"), "next_action_date": note.get("next_step_date"),
-            "attendees": [{"name": p.name, "email": p.email} for p in t.parties()][:20],
+            "attendees": [{"name": p.name, "email": p.email} for p in (
+                [*t.insiders(self.config.internal_domains), *outsiders] if meeting else t.parties())][:20],
             "key_intel": note, "source": "Email", "source_ref": source_ref,
             "meta": {"conversation": t.key, "thread_id": t.thread_id, "mailbox": mailbox,
-                     "subject": t.subject, "matched_on": match.how, "confidence": match.confidence,
+                     "subject": t.meeting_title if meeting else t.subject,
+                     "kind": "meeting notes" if meeting else "email",
+                     "matched_on": match.how, "confidence": match.confidence,
                      "engine": self.extractor.engine, "messages": [m.id for m in t.messages]},
         }
         tail = hashlib.sha256((last.message_id or last.id).encode()).hexdigest()[:16]
@@ -689,7 +746,7 @@ class MailReader:
                 await self._intel(tenant, idem + ":intel", {
                     "entity_id": firm.id, "intel_type": "Email",
                     "source": f"PULSE:mail:{mailbox}", "signal": note["signal"],
-                    "title": f"E-mail: {t.subject}"[:400],
+                    "title": (f"Meeting: {t.meeting_title}" if meeting else f"E-mail: {t.subject}")[:400],
                     "summary": note.get("signal_reason") or note["summary"],
                     "observed_at": _iso(last.date),
                     "payload": {"conversation": t.key, "interaction_id": row.get("id"),
@@ -702,6 +759,9 @@ class MailReader:
             "filed_at": time.time(), "mailboxes": sorted({*((known or {}).get("mailboxes") or []), mailbox}),
             "signal": note.get("signal"), "matched_on": match.how,
         }
+        if meeting:
+            record["kind"] = "meeting"
+            record["attachments_done"] = True     # the notes' links are never filed
         self.store.put_conversation(tenant, t.key, record)
         self.store.dequeue(tenant, t.key)
         return row
@@ -737,7 +797,8 @@ class MailReader:
         if t is None:
             raise MailError("the conversation could not be read again from Gmail")
         if add_domain and self._add_domain is not None:
-            outsiders = t.outsiders(self.config.internal_domains)
+            outsiders = (meeting_outsiders(t, self.config.internal_domains) if t.is_meeting_notes
+                         else t.outsiders(self.config.internal_domains))
             for p in outsiders:
                 d = p.domain
                 if d and d not in firm.domains and d not in PUBLIC_DOMAINS:

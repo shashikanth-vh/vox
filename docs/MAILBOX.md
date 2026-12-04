@@ -72,15 +72,42 @@ An interaction dated before a lead's last touch adds history only: the lead's
 last-interaction date and next action are updated by an interaction at or after the
 last touch, never rewound by a backfill.
 
+## Meeting notes (Gemini) — filed as meetings
+
+Release 378. The notes Google Meet's Gemini mails after a meeting ("Notes: “Acme Solar
+<> Evam” Dec 3, 2026", from gemini-notes@google.com) are not skipped as automated mail:
+they are filed as a **Virtual Meeting / Video Call** interaction on the company, dated
+the meeting's day, with the summary, decisions, amounts and next step read from the
+notes, and the outside invitees as attendees.
+
+- **Which company:** an outside invitee's address in the notes (acmesolar.in → Acme
+  Solar), else the company's name in the meeting's title. A name only inside the notes
+  is a guess: the meeting waits in the Mail review queue as "Meeting: …".
+- **Internal meetings** (no outside invitee, no company in the title — a pipeline
+  review, a team sync) are left out and counted as *internal meeting notes*.
+- **Once per meeting:** every attendee gets their own copy of the notes; the meeting
+  (title and day) is filed once.
+- **The notes' links** (the notes document, the recording) are Evam's and are never
+  filed in the Data Register.
+
 ## Attachments — into the company's Data Register
 
 Release 370. When a conversation is filed, the files attached to it are filed too, in
-the same company's Data Register: PDFs, Office files, CSVs, zip archives (kept as one
-file) and attached images such as scanned KYC (inline images and small pictures —
+the same company's Data Register: PDFs, Office files, CSVs, zip archives (opened —
+see below) and attached images such as scanned KYC (inline images and small pictures —
 signature logos — are left out, and so are calendar invites). Each lands in the folder
 its name points to (a bank statement under *Banking & Debt*, a GST return under
 *Compliance & Bureau*, …) or under **From email**, marked *Needs review*. Nothing
 fills a checklist row by itself.
+
+**Zip files are opened (release 378).** Each document inside a zip — from an e-mail,
+a Drive folder or a Drive link — is filed on its own, in the folder its inner folder or
+name points to; when neither says anything, the zip's name decides ("KYC set.zip /
+scan_0012.pdf" → KYC). Junk (`__MACOSX`, `.DS_Store`), logos and calendar files inside
+are left out; a zip inside a zip is opened once more. Each inner file is checked for
+duplicates against what is already on file. A zip is kept as one file when it cannot be
+opened safely: password-protected, damaged, more than 300 files, or more than 300 MB
+unpacked. RAR and 7z files are kept as one file.
 
 The same attachment in five people's mailboxes is fetched once and filed once: its
 identity is the message's `Message-ID` plus the part's position, name and size. A
@@ -218,15 +245,17 @@ list, never merged automatically.
    ```
    GOOGLE_SSO_CLIENT_SECRET=<the client's secret>
    # optional
-   PULSE_MAIL_ENGINE=auto          # auto | anthropic:<model> | sarvam:<model> | stub
+   PULSE_MAIL_ENGINE=sarvam:sarvam-105b-conversations   # the default
    PULSE_MAIL_TOKEN_KEY=           # blank = a key file generated on the pulse volume
    PULSE_MAIL_INTERNAL_DOMAINS=evamfinance.com
    PULSE_MAIL_EXCLUDE_LABELS=Private,HR
    PULSE_MAIL_ENABLED=true
    ```
-   The model is Claude when `ANTHROPIC_API_KEY` is set, else Sarvam with
-   `SARVAM_API_KEY`, else the offline stub (subject and the latest message, no
-   signal). One model call per conversation, about 2–4k tokens each.
+   The model that reads mail and meeting notes is **Sarvam** (`sarvam-105b-conversations`,
+   `SARVAM_API_KEY`) — the desk's choice, Dec 2026 (release 378). Pulse is not given a
+   Claude key. Without `SARVAM_API_KEY` reading pauses (nothing is lost) until the key is
+   set. One model call per conversation, about 2–4k tokens each. Filing documents
+   (attachments, Drive files, zips) uses no model at all.
 3. `./prism-deploy.sh upgrade …` then recreate `pulse`, `gateway`, `register`, `ui`.
    Migration 0031 adds `email_domains` to the client master.
 4. **Tell people.** Reading a work mailbox is a company decision as much as a
@@ -238,7 +267,9 @@ list, never merged automatically.
 | `.env` | default | meaning |
 |---|---|---|
 | `PULSE_MAIL_ENABLED` | true | off = no Connect, nothing read |
-| `PULSE_MAIL_ENGINE` | auto | the model that reads a conversation |
+| `PULSE_MAIL_ENGINE` | sarvam:sarvam-105b-conversations | the model that reads a conversation (`auto` = Sarvam if its key is set, else stub; never Claude) |
+| `PULSE_SARVAM_MAX_TOKENS` | 4096 | Sarvam's answer budget; doubled (to 16k) when it reasons past it |
+| `PULSE_MAIL_ENGINE_CONCURRENCY` | 3 | Sarvam calls at once |
 | `PULSE_MAIL_INTERVAL_S` | 3600 | each mailbox is read this often |
 | `PULSE_MAIL_MAX_THREADS_PER_RUN` | 150 | per mailbox per pass; the rest wait an hour |
 | `PULSE_MAIL_BACKFILL_PAGES_PER_RUN` | 3 | history pages (100 conversations each) per pass |

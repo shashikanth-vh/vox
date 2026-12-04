@@ -113,12 +113,14 @@ class Settings(BaseSettings):
     mail_token_key: str = ""
     google_client_id: str = ""
     google_client_secret: str = ""
-    # The model that reads a conversation: "auto" = Claude if ANTHROPIC key is set,
-    # else Sarvam if its key is set, else the offline stub (subject + latest message).
+    # The model that reads a conversation: Sarvam (the desk's choice, Dec 2026) when
+    # its key is set, else the offline stub (subject + latest message). "auto" never
+    # picks Claude; "anthropic:<model>" with a key is the only way to it.
     mail_engine: str = "auto"
     anthropic_api_key: str = ""
     sarvam_api_key: str = ""
     sarvam_base_url: str = "https://api.sarvam.ai/v1"
+    sarvam_max_tokens: int = 4096
     mail_interval_s: int = 3600          # each connected mailbox is read this often
     mail_max_threads_per_run: int = 150  # per mailbox per pass; the rest wait an hour
     mail_backfill_pages_per_run: int = 3 # 100 threads a page, oldest first

@@ -210,7 +210,8 @@ def create_app() -> FastAPI:
         app.state.google_drive = GoogleDrive()
         app.state.mail_extractor = Extractor(settings.mail_engine, anthropic_key=settings.anthropic_api_key,
                                              sarvam_key=settings.sarvam_api_key,
-                                             sarvam_base_url=settings.sarvam_base_url)
+                                             sarvam_base_url=settings.sarvam_base_url,
+                                             sarvam_max_tokens=settings.sarvam_max_tokens)
         app.state.mail_reader = mailr.MailReader(
             app.state.mail_store, app.state.google_mail, app.state.mail_extractor,
             _mail_firms, _mail_subject, _mail_file, _mail_intel,

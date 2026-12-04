@@ -31,6 +31,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
+from app.docs.archive import filed_as, ingest_file
 from app.docs.classify import keep_reason, section_for
 from app.drive.google import (EXPORTS, FOLDER, SCOPE, SHORTCUT, GoogleDrive, folder_id_from,
                               version_of)
@@ -521,17 +522,23 @@ class DriveReader:
                 raise DriveError("Drive returned no bytes")
             where = "/".join(x for x in (root.get("name"), *(folder.get("_trail") or []),
                                          folder.get("name"), *path) if x)
-            ans = await self._ingest(tenant, mapping["entity_id"], content, fname, fmime, {
+            # The folders above the company count too: "NDA's / Oxyzo / x.pdf" is an NDA.
+            hints = [*(folder.get("_trail") or []), *path]
+            answers, left = await ingest_file(self._ingest, tenant, mapping["entity_id"], content,
+                                              fname, fmime, {
                 "kind": "drive", "source_ref": f"drive:{item['id']}:{version}"[:300],
                 "item_key": f"drive:{item['id']}", "account": owner,
-                # The folders above the company count too: "NDA's / Oxyzo / x.pdf" is an NDA.
-                "section": section_for(fname, [*(folder.get("_trail") or []), *path]),
+                "section": section_for(fname, hints),
                 "meta": {"path": where, "link": item.get("webViewLink"),
-                         "date": item.get("modifiedTime"), "drive": owner}})
-            outcome = str(ans.get("outcome") or "new")
-            files[item["id"]] = {"v": version, "entity_id": mapping["entity_id"], "outcome": outcome,
-                                 "doc": (ans.get("document") or {}).get("id"), "at": time.time()}
-            stats["documents"][outcome] = stats["documents"].get(outcome, 0) + 1
+                         "date": item.get("modifiedTime"), "drive": owner}}, folders=hints)
+            outcomes = [str(a.get("outcome") or "new") for a in answers]
+            for o in outcomes:
+                stats["documents"][o] = stats["documents"].get(o, 0) + 1
+            if left:
+                stats["documents"]["left out"] = stats["documents"].get("left out", 0) + left
+            files[item["id"]] = {"v": version, "entity_id": mapping["entity_id"],
+                                 **filed_as(outcomes, answers),
+                                 "at": time.time()}
         except TokenDeadError:
             raise
         except Exception as exc:  # noqa: BLE001 - one file never sinks the pass; retried next time

@@ -1,10 +1,12 @@
 """The model call: one conversation in, one structured note out.
 
 Engines, chosen by ``PULSE_MAIL_ENGINE``:
-  anthropic:<model>   Claude via the Messages API (ANTHROPIC key)
-  sarvam:<model>      Sarvam's OpenAI-compatible chat endpoint (SARVAM key)
+  sarvam:<model>      Sarvam's OpenAI-compatible chat endpoint (SARVAM key) — the desk's
+                      choice for mail (Dec 2026): sarvam-105b-conversations
+  anthropic:<model>   Claude via the Messages API (ANTHROPIC key) — only when named
+                      explicitly; ``auto`` never picks it
   stub                no model: the subject and the latest message become the note
-  auto                anthropic if its key is set, else sarvam if its key is set, else stub
+  auto                sarvam if its key is set, else stub
 
 The note's shape is fixed (``NOTE_KEYS``) so the filing step and the UI never
 depend on which engine wrote it. A reply that is not JSON, or JSON of the wrong
@@ -13,6 +15,7 @@ shape, raises ``ExtractError``; the reader keeps the conversation for the next r
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -66,22 +69,58 @@ def _account_wide(status: int, msg: str) -> bool:
                                                  r"exceeded|plans? (&|and) billing", msg or "", re.I))))
 
 
+SARVAM_DEFAULT_MODEL = "sarvam-105b-conversations"
+
+
 def resolve_engine(engine: str, anthropic_key: str, sarvam_key: str) -> str:
     e = (engine or "auto").strip()
+    if e == "sarvam":
+        return f"sarvam:{SARVAM_DEFAULT_MODEL}"
     if e != "auto":
         return e
-    if anthropic_key.strip():
-        return "anthropic:claude-sonnet-5"
+    # The desk reads its mail with Sarvam (Dec 2026); Claude only when named.
     if sarvam_key.strip():
-        return "sarvam:sarvam-105b-conversations"
+        return f"sarvam:{SARVAM_DEFAULT_MODEL}"
     return "stub"
 
 
-def _conversation(t: Thread, company: str | None) -> str:
-    head = f"Subject: {t.subject}\n"
+_MEETING_HEAD = (
+    "This is NOT an e-mail exchange: it is the AI-written notes (Google Gemini) of a "
+    "MEETING. Write the desk's record of the meeting itself: what was discussed and "
+    "agreed, and the next steps. \"counterparty_name\" is the main outside attendee, "
+    "if the notes name one.\n")
+
+
+def _conversation(t: Thread, company: str | None, *, meeting: bool = False) -> str:
+    if meeting:
+        head = _MEETING_HEAD + f"Meeting: {t.meeting_title}\nDate: {t.first.date.strftime('%Y-%m-%d')}\n"
+    else:
+        head = f"Subject: {t.subject}\n"
     if company:
-        head += f"The desk believes this conversation concerns: {company}\n"
+        head += f"The desk believes this {'meeting' if meeting else 'conversation'} concerns: {company}\n"
     return head + "\n" + t.text()
+
+
+def _answer_text(message: dict[str, Any]) -> str:
+    """The answer in a chat reply: ``content`` without any <think> block; when the
+    model left its answer inside ``reasoning_content`` instead, the JSON object in it."""
+    content = re.sub(r"<think>.*?</think>", "", str(message.get("content") or ""), flags=re.S).strip()
+    if content:
+        return content
+    reasoning = re.sub(r"<think>|</think>", "", str(message.get("reasoning_content") or ""))
+    dec = json.JSONDecoder()
+    best = ""
+    i = 0
+    while (j := reasoning.find("{", i)) >= 0:
+        try:
+            obj, end = dec.raw_decode(reasoning[j:])
+        except ValueError:
+            i = j + 1
+            continue
+        if isinstance(obj, dict) and "summary" in obj:
+            best = reasoning[j:j + end]
+        i = j + end
+    return best
 
 
 def _parse(raw: str) -> dict[str, Any]:
@@ -141,8 +180,10 @@ def stub_note(t: Thread) -> dict[str, Any]:
 class Extractor:
     def __init__(self, engine: str, *, anthropic_key: str = "", sarvam_key: str = "",
                  sarvam_base_url: str = "https://api.sarvam.ai/v1",
-                 http: httpx.AsyncClient | None = None, timeout_s: float = 90.0) -> None:
+                 http: httpx.AsyncClient | None = None, timeout_s: float = 180.0,
+                 sarvam_max_tokens: int = 4096) -> None:
         self.engine = resolve_engine(engine, anthropic_key, sarvam_key)
+        self.sarvam_max_tokens = max(1024, int(sarvam_max_tokens))
         self.anthropic_key = anthropic_key.strip()
         self.sarvam_key = sarvam_key.strip()
         self.sarvam_base_url = sarvam_base_url.rstrip("/")
@@ -164,10 +205,10 @@ class Extractor:
     def model(self) -> str:
         return self.engine.split(":", 1)[1] if ":" in self.engine else ""
 
-    async def note(self, t: Thread, company: str | None = None) -> dict[str, Any]:
+    async def note(self, t: Thread, company: str | None = None, *, meeting: bool = False) -> dict[str, Any]:
         if self.provider == "stub":
             return stub_note(t)
-        convo = _conversation(t, company)
+        convo = _conversation(t, company, meeting=meeting)
         self.calls += 1
         if self.provider == "anthropic":
             return await self._anthropic(convo)
@@ -177,7 +218,7 @@ class Extractor:
 
     async def _anthropic(self, convo: str) -> dict[str, Any]:
         if not self.anthropic_key:
-            raise ExtractError("ANTHROPIC key is not set for the mail engine")
+            raise EngineUnavailableError("ANTHROPIC key is not set for the mail engine")
         r = await self._http.post(
             "https://api.anthropic.com/v1/messages",
             headers={"x-api-key": self.anthropic_key, "anthropic-version": "2023-06-01",
@@ -199,28 +240,60 @@ class Extractor:
         return _parse(text)
 
     async def _sarvam(self, convo: str) -> dict[str, Any]:
+        """Sarvam's chat endpoint, with what VOCX learned in the field: one auth header
+        at a time (both at once can itself be refused), NO reasoning_effort field (its
+        presence switches sarvam-105b into thinking mode), the answer salvaged from
+        reasoning_content when content is empty, and a bigger budget when the model
+        reasoned past it."""
         if not self.sarvam_key:
-            raise ExtractError("SARVAM key is not set for the mail engine")
-        r = await self._http.post(
-            f"{self.sarvam_base_url}/chat/completions",
-            headers={"Authorization": f"Bearer {self.sarvam_key}",
-                     "api-subscription-key": self.sarvam_key, "content-type": "application/json"},
-            json={"model": self.model, "temperature": 0, "max_tokens": 1200,
-                  "messages": [{"role": "system", "content": PROMPT},
-                               {"role": "user", "content": convo}]})
-        body = _json(r)
-        if r.status_code != 200:
-            err = (body.get("error") or {})
-            msg = err.get("message") if isinstance(err, dict) else str(err)
-            why = msg or r.text[:200]
-            kind = EngineUnavailableError if _account_wide(r.status_code, why) else ExtractError
-            raise kind(f"Sarvam refused the request (HTTP {r.status_code}): {why}")
-        usage = body.get("usage") or {}
-        self.tokens_in += int(usage.get("prompt_tokens") or 0)
-        self.tokens_out += int(usage.get("completion_tokens") or 0)
-        choices = body.get("choices") or []
-        text = str((choices[0].get("message") or {}).get("content") or "") if choices else ""
-        return _parse(text)
+            raise EngineUnavailableError("SARVAM_API_KEY is not set for the mail engine")
+        body: dict[str, Any] = {
+            "model": self.model or SARVAM_DEFAULT_MODEL, "temperature": 0,
+            "max_tokens": self.sarvam_max_tokens,
+            "messages": [{"role": "system", "content": PROMPT}, {"role": "user", "content": convo}]}
+        styles = [{"api-subscription-key": self.sarvam_key},
+                  {"Authorization": f"Bearer {self.sarvam_key}"}]
+        style = 0
+        transient = 2
+        while True:
+            try:
+                r = await self._http.post(f"{self.sarvam_base_url}/chat/completions",
+                                          headers={**styles[style], "content-type": "application/json"},
+                                          json=body)
+            except httpx.HTTPError as exc:
+                if transient:
+                    transient -= 1
+                    await asyncio.sleep(3)
+                    continue
+                raise EngineUnavailableError(f"Sarvam could not be reached: {exc}") from exc
+            payload = _json(r)
+            if r.status_code in (401, 403) and style == 0:
+                style = 1                       # the other header style, once
+                continue
+            if (r.status_code >= 500 or r.status_code == 429) and transient:
+                transient -= 1
+                await asyncio.sleep(3 if r.status_code >= 500 else 10)
+                continue
+            if r.status_code != 200:
+                err = payload.get("error") or {}
+                msg = err.get("message") if isinstance(err, dict) else str(err)
+                why = msg or r.text[:200]
+                kind = EngineUnavailableError if _account_wide(r.status_code, why) else ExtractError
+                raise kind(f"Sarvam refused the request (HTTP {r.status_code}): {why}")
+            usage = payload.get("usage") or {}
+            self.tokens_in += int(usage.get("prompt_tokens") or 0)
+            self.tokens_out += int(usage.get("completion_tokens") or 0)
+            choices = payload.get("choices") or []
+            choice = choices[0] if choices else {}
+            text = _answer_text(choice.get("message") or {})
+            if not text and choice.get("finish_reason") == "length" and body["max_tokens"] < 16384:
+                body["max_tokens"] = min(body["max_tokens"] * 2, 16384)
+                continue
+            if not text:
+                raise ExtractError("Sarvam answered without content"
+                                   + (" (it used the whole token budget)"
+                                      if choice.get("finish_reason") == "length" else ""))
+            return _parse(text)
 
 
 def _json(r: httpx.Response) -> dict[str, Any]:

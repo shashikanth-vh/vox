@@ -359,7 +359,7 @@ class _BrokeExtractor(Extractor):
         super().__init__("stub")
         self.broke = True
 
-    async def note(self, t, company=None):
+    async def note(self, t, company=None, *, meeting=False):
         if self.broke:
             from app.mail.extract import EngineUnavailableError
             raise EngineUnavailableError("Claude refused the request (HTTP 400): Your credit balance "

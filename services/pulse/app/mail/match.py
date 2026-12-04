@@ -81,7 +81,25 @@ def _contact_index(firms: list[Firm]) -> dict[str, Firm]:
 
 
 def match_thread(t: Thread, firms: list[Firm], internal_domains: set[str]) -> Match | None:
-    outsiders = t.outsiders(internal_domains)
+    if t.is_meeting_notes:
+        return match_meeting(t, firms, internal_domains)
+    return _match(t, firms, t.outsiders(internal_domains), t.subject)
+
+
+def meeting_outsiders(t: Thread, internal_domains: set[str]) -> list:
+    """A meeting's outside invitees, as Gemini's notes name them (never Google itself)."""
+    return [p for p in t.mentioned_parties()
+            if p.domain and p.domain not in internal_domains and p.domain != "google.com"]
+
+
+def match_meeting(t: Thread, firms: list[Firm], internal_domains: set[str]) -> Match | None:
+    """Gemini's notes of a meeting: the outside invitees' addresses written in the
+    notes, then the company's name in the meeting's TITLE (as strong as a subject),
+    then a name in the notes' text (weak: below the filing bar, a guess for the queue)."""
+    return _match(t, firms, meeting_outsiders(t, internal_domains), t.meeting_title)
+
+
+def _match(t: Thread, firms: list[Firm], outsiders: list, subject_text: str) -> Match | None:
     by_domain = _domain_index(firms)
     by_contact = _contact_index(firms)
     for p in outsiders:
@@ -95,7 +113,7 @@ def match_thread(t: Thread, firms: list[Firm], internal_domains: set[str]) -> Ma
     for p in outsiders:
         if p.email in by_contact:
             return Match(by_contact[p.email], 0.90, f"contact {p.email}")
-    subject = _norm(t.subject)
+    subject = _norm(subject_text)
     body = _norm(t.text(6000))
     best: Match | None = None
     for f in firms:

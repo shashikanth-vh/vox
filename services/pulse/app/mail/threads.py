@@ -33,6 +33,23 @@ _GENERATED_RX = re.compile(r"automatically generated|auto-?generated message|do 
 SERVICE_SUBJECT_RX = re.compile(r"\btrial\b.{0,20}\b(expir|end)|\byour trial\b|verify your (e-?mail|account)|"
                                 r"password reset|reset your password|\bwelcome to\b|\bsign[- ]?in alert|"
                                 r"security alert|\byour (order|receipt)\b|\bwebinar\b|\bnewsletter\b", re.I)
+# Google Meet's AI notes ("Notes by Gemini"): machine-sent, but the record of a meeting.
+# They are read as MEETINGS, not skipped as automated mail.
+MEETING_NOTES_SENDERS = {"gemini-notes@google.com", "meet-notes-noreply@google.com"}
+_NOTES_SUBJECT_RX = re.compile(r"^\s*(notes|meeting notes|notes by gemini)\s*(:|-|–)", re.I)
+_TITLE_DATE_RX = re.compile(
+    r"\s*[-–,]?\s*((mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s*)?((\d{1,2}\s+)?(jan|feb|mar|apr|may|jun|jul|aug|"
+    r"sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(,\s*\d{4})?|(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*"
+    r"\s+\d{4}|\d{4}[/-]\d{1,2}[/-]\d{1,2})(\s+[\d:.]+\s*(am|pm)?(\s*[a-z]{2,4})?)?\s*$", re.I)
+_EMAIL_RX = re.compile(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+
+
+def is_meeting_notes_sender(sender: Party, subject: str) -> bool:
+    return sender.email in MEETING_NOTES_SENDERS or (
+        sender.domain == "google.com" and bool(_NOTES_SUBJECT_RX.search(subject or ""))
+        and "gemini" in f"{sender.name} {sender.email}".lower())
+
+
 # Public mail providers: a domain match on them says nothing about the company.
 PUBLIC_DOMAINS = {"gmail.com", "googlemail.com", "yahoo.com", "yahoo.in", "yahoo.co.in",
                   "outlook.com", "hotmail.com", "live.com", "rediffmail.com", "icloud.com",
@@ -82,6 +99,7 @@ class Message:
     automated: bool = False
     attachments: list[Attachment] = field(default_factory=list)
     links: list[DocLink] = field(default_factory=list)   # Drive / SharePoint / … shares
+    meeting_notes: bool = False      # Gemini's notes of a Google Meet meeting
 
 
 @dataclass
@@ -105,10 +123,37 @@ class Thread:
         return self.messages[-1]
 
     @property
+    def is_meeting_notes(self) -> bool:
+        return self.first.meeting_notes
+
+    @property
+    def meeting_title(self) -> str:
+        """'Notes: “Evam <> Acme Solar” Dec 3, 2026' → 'Evam <> Acme Solar'."""
+        s = _NOTES_SUBJECT_RX.sub("", self.first.subject or "").strip()
+        s = _TITLE_DATE_RX.sub("", s).strip()
+        return s.strip(" \"'“”‘’").strip() or self.subject
+
+    def mentioned_parties(self) -> list[Party]:
+        """E-mail addresses written in the text (a meeting's invitees in Gemini's notes)."""
+        seen: dict[str, Party] = {}
+        for m in self.messages:
+            for e in _EMAIL_RX.findall(m.text):
+                e = e.lower().strip(".")
+                if e not in seen and e not in MEETING_NOTES_SENDERS:
+                    seen[e] = Party(email=e)
+        return list(seen.values())
+
+    @property
     def key(self) -> str:
         """The conversation's identity ACROSS mailboxes: the first message's Message-ID.
         The same thread sits under a different Gmail thread id in every recipient's
-        mailbox; the Message-ID header is the one thing they share."""
+        mailbox; the Message-ID header is the one thing they share.
+        Gemini sends each attendee their OWN notes mail (a different Message-ID), so a
+        meeting's identity is its title and day instead."""
+        if self.is_meeting_notes:
+            root = f"meeting:{re.sub(r'[^a-z0-9]+', ' ', self.meeting_title.lower()).strip()}:" \
+                   f"{self.first.date.strftime('%Y-%m-%d')}"
+            return hashlib.sha256(root.encode()).hexdigest()[:32]
         root = self.first.message_id or f"{self.thread_id}:{self.first.id}"
         return hashlib.sha256(root.strip().lower().encode()).hexdigest()[:32]
 
@@ -295,7 +340,11 @@ def parse_thread(raw: dict[str, Any]) -> Thread | None:
         h = _headers(payload)
         senders = _parties(h.get("from", ""))
         sender = senders[0] if senders else Party(email="")
-        text = own_words(_body({**payload, "snippet": m.get("snippet", "")}))
+        notes = is_meeting_notes_sender(sender, h.get("subject", ""))
+        body = _body({**payload, "snippet": m.get("snippet", "")})
+        # Meeting notes are read whole (no quoted history to cut, and "Thanks" in a
+        # summary is not a signature).
+        text = re.sub(r"\n{3,}", "\n\n", body).strip()[:20_000] if notes else own_words(body)
         messages.append(Message(
             id=str(m.get("id") or ""), message_id=h.get("message-id", "").strip(),
             sender=sender, to=_parties(h.get("to", "")), cc=_parties(h.get("cc", "")),
@@ -303,7 +352,10 @@ def parse_thread(raw: dict[str, Any]) -> Thread | None:
             text=text, labels=[str(x) for x in (m.get("labelIds") or [])],
             automated=is_automated(sender, h) or bool(_GENERATED_RX.search(text[:600])),
             attachments=_attachments(payload),
-            links=doc_links(_raw_bodies(payload))))
+            # The notes' own links are the notes document and the recording: not
+            # customer documents.
+            links=[] if notes else doc_links(_raw_bodies(payload)),
+            meeting_notes=notes))
     messages = [m for m in messages if m.sender.email]
     if not messages:
         return None
@@ -353,6 +405,14 @@ def skip_reason(t: Thread, internal_domains: set[str], excluded_labels: set[str]
         return "excluded label"
     if "spam" in labels or "trash" in labels:
         return "spam or trash"
+    if t.is_meeting_notes:
+        title = t.meeting_title
+        for why, rx in _EXCLUDED_SUBJECTS:
+            if rx.search(title):
+                return why
+        if extra_subjects is not None and extra_subjects.search(title):
+            return "excluded subject"
+        return None if t.first.text.strip() else "no text"
     human = [m for m in t.messages if not m.automated]
     if not human:
         return "automated sender"

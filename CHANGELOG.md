@@ -6,6 +6,27 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Zip files are opened.** Each document inside a zip (an e-mail attachment, a Drive
+  file or a Drive link) is filed on its own in the company's Data Register, in the folder
+  its inner folder or name points to, else the zip's name; each is checked for
+  duplicates. Junk, logos and calendar files inside are left out; a zip inside a zip is
+  opened once more. Password-protected, damaged or oversized zips (300 files / 300 MB
+  unpacked) are kept as one file, as are RAR and 7z. A new version of a zip in Drive
+  supersedes file by file.
+
+- **Gemini meeting notes are filed as meetings.** Google Meet's "Notes by Gemini" mails
+  become a *Virtual Meeting / Video Call* interaction on the company (matched by an
+  outside invitee's address, else the company in the meeting title), filed once however
+  many attendees received the notes. Internal meetings are left out; the notes document
+  and recording are never filed as customer documents.
+
+- **The mail reader uses Sarvam, not Claude.** `PULSE_MAIL_ENGINE` defaults to
+  `sarvam:sarvam-105b-conversations`; `auto` never picks Claude and Pulse is no longer
+  given the Anthropic key. The Sarvam call follows what VOCX learned: one auth header
+  at a time, no reasoning field, the answer salvaged from reasoning_content, a bigger
+  budget when the model reasons past it, transient errors retried. A missing key or no
+  credit pauses reading (nothing is lost). Three Sarvam calls at a time.
+
 - **Personal and service mail no longer fills the review queue.** A conversation that
   names no company and whose outside parties are all on personal addresses (gmail.com
   and the like), or whose subject is service or marketing mail (trial ending, verify
