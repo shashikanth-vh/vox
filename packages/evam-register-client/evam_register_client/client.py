@@ -187,6 +187,38 @@ class AsyncRegisterClient:
         return await self._send(_Plan("POST", "/v1/documents/resection", json={"moves": moves},
                                       request_id=request_id, retry_safe=True))
 
+    async def found_content(self, doc_id: str, *, request_id: str | None = None) -> bytes:
+        """The bytes of a document a reader filed (to open a zip filed before zips were
+        opened). Always the bytes, never a storage redirect."""
+        cfg = self.config
+        headers = build_headers(api_key=cfg.api_key, tenant=cfg.tenant, actor=cfg.actor,
+                                request_id=request_id, content_type_json=False,
+                                extra=cfg.extra_headers or None)
+        attempt = 0
+        while True:
+            attempt += 1
+            try:
+                resp = await self._client.request("GET", f"/v1/documents/{doc_id}/found-content",
+                                                  headers=headers)
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                if attempt < cfg.retry_max_attempts:
+                    await asyncio.sleep(backoff_delay(attempt, base=cfg.retry_base_delay_s,
+                                                      cap=cfg.retry_max_delay_s))
+                    continue
+                raise RegisterError(f"transport error fetching document {doc_id}: {exc}",
+                                    request_id=request_id) from exc
+            if 200 <= resp.status_code < 300:
+                return resp.content
+            _handle(resp)          # raises the matching error
+            return b""
+
+    async def unpacked_documents(self, items: list[dict], *, request_id: str | None = None) -> dict:
+        """Zips the readers filed earlier, now opened: ``[{"id": zip, "documents": [ids],
+        "left_out": n}]`` marks each Superseded by its contents; ``{"id", "kept": why}``
+        keeps one that could not be opened. Safe to repeat."""
+        return await self._send(_Plan("POST", "/v1/documents/unpacked", json={"items": items},
+                                      request_id=request_id, retry_safe=True))
+
     async def get(self, resource: str, obj_id: str, *, include_deleted: bool = False,
                   request_id: str | None = None) -> dict:
         params = {"include_deleted": "true"} if include_deleted else None

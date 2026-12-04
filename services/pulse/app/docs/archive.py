@@ -144,6 +144,9 @@ async def ingest_file(ingest: IngestFn, tenant: str, entity_id: str, content: by
         f["section"] = (section_for(x.name, [*(folders or []), *x.dirs])
                         or section_for("", [stem]) or fields.get("section"))
         f["meta"] = {**(fields.get("meta") or {}), "from_zip": fname, "path_in_zip": x.path}
+        if not f["section"]:
+            # nothing says which folder: a person decides, even for the team's Drive
+            f["meta"]["team_folder"] = False
         answers.append(await ingest(tenant, entity_id, x.data, x.name, x.mime, f))
     return answers, left_out
 

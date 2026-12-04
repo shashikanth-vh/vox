@@ -6,6 +6,16 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Zips filed before zips were opened are opened now — once.** At start-up PRISM goes
+  over every zip the readers filed earlier ("Stock Statements.zip", needing review), files
+  each document inside in its folder (its name, its folders in the zip, the Drive
+  folders, else the zip's name), links what the company already holds, and marks the zip
+  *Superseded* by its contents (kept with its history, never deleted — it leaves the
+  folder and the review list). A document nothing places waits for review, even from the
+  team's Drive. A zip that cannot be opened (password, damaged, too big) stays, waiting
+  for review, and says why on hover ("zip not opened"). Register: reader-only
+  `GET /v1/documents/{id}/found-content` and `POST /v1/documents/unpacked`.
+
 - **Mail: one conversation is one interaction, from every mailbox.** A colleague copied
   in later holds the thread from a later message — its identity now comes from the
   References header (the conversation's first Message-ID), so it is the same

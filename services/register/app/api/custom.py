@@ -1304,6 +1304,78 @@ async def resection_documents(payload: _ResectionIn, ctx: RequestContext = Depen
     return {"moved": moved, "unchanged": len(rows) - moved, "not_movable": len(want) - len(rows)}
 
 
+@router.get("/v1/documents/{doc_id}/found-content", tags=["Documents"],
+            summary="Reader: the bytes of a document a reader filed (to open an old zip)")
+async def found_document_content(doc_id: uuid.UUID, ctx: RequestContext = Depends(get_context)) -> Any:
+    """Always the bytes themselves (never a redirect to object storage), and only for a
+    document in a reader's own slot (``x_…``)."""
+    _reader_or_overseer(ctx)
+    d = (await ctx.session.execute(select(Document).where(
+        Document.tenant_id == ctx.tenant_id, Document.id == doc_id,
+        Document.deleted_at.is_(None), Document.slot_key.like("x\\_%")))).scalar_one_or_none()
+    if d is None:
+        raise NotFoundError(f"document '{doc_id}' is not a reader's document.")
+    blob: bytes | None = d.inline_content
+    if blob is None and d.storage_uri:
+        parsed = storage_mod.parse_s3_uri(d.storage_uri)
+        store = storage_mod.get_storage()
+        if parsed and store is not None:
+            blob = await store.get(parsed[1])
+    if blob is None:
+        raise NotFoundError(f"document '{doc_id}' has no bytes on record.")
+    return Response(content=blob, media_type=d.content_type or "application/octet-stream",
+                    headers={"Content-Disposition": _content_disposition(d.original_filename or d.title)})
+
+
+class _Unpacked(BaseModel):
+    id: uuid.UUID
+    documents: list[uuid.UUID] = Field(default_factory=list, max_length=300)
+    left_out: int = 0
+    kept: str | None = Field(default=None, max_length=200)
+
+
+class _UnpackedIn(BaseModel):
+    items: list[_Unpacked] = Field(min_length=1, max_length=500)
+
+
+@router.post("/v1/documents/unpacked", tags=["Documents"],
+             summary="Reader: a zip filed earlier was opened and its documents filed one by one")
+async def unpacked_documents(payload: _UnpackedIn, ctx: RequestContext = Depends(get_context)) -> Any:
+    """For each zip in a reader's slot: opened — it is marked *Superseded* by the
+    documents inside (kept, with its history, never deleted; it leaves the folder and
+    the review list); ``kept`` — it could not be opened (password, damaged): it stays,
+    waiting for review, with the reason. Safe to repeat."""
+    _reader_or_overseer(ctx)
+    want = {i.id: i for i in payload.items}
+    rows = (await ctx.session.execute(select(Document).where(
+        Document.tenant_id == ctx.tenant_id, Document.id.in_(list(want)),
+        Document.deleted_at.is_(None), Document.slot_key.like("x\\_%")))).scalars().all()
+    done = kept = 0
+    for d in rows:
+        it = want[d.id]
+        meta = dict(d.meta or {})
+        if it.kept or not it.documents:
+            meta["kept_as_zip"] = it.kept or "nothing inside could be filed"
+            d.meta = meta
+            kept += 1
+            continue
+        if d.status == "Superseded":
+            continue
+        meta["unpacked"] = {"documents": [str(x) for x in it.documents], "left_out": it.left_out,
+                            "by": ctx.actor}
+        ctx.session.add(AuditLog(
+            tenant_id=ctx.tenant_id, actor=ctx.actor, action="document.unpacked",
+            resource_type="documents", resource_id=str(d.id), request_id=_request_id(),
+            changes={"status": {"from": d.status, "to": "Superseded"},
+                     "documents": [str(x) for x in it.documents]}))
+        d.status = "Superseded"
+        d.meta = meta
+        d.updated_by = ctx.actor
+        done += 1
+    await ctx.session.flush()
+    return {"unpacked": done, "kept": kept, "not_found": len(want) - len(rows)}
+
+
 @router.get("/v1/documents/duplicates", tags=["Documents"],
             summary="Admin: documents whose bytes another live document of the company already holds")
 async def document_duplicates(ctx: RequestContext = Depends(get_context),

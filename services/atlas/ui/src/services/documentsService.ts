@@ -22,6 +22,8 @@ export interface DocEntry {
   sources?: DocSource[];
   /** "team-drive": filed from the team's own Drive folder — on file, not waiting for review. */
   review?: string;
+  /** A zip PRISM could not open (password-protected, damaged…): why it stays as one file. */
+  keptAsZip?: string;
   /** Mock mode only: a data: URI kept in the session. */
   data?: string; inline?: boolean;
 }
@@ -102,6 +104,7 @@ function toEntry(r: any): DocEntry {
     checksum: r.checksum || undefined,
     sources: Array.isArray(r.meta?.sources) ? r.meta.sources : undefined,
     review: typeof r.meta?.review === 'string' ? r.meta.review : undefined,
+    keptAsZip: typeof r.meta?.kept_as_zip === 'string' ? r.meta.kept_as_zip : undefined,
   };
 }
 

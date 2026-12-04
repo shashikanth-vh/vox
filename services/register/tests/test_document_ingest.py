@@ -270,3 +270,37 @@ async def test_the_folder_migrations_move_every_file_with_its_row(client: AsyncC
     assert where[ids["gstr"]] == "comp" and where[ids["cibc"]] == "comp"
     res = subprocess.run(["alembic", "upgrade", "head"], env={**os.environ}, capture_output=True, cwd=root)
     assert res.returncode == 0, res.stderr.decode()[-1500:]
+
+
+async def test_an_old_zip_is_read_back_and_superseded_by_its_documents(client: AsyncClient):
+    eid = await _entity(client)
+    z = (await _ingest(client, eid, b"PK\x03\x04 old zip bytes", "Stock Statements.zip", kind="email",
+                       ref="email:old:zip"))["document"]
+    inner = (await _ingest(client, eid, b"%PDF march stock", "Mar-25.pdf", kind="email",
+                           ref=f"unzip:{z['id']}#a1", section="monitor"))["document"]
+    locked = (await _ingest(client, eid, b"PK\x03\x04 locked", "Locked.zip", kind="email",
+                            ref="email:old:locked"))["document"]
+    up = await client.post(f"/v1/entities/{eid}/documents/upload", headers=ADMIN,
+                           files={"file": ("coi.zip", b"PK person", "application/zip")},
+                           data={"section": "kyc", "slot_key": "coi", "title": "COI"})
+    r = await client.get(f"/v1/documents/{z['id']}/found-content", headers=ADMIN)
+    assert r.status_code == 200 and r.content == b"PK\x03\x04 old zip bytes"
+    assert (await client.get(f"/v1/documents/{up.json()['id']}/found-content", headers=ADMIN)).status_code == 404, \
+        "a person's checklist file is not the reader's"
+    ans = (await client.post("/v1/documents/unpacked", headers=ADMIN, json={"items": [
+        {"id": z["id"], "documents": [inner["id"]], "left_out": 0},
+        {"id": locked["id"], "kept": "password-protected"},
+        {"id": up.json()["id"], "documents": [inner["id"]]}]})).json()
+    assert ans == {"unpacked": 1, "kept": 1, "not_found": 1}
+    live = {d["id"]: d for d in await _live(client, eid)}
+    assert z["id"] not in live and inner["id"] in live, "the zip leaves; what was inside stays"
+    assert live[locked["id"]]["meta"]["kept_as_zip"] == "password-protected"
+    again = (await client.post("/v1/documents/unpacked", headers=ADMIN, json={"items": [
+        {"id": z["id"], "documents": [inner["id"]]}]})).json()
+    assert again["unpacked"] == 0, "safe to repeat"
+    found = (await client.get("/v1/documents/found", headers=ADMIN, params={"limit": 2000})).json()
+    assert z["id"] not in {i["id"] for i in found["items"]}
+    # a reviewer-only route: anyone else is refused
+    who = {"X-User-Email": "a@evamfinance.com", "X-User-Roles": "Analyst"}
+    assert (await client.post("/v1/documents/unpacked", headers=who,
+                              json={"items": [{"id": z["id"], "kept": "x"}]})).status_code == 403

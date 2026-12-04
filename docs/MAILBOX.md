@@ -72,6 +72,27 @@ An interaction dated before a lead's last touch adds history only: the lead's
 last-interaction date and next action are updated by an interaction at or after the
 last touch, never rewound by a backfill.
 
+## Zips (release 389)
+
+| A zip… | What happens |
+|---|---|
+| found in mail or Drive (since release 378) | opened; each document inside filed on its own |
+| filed BEFORE that (one file, "Needs review") | opened once at start-up after deploying 389; the zip is then *Superseded* by its contents |
+| inside a zip | opened once more; deeper ones are kept as files |
+| password-protected, damaged, > 300 files or > 300 MB | kept as one file, needing review, "zip not opened" with the reason on hover |
+| RAR / 7z | kept as one file |
+| put on a checklist row by a person | left as the person filed it |
+
+Each document inside goes to the folder its own name points to, else its folders inside
+the zip, else the Drive folders the zip sat in, else the zip's name ("Stock
+Statements.zip / Mar-25.pdf" → Monitoring & Collections). Bytes the company already holds
+are linked, not copied. A document nothing places goes to *From email* / *From Drive*
+and waits for review — even from the team's Drive. Junk inside (logos, .DS_Store,
+calendar files) is left out and counted.
+
+What the start-up run did is kept in Pulse's store per tenant (`unzip_last`); a run
+with errors is tried again at the next start.
+
 ## Duplicates — what is filed once (release 388)
 
 | The same… | Filed | How |

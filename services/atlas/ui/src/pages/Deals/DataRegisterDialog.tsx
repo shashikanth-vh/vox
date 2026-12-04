@@ -50,9 +50,12 @@ function ReviewPill({ e, req }: { e?: DocEntry; req: boolean }) {
         : e.status === 'Rejected' ? ['Rejected', tokens.bad, tokens.badBg]
           : e.review === 'team-drive' ? ['On file · team Drive', tokens.ink, tokens.paper]
             : ['Needs review', '#8A5D0F', '#FBEFD5'];
+  const why = e?.keptAsZip && e.status !== 'Verified' && e.status !== 'Rejected'
+    ? `PRISM could not open this zip (${e.keptAsZip}). Open it yourself and upload what is inside, or accept it as it is.`
+    : undefined;
   return (
-    <Box component="span" sx={{ display: 'inline-block', px: 1.1, py: 0.3, borderRadius: 1.2, fontSize: 11.5, fontWeight: 600,
-      color: fg, bgcolor: bg, whiteSpace: 'nowrap' }}>{label}</Box>
+    <Box component="span" title={why} sx={{ display: 'inline-block', px: 1.1, py: 0.3, borderRadius: 1.2, fontSize: 11.5, fontWeight: 600,
+      color: fg, bgcolor: bg, whiteSpace: 'nowrap' }}>{why ? `${label} · zip not opened` : label}</Box>
   );
 }
 

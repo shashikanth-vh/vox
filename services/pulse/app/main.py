@@ -260,6 +260,29 @@ def create_app() -> FastAPI:
                 t["resort_last"] = stats
                 with contextlib.suppress(Exception):
                     app.state.mail_store.save()
+            # Zips filed before zips were opened: open them now, once.
+            from app.docs.unzip_old import UNZIP_VERSION, unzip_found
+
+            for tenant in settings.mail_tenant_list():
+                t = app.state.mail_store.tenant(tenant)
+                if int(t.get("unzip_version") or 0) >= UNZIP_VERSION:
+                    continue
+                try:
+                    stats = await unzip_found(
+                        tenant,
+                        lambda tn, after: _tenant_client(app, tn).found_documents(after=after),
+                        lambda tn, doc_id: _tenant_client(app, tn).found_content(doc_id),
+                        _ingest_document,
+                        lambda tn, items: _tenant_client(app, tn).unpacked_documents(items))
+                except Exception as exc:  # noqa: BLE001 - tried again at the next start
+                    log.warning("pulse_unzip_old_failed",
+                                extra={"tenant": tenant, "error": f"{type(exc).__name__}: {exc}"[:300]})
+                    continue
+                t["unzip_last"] = stats
+                if not stats.get("errors"):
+                    t["unzip_version"] = UNZIP_VERSION
+                with contextlib.suppress(Exception):
+                    app.state.mail_store.save()
 
         app.state.resort_task = (asyncio.create_task(_resort_found())
                                  if settings.mail_enabled or settings.drive_enabled else None)
