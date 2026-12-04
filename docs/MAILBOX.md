@@ -72,6 +72,28 @@ An interaction dated before a lead's last touch adds history only: the lead's
 last-interaction date and next action are updated by an interaction at or after the
 last touch, never rewound by a backfill.
 
+## Months on file, and checking what PRISM placed (release 391)
+
+**Periods.** Every found document is stamped with the months it covers (`meta.period`,
+`{"from": "2025-04", "to": "2025-09"}`; a financial year is April–March), from its name,
+its folders, or — for bank statements, GST returns, audited financials and ITRs — its
+own words. The Data Register shows under those four rows:
+
+| Row | Needed | Line shown |
+|---|---|---|
+| Bank statements, GST returns | the last 12 months (ending at the latest month on file when that is recent, else last month) | 9 of 12 months (Dec 2025 – Nov 2026) · missing Jun–Aug 2026 |
+| Audited financials, ITR acknowledgements | the last 3 financial years whose accounts are due (ended ≥ 6 months ago) | 2 of 3 years (FY 2023-24 – FY 2025-26) · missing FY 2024-25 |
+
+All of a company's accounts count together (one account's statements do not show
+another's gaps yet). Files whose period PRISM could not read are counted on the line.
+
+**Documents placed by PRISM** (Tools → Mail review queue): what PRISM placed on file and
+nobody accepted yet, newest first. *Looks right* accepts it (or all shown at once);
+*Move…* re-files it in another folder / row and PRISM learns: files with the same kind
+of name — "Stock_AsOf_20251231.xlsx" and "Stock AsOf 20260131.xlsx" are both "stock" —
+go there from then on, marked "placed by what <person> chose". Names that say nothing
+("scan_0012") teach nothing.
+
 ## Placing documents — folder, row, and when a person reviews (release 390)
 
 For every document PRISM finds (mail attachment, Drive file, link in a mail, file in a zip):

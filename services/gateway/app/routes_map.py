@@ -103,6 +103,10 @@ _RAW: list[tuple[str, str, str]] = [
     # (PULSE checks the identity headers); saying which company a customer folder is
     # files that folder's documents, so it takes the document grant.
     ("POST",   r"^/pulse/v1/drive/queue/(map|ignore)$", "upload_remove_documents"),
+    # What PRISM placed on file without review: the list and "move it" (which also
+    # teaches PRISM) are the document grant's, like placing a Drive folder.
+    ("GET",    r"^/pulse/v1/placed$", "upload_remove_documents"),
+    ("POST",   r"^/pulse/v1/placed/move$", "upload_remove_documents"),
     ("GET",    r"^/pulse/v1/drive/coverage$", "edit_employee"),
     # Google Workspace reading: an admin decides whose mailbox and Drive are read,
     # without the person connecting. Every route is the Employees master's (Admin,

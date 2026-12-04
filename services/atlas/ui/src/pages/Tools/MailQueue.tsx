@@ -5,7 +5,8 @@ import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../../auth/AuthContext';
 import { entitiesService } from '../../services/entitiesService';
-import { driveService, mailboxService, type DriveFolder, type FetchItem, type FiledItem, type LeftOutItem, type QueueItem } from '../../services/mailboxService';
+import { driveService, mailboxService, placedService, type DriveFolder, type FetchItem, type FiledItem, type LeftOutItem, type PlacedItem, type QueueItem } from '../../services/mailboxService';
+import { REQ_DOCS, documentsService } from '../../services/documentsService';
 import { tokens } from '../../theme';
 
 // Personal mail providers: a domain here says nothing about who the sender works for.
@@ -460,16 +461,18 @@ function GroupPanel({ title, help, groups, companies, busy, fileLabel, onFile, o
  * look at when you want to check the reader's work.
  */
 export default function MailQueue() {
-  const [tab, setTab] = useState<'needs' | 'filed' | 'left'>('needs');
+  const [tab, setTab] = useState<'needs' | 'filed' | 'placed' | 'left'>('needs');
   return (
     <Box>
       <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ mb: 1.5, borderBottom: 1, borderColor: 'divider' }}>
         <Tab value="needs" label="Needs you" />
         <Tab value="filed" label="Filed by PRISM" />
+        <Tab value="placed" label="Documents placed by PRISM" />
         <Tab value="left" label="Left out" />
       </Tabs>
       {tab === 'needs' && <NeedsYou />}
       {tab === 'filed' && <FiledByPrism />}
+      {tab === 'placed' && <PlacedByPrism />}
       {tab === 'left' && <LeftOut />}
     </Box>
   );
@@ -507,6 +510,128 @@ function FiledByPrism() {
           </Paper>
         ))}
       </Stack>
+    </Box>
+  );
+}
+
+/** Folder titles and row names, from the Data Register's own checklist. */
+const FOLDERS: { k: string; t: string; rows: { k: string; n: string }[] }[] = [
+  ...REQ_DOCS.map((f) => ({ k: f.k, t: f.t, rows: f.d.map((d) => ({ k: d.k, n: d.n })) })),
+];
+const folderName = (k: string) => FOLDERS.find((f) => f.k === k)?.t || k;
+const rowName = (sec: string, r?: string | null) => (r ? FOLDERS.find((f) => f.k === sec)?.rows.find((x) => x.k === r)?.n || r : '');
+const monthName = (ym: string) => {
+  const [y, m] = ym.split('-').map(Number);
+  return new Date(y, (m || 1) - 1, 1).toLocaleString('en-IN', { month: 'short', year: 'numeric' });
+};
+const periodText = (p?: { from: string; to: string } | null) =>
+  !p ? '' : p.from === p.to ? monthName(p.from) : `${monthName(p.from)} – ${monthName(p.to)}`;
+
+/** Documents PRISM put on file by itself: look through them, accept the right ones, move
+ *  a wrong one — PRISM then puts files with the same kind of name where you did. */
+function PlacedByPrism() {
+  const qc = useQueryClient();
+  const { user } = useAuth();
+  const [q, setQ] = useState('');
+  const [days, setDays] = useState(14);
+  const [moving, setMoving] = useState<Record<string, { sec: string; row: string }>>({});
+  const [busy, setBusy] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ sev: 'success' | 'error'; msg: string } | null>(null);
+  const { data, isLoading, error } = useQuery({
+    queryKey: ['placed', days],
+    queryFn: async () => { const r = await placedService.list(days); if (!r.ok) throw new Error(r.error); return r.data!; },
+    staleTime: 60_000,
+  });
+  const rows = (data?.items || []).filter((r) => !q
+    || `${r.company} ${r.name} ${folderName(r.section)} ${rowName(r.section, r.row)} ${r.placed_by}`.toLowerCase().includes(q.toLowerCase()));
+  const refresh = () => void qc.invalidateQueries({ queryKey: ['placed'] });
+  const accept = async (ids: string[]) => {
+    setBusy(ids.length > 1 ? 'all' : ids[0]);
+    const r = await documentsService.validateMany(ids, user.full, '');
+    setBusy(null);
+    setToast(r.ok ? { sev: 'success', msg: `${r.verified} accepted.` } : { sev: 'error', msg: r.error || 'Could not accept.' });
+    refresh();
+  };
+  const move = async (it: PlacedItem) => {
+    const m = moving[it.id];
+    if (!m?.sec) return;
+    setBusy(it.id);
+    const r = await placedService.move(it.id, m.sec, m.row || null, it.name);
+    setBusy(null);
+    if (!r.ok) { setToast({ sev: 'error', msg: r.error || 'Could not move it.' }); return; }
+    setToast({ sev: 'success', msg: `Moved to ${folderName(m.sec)}${m.row ? ` › ${rowName(m.sec, m.row)}` : ''}.`
+      + (r.data?.learnt ? ` Files named like “${r.data.learnt}” will go there too.` : '') });
+    setMoving((s) => { const n = { ...s }; delete n[it.id]; return n; });
+    refresh();
+  };
+  return (
+    <Box>
+      <Typography sx={{ fontSize: 13, color: tokens.muted, mb: 1 }}>
+        Documents PRISM put in a Data Register folder and row by itself — by their name and folders, or by reading them —
+        and that nobody has accepted yet. Nothing here waits for you: look through it to check PRISM. <b>Move</b> a
+        wrong one and PRISM puts files with the same kind of name there from now on
+        {data?.lessons ? ` (${data.lessons} learnt so far)` : ''}.
+      </Typography>
+      <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }} flexWrap="wrap" useFlexGap>
+        <TextField size="small" placeholder="Search company, file, folder or how" value={q} onChange={(e) => setQ(e.target.value)} sx={{ minWidth: 320 }} />
+        <TextField select size="small" label="Placed in" value={days} onChange={(e) => setDays(Number(e.target.value))} sx={{ minWidth: 140 }}
+          SelectProps={{ native: true }}>
+          {[7, 14, 30, 90].map((d) => <option key={d} value={d}>last {d} days</option>)}
+        </TextField>
+        {rows.length > 0 && (
+          <Button size="small" variant="outlined" disabled={!!busy} onClick={() => {
+            if (window.confirm(`Accept all ${rows.length} shown as correctly placed?`)) void accept(rows.map((r) => r.id));
+          }}>{busy === 'all' ? 'Accepting…' : `All ${rows.length} look right`}</Button>
+        )}
+      </Stack>
+      {error && <Alert severity="error" sx={{ fontSize: 12.5 }}>{String((error as Error).message)}</Alert>}
+      {!isLoading && rows.length === 0 && <Typography sx={{ fontSize: 13, color: tokens.muted }}>Nothing placed in this period that is not checked yet.</Typography>}
+      <Stack spacing={0.75}>
+        {rows.slice(0, 300).map((r) => {
+          const m = moving[r.id];
+          const fold = FOLDERS.find((f) => f.k === (m?.sec || r.section));
+          return (
+            <Paper key={r.id} variant="outlined" sx={{ p: 1.1, borderRadius: 1.5 }}>
+              <Stack direction="row" spacing={1} alignItems="baseline" flexWrap="wrap" useFlexGap>
+                <Typography sx={{ fontSize: 13.5, fontWeight: 600 }}>{r.company || 'Company'}</Typography>
+                <Typography sx={{ fontSize: 13 }}>📄 {r.name}</Typography>
+                {r.period && <Chip size="small" variant="outlined" label={periodText(r.period)} />}
+              </Stack>
+              <Typography sx={{ fontSize: 12.5 }}>
+                → <b>{folderName(r.section)}</b>{r.row ? <> › <b>{rowName(r.section, r.row)}</b></> : ' (in the folder, no row)'}
+              </Typography>
+              <Typography sx={{ fontSize: 12, color: tokens.muted }}>
+                by {r.placed_by || 'its name and folders'}{r.what ? ` · “${r.what}”` : ''}{r.at ? ` · ${day(r.at)}` : ''}
+                {r.account ? ` · ${r.kind === 'drive' ? 'Drive of' : 'mail of'} ${r.account}` : ''}
+              </Typography>
+              <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap sx={{ mt: 0.75 }}>
+                <Button size="small" variant="contained" disabled={!!busy} onClick={() => void accept([r.id])}>
+                  {busy === r.id && !m ? 'Accepting…' : 'Looks right'}
+                </Button>
+                {!m && <Button size="small" disabled={!!busy} onClick={() => setMoving((s) => ({ ...s, [r.id]: { sec: r.section, row: r.row || '' } }))}>Move…</Button>}
+                {m && (
+                  <>
+                    <TextField select size="small" label="Folder" value={m.sec} SelectProps={{ native: true }} sx={{ minWidth: 260 }}
+                      onChange={(e) => setMoving((s) => ({ ...s, [r.id]: { sec: e.target.value, row: '' } }))}>
+                      {FOLDERS.map((f) => <option key={f.k} value={f.k}>{f.t}</option>)}
+                    </TextField>
+                    <TextField select size="small" label="Row" value={m.row} SelectProps={{ native: true }} sx={{ minWidth: 240 }}
+                      onChange={(e) => setMoving((s) => ({ ...s, [r.id]: { ...m, row: e.target.value } }))}>
+                      <option value="">— in the folder, no row —</option>
+                      {(fold?.rows || []).map((x) => <option key={x.k} value={x.k}>{x.n}</option>)}
+                    </TextField>
+                    <Button size="small" variant="contained" disabled={!!busy} onClick={() => void move(r)}>{busy === r.id ? 'Moving…' : 'Move here'}</Button>
+                    <Button size="small" color="inherit" onClick={() => setMoving((s) => { const n = { ...s }; delete n[r.id]; return n; })}>Cancel</Button>
+                  </>
+                )}
+              </Stack>
+            </Paper>
+          );
+        })}
+      </Stack>
+      <Snackbar open={!!toast} autoHideDuration={6000} onClose={() => setToast(null)}>
+        {toast ? <Alert severity={toast.sev} onClose={() => setToast(null)}>{toast.msg}</Alert> : undefined}
+      </Snackbar>
     </Box>
   );
 }

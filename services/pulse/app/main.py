@@ -298,7 +298,7 @@ def create_app() -> FastAPI:
                         lambda tn, doc_id: _tenant_client(app, tn).found_content(doc_id),
                         lambda tn, moves: _tenant_client(app, tn).resection_documents(moves),
                         getattr(app.state, "mail_extractor", None),
-                        memo=t.setdefault("place_memo", {}))
+                        memo=t.setdefault("place_memo", {}), lessons=t.get("place_lessons"))
                 except Exception as exc:  # noqa: BLE001 - tried again at the next start
                     log.warning("pulse_place_found_failed",
                                 extra={"tenant": tenant, "error": f"{type(exc).__name__}: {exc}"[:300]})
@@ -1087,7 +1087,8 @@ def create_app() -> FastAPI:
 
         try:
             fields = await place_fields(fields, content, filename, mime,
-                                        getattr(app.state, "mail_extractor", None))
+                                        getattr(app.state, "mail_extractor", None),
+                                        lessons=app.state.mail_store.tenant(tenant).get("place_lessons"))
         except Exception as exc:  # noqa: BLE001 - placing never stops a filing
             log.warning("pulse_place_failed", extra={"file": filename[:120],
                                                       "error": f"{type(exc).__name__}: {exc}"[:300]})
@@ -1815,6 +1816,62 @@ def create_app() -> FastAPI:
         if entry is not None and entry.get("owner") != email and not _oversees(roles):
             return ORJSONResponse(status_code=403, content={"ok": False, "message": "Not your folder."})
         return {"ok": True, "ignored": dr.ignore_folder(tenant, fid)}
+
+    # ------------------------------------------------------------------ placed by PRISM
+    @app.get("/v1/placed", tags=["Documents"],
+             summary="What PRISM placed (not reviewed): to spot-check, keep or move")
+    async def placed_list(request: Request, tenant: str = Depends(tenant_of), days: int = 30,
+                          x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        """Admin and Management see everyone's; a person sees what came from their own
+        mailbox and Drive. Newest first."""
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        email, roles = _caller(request)
+        if not email:
+            return ORJSONResponse(status_code=401, content={"ok": False, "message": "Sign in first."})
+        since = datetime.fromtimestamp(time.time() - max(1, min(days, 365)) * 86400, tz=UTC).isoformat()
+        try:
+            page = await _tenant_client(app, tenant).placed_documents(since=since, limit=1000)
+        except RegisterError as exc:
+            return ORJSONResponse(status_code=502, content={"ok": False, "message": str(exc)[:300]})
+        items = [i for i in page.get("items") or []
+                 if _oversees(roles) or str(i.get("account") or "").lower() == email]
+        return {"items": items, "total": len(items),
+                "lessons": len(app.state.mail_store.tenant(tenant).get("place_lessons") or {})}
+
+    @app.post("/v1/placed/move", tags=["Documents"],
+              summary="Move a document PRISM placed — and teach PRISM where that kind of file goes")
+    async def placed_move(payload: dict, request: Request, tenant: str = Depends(tenant_of),
+                          x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        """``{"id": …, "section": "bank", "row": "bs12" | null, "name": "<file name>"}``. The
+        next file with the same kind of name (dates and numbers aside) goes there too."""
+        from app.docs.classify import ROWS
+        from app.docs.place import learn
+
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        email, _roles = _caller(request)
+        if not email:
+            return ORJSONResponse(status_code=401, content={"ok": False, "message": "Sign in first."})
+        sec = str(payload.get("section") or "").strip()
+        row = str(payload.get("row") or "").strip() or None
+        if sec not in {*ROWS, "corr", "meet"}:
+            return ORJSONResponse(status_code=422, content={"ok": False, "message": "Choose a folder."})
+        if row and row not in {r for r, _ in ROWS.get(sec, [])}:
+            return ORJSONResponse(status_code=422, content={"ok": False, "message": "That row is not in that folder."})
+        try:
+            ans = await _tenant_client(app, tenant).resection_documents([{
+                "id": str(payload.get("id") or ""), "section": sec, "row": row,
+                "placed": f"moved by {email}"}])
+        except RegisterError as exc:
+            return ORJSONResponse(status_code=502, content={"ok": False, "message": str(exc)[:300]})
+        learnt = None
+        if payload.get("learn", True) and payload.get("name"):
+            t = app.state.mail_store.tenant(tenant)
+            learnt = learn(t.setdefault("place_lessons", {}), str(payload["name"]), sec, row, by=email)
+            with contextlib.suppress(Exception):
+                app.state.mail_store.save()
+        return {"ok": True, **(ans or {}), "learnt": learnt}
 
     @app.get("/v1/drive/coverage", tags=["Drive"], summary="Admin: every connected Drive and its state")
     async def drive_coverage(request: Request, tenant: str = Depends(tenant_of),

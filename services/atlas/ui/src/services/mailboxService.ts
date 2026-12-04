@@ -228,6 +228,27 @@ export function docSummary(d?: Record<string, number>): string {
 export const when = (t?: number | null) => (t ? new Date(t * 1000).toLocaleString('en-IN', {
   day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—');
 
+/* Documents PRISM placed on file without review (PULSE /v1/placed): to spot-check,
+   accept, or move — a move also teaches PRISM where that kind of file goes. */
+const placed = axios.create({ baseURL: `${PULSE_URL}/v1/placed`, timeout: 60_000 });
+placed.interceptors.request.use((c) => {
+  c.headers = { ...(c.headers || {}), 'X-Tenant': TENANT, ...authHeaders() } as any;
+  return c;
+});
+attach401Recovery(placed);
+
+export interface PlacedItem {
+  id: string; entity_id?: string | null; company?: string | null; section: string; row?: string | null;
+  name: string; kind?: string | null; account?: string | null; placed_by?: string | null; what?: string | null;
+  period?: { from: string; to: string } | null; at?: string | null;
+}
+
+export const placedService = {
+  list: (days = 30) => call<{ items: PlacedItem[]; total: number; lessons: number }>(() => placed.get('', { params: { days } })),
+  move: (id: string, section: string, row: string | null, name: string) =>
+    call<{ ok: boolean; moved: number; learnt: string | null }>(() => placed.post('/move', { id, section, row, name })),
+};
+
 /* Google Workspace (PULSE, /pulse/v1/workspace/*): an admin chooses whose mailbox and
    Drive are read, through domain-wide delegation — no one connects anything.
    Admin / Management only (gateway: edit_employee; PULSE checks the roles too). */

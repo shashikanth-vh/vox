@@ -6,7 +6,7 @@ import FileUploadOutlinedIcon from '@mui/icons-material/FileUploadOutlined';
 import CreateNewFolderOutlinedIcon from '@mui/icons-material/CreateNewFolderOutlined';
 import AddIcon from '@mui/icons-material/Add';
 import MoreVertIcon from '@mui/icons-material/MoreVert';
-import { REQ_DOCS, documentsService, needsReview } from '../../services/documentsService';
+import { REQ_DOCS, coverageOf, documentsService, needsReview } from '../../services/documentsService';
 import type { DocEntry, DocIndex } from '../../services/documentsService';
 import { clientsService } from '../../services/clientsService';
 import { api, errText } from '../../api/http';
@@ -540,6 +540,18 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
                         {fileLine(folder.k, folder.t, dd, f, true, files.length > 1 ? undefined : (f.e.name !== dd.n ? dd.n : undefined))}
                       </Box>
                     ))}
+                    {(() => {
+                      const cov = coverageOf(dd.k, files.map((f) => f.e.period));
+                      if (!cov) return null;
+                      const full = cov.got === cov.of;
+                      return (
+                        <Typography sx={{ fontSize: 12, px: 1.5, pl: '58px', pb: 0.5,
+                          color: full ? tokens.ok : tokens.warn, fontWeight: 600 }}>
+                          {cov.got} of {cov.of} {cov.unit} ({cov.window}){full ? ' — complete' : ` · missing ${cov.missing}`}
+                          {cov.undated ? <span style={{ color: tokens.muted, fontWeight: 400 }}> · {cov.undated} file{cov.undated === 1 ? '' : 's'} without a period PRISM could read</span> : null}
+                        </Typography>
+                      );
+                    })()}
                     {!ro && (
                       <Box sx={{ px: 1.5, pb: 1, pl: '58px' }}>
                         <Button size="small" variant="text" disabled={!!busy} startIcon={<AddIcon sx={{ fontSize: 16 }} />}

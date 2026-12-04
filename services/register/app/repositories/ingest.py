@@ -155,6 +155,13 @@ async def ingest_document(
                              outcome=outcome, meta=meta or None)
         session.add(src)
         await _note_source(doc, kind, account, filename, meta, actor)
+        if meta.get("period") or meta.get("what"):
+            # what the reader read off it: the months it covers, what it is
+            m = dict(doc.meta or {})
+            for k in ("period", "what"):
+                if meta.get(k):
+                    m.setdefault(k, meta[k])
+            doc.meta = m
         if doc.status in ("On File", "Pending") and (
                 (kind == "drive" and meta.get("team_folder")) or meta.get("placed")):
             # A file in the team's own customer folder is the team's filing, and a file

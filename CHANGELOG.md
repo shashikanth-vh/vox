@@ -6,6 +6,22 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Which months are on file, and a list of what PRISM placed (learning from moves).**
+  - Each found document carries the months it covers, read off its name, its folders or
+    its own words (FY25, AY 2025-26, "year ended 31 March 2025", 01/04/2025 to 30/09/2025,
+    Apr–Sep 2025, Mar-25…). The Data Register shows, under Bank statements and GST
+    returns, "9 of 12 months (Dec 2025 – Nov 2026) · missing Jun–Aug 2026", and under
+    Audited financials and ITRs, "2 of 3 years (FY 2023-24 – FY 2025-26) · missing
+    FY 2024-25"; files whose period could not be read are counted.
+  - Tools → Mail review queue → **Documents placed by PRISM**: what PRISM placed and
+    nobody checked (last 7–90 days; everyone's for Admin / Management, one's own mail and
+    Drive otherwise), with the folder, row, period and how it decided. **Looks right**
+    accepts; **Move…** re-files it AND teaches PRISM: the next file with the same kind of
+    name (dates and numbers aside) goes there — "placed by what prateek@ chose".
+  - At the next start, the periods of what was filed before are read (once; PLACE 391).
+  - Register: `GET /v1/documents/placed`; resection takes `period` and re-places a
+    placed document. Gateway: `/pulse/v1/placed` and `/placed/move` need the document grant.
+
 - **Found documents go on their checklist rows, and only what cannot be placed waits for
   review.** Each document a reader files is placed in its folder AND on its row ("Stock
   statements", "Bank statements — 12 months", "Audited financials"…) — from its name and

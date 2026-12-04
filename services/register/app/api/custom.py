@@ -1264,7 +1264,7 @@ async def found_documents(ctx: RequestContext = Depends(get_context),
                       "kind": src.kind if src else None, "path": meta.get("path"),
                       "via": meta.get("via"), "status": d.status,
                       "row": d.slot_key.split("~", 1)[0] if "~x_" in (d.slot_key or "") else None,
-                      "review": (d.meta or {}).get("review")})
+                      "review": (d.meta or {}).get("review"), "period": (d.meta or {}).get("period")})
     return {"items": items, "next": str(ids[-1]) if len(ids) == limit else None}
 
 
@@ -1278,7 +1278,11 @@ class _Move(BaseModel):
     id: uuid.UUID
     section: str
     row: str | None = None      # a checklist row in that folder; None = loose in the folder
-    placed: str | None = Field(default=None, max_length=80)   # how the reader placed it: on file, not in review
+    placed: str | None = Field(default=None, max_length=120)  # how it was placed: on file, not in review
+    period: dict[str, str] | None = None     # {"from": "YYYY-MM", "to": "YYYY-MM"}: the months it covers
+
+
+_PERIOD_RX = re.compile(r"^(19|20)\d{2}-(0[1-9]|1[0-2])$")
 
 
 class _ResectionIn(BaseModel):
@@ -1310,9 +1314,16 @@ async def resection_documents(payload: _ResectionIn, ctx: RequestContext = Depen
         to = m.section
         slot = reader_slot(d.slot_key or "", to, m.row)
         meta = dict(d.meta or {})
-        mark = bool(m.placed) and d.status in ("On File", "Pending") and not meta.get("review")
+        # placed now, or placed again (a person moved what PRISM placed): on file
+        mark = bool(m.placed) and d.status in ("On File", "Pending") and meta.get("review") in (None, "placed")
         if mark:
             meta.update({"review": "placed", "placed_by": m.placed})
+        period = m.period if m.period and _PERIOD_RX.match(str(m.period.get("from") or "")) \
+            and _PERIOD_RX.match(str(m.period.get("to") or "")) else None
+        if period and meta.get("period") != period:
+            meta["period"] = {"from": period["from"], "to": period["to"]}
+            mark = True
+        if mark:
             d.meta = meta
         if d.section == to and d.slot_key == slot:
             moved += int(mark)
@@ -1328,6 +1339,47 @@ async def resection_documents(payload: _ResectionIn, ctx: RequestContext = Depen
         moved += 1
     await ctx.session.flush()
     return {"moved": moved, "unchanged": len(rows) - moved, "not_movable": len(want) - len(rows)}
+
+
+@router.get("/v1/documents/placed", tags=["Documents"],
+            summary="Reader: documents PRISM placed on file without a person's review, newest first")
+async def placed_documents(ctx: RequestContext = Depends(get_context),
+                           since: datetime | None = Query(default=None),
+                           limit: int = Query(default=500, ge=1, le=2000)) -> Any:
+    """For the spot-check list: what the readers placed (by name and folders, by reading
+    it, or by a person's earlier choice) and nobody has accepted or rejected yet."""
+    _reader_or_overseer(ctx)
+    from app.models import DocumentSource
+
+    q = (select(Document, Entity.display_name, Entity.legal_name)
+         .join(Entity, Entity.id == Document.entity_id, isouter=True)
+         .where(Document.tenant_id == ctx.tenant_id, Document.deleted_at.is_(None),
+                Document.status.in_(("On File", "Pending")), _READER_SLOT(),
+                Document.meta["review"].astext == "placed")
+         .order_by(Document.created_at.desc()).limit(limit))
+    if since is not None:
+        q = q.where(Document.created_at >= since)
+    rows = (await ctx.session.execute(q)).all()
+    srcs: dict[uuid.UUID, Any] = {}
+    ids = [d.id for d, *_ in rows]
+    if ids:
+        for src in (await ctx.session.execute(
+                select(DocumentSource).where(DocumentSource.tenant_id == ctx.tenant_id,
+                                             DocumentSource.document_id.in_(ids))
+                .order_by(DocumentSource.seen_at.asc()))).scalars():
+            srcs.setdefault(src.document_id, src)
+    items = []
+    for d, dn, ln in rows:
+        src = srcs.get(d.id)
+        meta = d.meta or {}
+        items.append({"id": str(d.id), "entity_id": str(d.entity_id) if d.entity_id else None,
+                      "company": dn or ln, "section": d.section,
+                      "row": d.slot_key.split("~", 1)[0] if "~x_" in (d.slot_key or "") else None,
+                      "name": (src.name if src else None) or d.original_filename or d.title,
+                      "kind": src.kind if src else None, "account": src.account if src else None,
+                      "placed_by": meta.get("placed_by"), "what": meta.get("what"),
+                      "period": meta.get("period"), "at": d.created_at.isoformat() if d.created_at else None})
+    return {"items": items, "total": len(items)}
 
 
 @router.get("/v1/documents/{doc_id}/found-content", tags=["Documents"],

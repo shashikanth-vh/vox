@@ -23,6 +23,8 @@ export interface DocEntry {
   /** "team-drive": filed from the team's own Drive folder; "placed": PRISM placed it by its
    *  name and folders or by reading it — both on file, not waiting for review. */
   review?: string;
+  /** The months the document covers, as PRISM read them ({from: "2025-04", to: "2025-09"}). */
+  period?: { from: string; to: string };
   /** How PRISM placed a found document ("its name and folders", "read the document (0.86)"). */
   placedBy?: string;
   /** A zip PRISM could not open (password-protected, damaged…): why it stays as one file. */
@@ -109,6 +111,8 @@ function toEntry(r: any): DocEntry {
     review: typeof r.meta?.review === 'string' ? r.meta.review : undefined,
     keptAsZip: typeof r.meta?.kept_as_zip === 'string' ? r.meta.kept_as_zip : undefined,
     placedBy: typeof r.meta?.placed_by === 'string' ? r.meta.placed_by : undefined,
+    period: r.meta?.period && typeof r.meta.period.from === 'string' && typeof r.meta.period.to === 'string'
+      ? { from: r.meta.period.from, to: r.meta.period.to } : undefined,
   };
 }
 
@@ -331,3 +335,64 @@ export const documentsService = {
  *  own Drive filing (which is on file without review). */
 export const needsReview = (e?: DocEntry): boolean =>
   !!e?.id && e.status !== 'Verified' && e.status !== 'Rejected' && e.review !== 'team-drive' && e.review !== 'placed';
+
+/* ------------------------------------------------------------------ period coverage
+ * "Bank statements — 12 months", "Audited financials — last 3 FYs": complete only when
+ * the months / years are there. From the periods PRISM read off each file. */
+export const COVERAGE: Record<string, 'months' | 'years'> = { bs12: 'months', gstr: 'months', af3: 'years', itr: 'years' };
+
+const ymNum = (ym: string) => { const [y, m] = ym.split('-').map(Number); return y * 12 + (m - 1); };
+const numYm = (n: number) => `${Math.floor(n / 12)}-${String((n % 12) + 1).padStart(2, '0')}`;
+const monShort = (n: number) => new Date(Math.floor(n / 12), n % 12, 1).toLocaleString('en-IN', { month: 'short' });
+const fyName = (s: number) => `FY ${s}-${String((s + 1) % 100).padStart(2, '0')}`;
+
+/** Runs of missing months as "Jul–Sep 2025". */
+function monthRuns(ns: number[]): string {
+  const out: string[] = [];
+  for (let i = 0; i < ns.length;) {
+    let j = i;
+    while (j + 1 < ns.length && ns[j + 1] === ns[j] + 1) j++;
+    const a = ns[i], b = ns[j];
+    const ya = Math.floor(a / 12), yb = Math.floor(b / 12);
+    out.push(a === b ? `${monShort(a)} ${ya}` : ya === yb ? `${monShort(a)}–${monShort(b)} ${yb}` : `${monShort(a)} ${ya}–${monShort(b)} ${yb}`);
+    i = j + 1;
+  }
+  return out.join(', ');
+}
+
+export interface Coverage { got: number; of: number; unit: 'months' | 'years'; window: string; missing: string; undated: number }
+
+export function coverageOf(row: string, periods: ({ from: string; to: string } | undefined)[], today = new Date()): Coverage | null {
+  const unit = COVERAGE[row];
+  if (!unit) return null;
+  const covered = new Set<number>();
+  let undated = 0;
+  periods.forEach((p) => {
+    if (!p) { undated += 1; return; }
+    for (let n = ymNum(p.from); n <= ymNum(p.to) && n - ymNum(p.from) < 240; n++) covered.add(n);
+  });
+  const nowN = today.getFullYear() * 12 + today.getMonth();
+  if (unit === 'months') {
+    const lastComplete = nowN - 1;
+    const latest = covered.size ? Math.max(...covered) : -1;
+    // Recent statements set the window (no nagging for a month not out yet); stale ones show it.
+    const end = latest >= lastComplete - 5 ? Math.min(latest, lastComplete) : lastComplete;
+    const win = Array.from({ length: 12 }, (_, i) => end - 11 + i);
+    const miss = win.filter((n) => !covered.has(n));
+    return { got: 12 - miss.length, of: 12, unit, undated, missing: monthRuns(miss),
+      window: `${monShort(win[0])} ${Math.floor(win[0] / 12)} – ${monShort(end)} ${Math.floor(end / 12)}` };
+  }
+  // The last three financial years whose accounts are due: ended at least six months ago.
+  let s = today.getFullYear() - (today.getMonth() >= 3 ? 0 : 1) - 1;       // the FY that ended last March
+  if (ymNum(`${s + 1}-03`) > nowN - 6) s -= 1;
+  const fys = [s - 2, s - 1, s];
+  const has = (fy: number) => {
+    let n = 0;
+    for (let m = ymNum(`${fy}-04`); m <= ymNum(`${fy + 1}-03`); m++) if (covered.has(m)) n++;
+    return n >= 10;
+  };
+  const miss = fys.filter((fy) => !has(fy));
+  return { got: 3 - miss.length, of: 3, unit, undated, missing: miss.map(fyName).join(', '),
+    window: `${fyName(fys[0])} – ${fyName(fys[2])}` };
+}
+export { numYm };

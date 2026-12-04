@@ -180,7 +180,8 @@ async def test_documents_filed_before_go_onto_rows_and_the_unsorted_are_read_onc
         {"id": "d5", "name": "Audited FY25.pdf", "section": "kyc", "row": None, "kind": "email", "company": []},
         {"id": "p1", "name": "Bank statement.pdf", "section": "bank", "row": None, "kind": None, "company": []},
     ]
-    files = {"d2": _pdf(["SANCTION LETTER", "Ref SBI/2026"]), "d4": b"\xff\xd8"}
+    files = {"d2": _pdf(["SANCTION LETTER", "Ref SBI/2026"]), "d4": b"\xff\xd8",
+             "d1": _pdf(["HDFC BANK", "Statement period: 01/04/2025 to 30/09/2025"])}
     moved: list[dict[str, Any]] = []
 
     async def found(tenant, after):
@@ -196,6 +197,8 @@ async def test_documents_filed_before_go_onto_rows_and_the_unsorted_are_read_onc
     model = FakeModel({"section": "bank", "row": "sanc", "confidence": 0.8})
     memo: dict[str, Any] = {}
     stats = await place_found("EVAM", found, content, move, model, memo=memo)
+    assert {m["id"]: m.get("period") for m in moved}["d1"] == {"from": "2025-04", "to": "2025-09"}, \
+        "a bank statement's months are read off it"
     got = {m["id"]: (m["section"], m["row"], m["placed"]) for m in moved}
     assert got == {"d1": ("bank", "bs12", "its name and folders"),    # onto its row, on file
                    "d2": ("bank", "sanc", "read the document"),       # read: a sanction letter
@@ -204,8 +207,64 @@ async def test_documents_filed_before_go_onto_rows_and_the_unsorted_are_read_onc
                    "d5": ("kyc", None, "its name and folders")}
     assert "p1" not in got, "a person's upload is never moved"
     assert "d4" not in got, "a scan nothing places stays for review"
-    assert stats["read"] == 2 and len(model.asked) == 1
-    assert memo == {"d2": ["bank", "sanc"], "d4": None}
+    assert stats["read"] == 3 and len(model.asked) == 1 and stats["periods"] == 2
+    assert {m["id"]: m.get("period") for m in moved}["d5"] == {"from": "2024-04", "to": "2025-03"}
+    assert memo["d2"] == ["bank", "sanc"] and memo["d4"] is None
+    assert memo["p:d1"] == {"from": "2025-04", "to": "2025-09"}
     moved.clear()
     again = await place_found("EVAM", found, content, move, model, memo=memo)
     assert again["read"] == 0 and len(model.asked) == 1, "each document is read once"
+
+
+@pytest.mark.parametrize("text,row,want", [
+    ("Audited FY25.pdf", "af3", ("2024-04", "2025-03")),
+    ("FY 2024-25 Balance sheet", None, ("2024-04", "2025-03")),
+    ("ITR AY 2025-26", "itr", ("2024-04", "2025-03")),
+    ("Financials 2023-24", "af3", ("2023-04", "2024-03")),
+    ("Balance Sheet as at 31st March 2025", "af3", ("2024-04", "2025-03")),
+    ("for the year ended 31st March 2025", None, ("2024-04", "2025-03")),
+    ("HDFC statement Apr-Sep 2025.pdf", None, ("2025-04", "2025-09")),
+    ("Statement 01/04/2025 to 30/09/2025", None, ("2025-04", "2025-09")),
+    ("From 01-Apr-2025 To 30-Sep-2025", None, ("2025-04", "2025-09")),
+    ("Apr 25 - Sep 25", None, ("2025-04", "2025-09")),
+    ("Nov 2025 to Feb 2026", None, ("2025-11", "2026-02")),
+    ("Mar-25.pdf", None, ("2025-03", "2025-03")),
+    ("GSTR-3B March 2025", None, ("2025-03", "2025-03")),
+    ("Stock_AsOf_20251231.xlsx", None, ("2025-12", "2025-12")),
+    ("scan_0001", None, None),
+    ("Report 2024-25", "bs12", None),
+])
+def test_the_months_a_document_covers(text, row, want):
+    from app.docs.period import period_of
+    got = period_of(text, row=row)
+    assert (got and (got["from"], got["to"])) == want or (got is None and want is None)
+
+
+def test_a_name_signature_leaves_out_dates_numbers_and_noise():
+    from app.docs.place import name_signature
+    assert name_signature("Stock_AsOf_20251231 (2).xlsx") == name_signature("Stock AsOf 20260131.xlsx") == "stock"
+    assert name_signature("Drawing Power Mar-26 FINAL.pdf") == "drawing power"
+    assert name_signature("scan_0012.pdf") is None and name_signature("Document (3).pdf") is None
+
+
+@pytest.mark.asyncio
+async def test_a_persons_move_is_learnt_and_used_for_the_next_file():
+    from app.docs.place import learn
+    lessons: dict[str, Any] = {}
+    assert learn(lessons, "QIS Mar-26.pdf", "monitor", "stock", by="prateek@evamfinance.com") == "qis"
+    assert learn(lessons, "scan_0001.pdf", "bank", None, by="x") is None, "a name that says nothing teaches nothing"
+    f = await place_fields({"kind": "email", "section": "fin", "meta": {}}, b"", "QIS Jun-26.pdf", "", None,
+                           lessons=lessons)
+    assert (f["section"], f["row"]) == ("monitor", "stock")
+    assert f["meta"]["placed"] == "lesson" and "prateek@evamfinance.com" in f["meta"]["placed_by"]
+    assert f["meta"]["period"] == {"from": "2026-06", "to": "2026-06"}
+
+
+@pytest.mark.asyncio
+async def test_new_documents_carry_their_period_from_the_name_or_their_words():
+    f = await place_fields({"kind": "email", "section": "bank", "meta": {}}, b"", "SBI statement Apr-Sep 2025.pdf", "", None)
+    assert f["meta"]["period"] == {"from": "2025-04", "to": "2025-09"}
+    f = await place_fields({"kind": "email", "section": "bank", "meta": {}},
+                           _pdf(["Account Statement", "Period: 01-Oct-2025 to 31-Mar-2026"]), "Statement.pdf",
+                           "application/pdf", None)
+    assert f["row"] == "bs12" and f["meta"]["period"] == {"from": "2025-10", "to": "2026-03"}

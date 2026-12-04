@@ -361,3 +361,32 @@ async def test_found_documents_go_on_their_row_placed_ones_on_file_unplaced_for_
     await client.post("/v1/documents/resection", headers=ADMIN, json={"moves": [{"id": unk["id"], "section": "bank"}]})
     live = {d["id"]: d for d in await _live(client, eid)}
     assert live[unk["id"]]["slot_key"].startswith("x_")
+
+
+async def test_the_placed_list_and_periods(client: AsyncClient):
+    eid = await _entity(client)
+    a = (await _ingest(client, eid, b"%PDF hdfc apr-sep", "HDFC Apr-Sep 2025.pdf", kind="email", ref="email:p:1",
+                       section="bank", row="bs12", meta={"placed": "name", "placed_by": "its name and folders",
+                                                         "period": {"from": "2025-04", "to": "2025-09"}}))["document"]
+    assert a["meta"]["period"] == {"from": "2025-04", "to": "2025-09"}
+    b = (await _ingest(client, eid, b"%PDF unknown p", "scan_9.pdf", kind="email", ref="email:p:2"))["document"]
+    placed = (await client.get("/v1/documents/placed", headers=ADMIN, params={"limit": 2000})).json()["items"]
+    mine = {i["id"]: i for i in placed if i["entity_id"] == eid}
+    assert set(mine) == {a["id"]}, "only what PRISM placed and nobody checked"
+    assert mine[a["id"]]["row"] == "bs12" and mine[a["id"]]["period"]["from"] == "2025-04"
+    assert mine[a["id"]]["account"] == "ravi@evamfinance.com" and mine[a["id"]]["placed_by"] == "its name and folders"
+    # a person moves it (placed again, by them), with a period read later
+    r = (await client.post("/v1/documents/resection", headers=ADMIN, json={"moves": [
+        {"id": a["id"], "section": "bank", "row": "soa", "placed": "moved by prateek@evamfinance.com",
+         "period": {"from": "2025-04", "to": "2025-10"}},
+        {"id": b["id"], "section": "bank", "period": {"from": "bad", "to": "2025-01"}}]})).json()
+    live = {d["id"]: d for d in await _live(client, eid)}
+    assert live[a["id"]]["slot_key"].startswith("soa~x_")
+    assert live[a["id"]]["meta"]["placed_by"] == "moved by prateek@evamfinance.com"
+    assert live[a["id"]]["meta"]["period"] == {"from": "2025-04", "to": "2025-10"}
+    assert "period" not in (live[b["id"]]["meta"] or {}), "a malformed period is ignored"
+    # accepted: it leaves the placed list
+    reviewer = {"X-User-Email": "prateek@evamfinance.com", "X-User-Roles": "Management"}
+    await client.post("/v1/documents/validate-bulk", headers=reviewer, json={"ids": [a["id"]]})
+    placed = (await client.get("/v1/documents/placed", headers=ADMIN, params={"limit": 2000})).json()["items"]
+    assert a["id"] not in {i["id"] for i in placed}

@@ -214,6 +214,15 @@ class AsyncRegisterClient:
             _handle(resp)          # raises the matching error
             return b""
 
+    async def placed_documents(self, *, since: str | None = None, limit: int = 500,
+                               request_id: str | None = None) -> dict:
+        """Documents a reader placed on file without a person's review, newest first:
+        ``{"items": [{id, company, section, row, name, account, placed_by, period, at}, …]}``."""
+        params: dict[str, Any] = {"limit": limit}
+        if since:
+            params["since"] = since
+        return await self._send(_Plan("GET", "/v1/documents/placed", params=params, request_id=request_id))
+
     async def unpacked_documents(self, items: list[dict], *, request_id: str | None = None) -> dict:
         """Zips the readers filed earlier, now opened: ``[{"id": zip, "documents": [ids],
         "left_out": n}]`` marks each Superseded by its contents; ``{"id", "kept": why}``

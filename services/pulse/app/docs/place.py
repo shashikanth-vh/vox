@@ -20,13 +20,14 @@ import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from app.docs.classify import placement, row_for
+from app.docs.classify import ROWS, _clean, placement, row_for
 from app.docs.content import place_by_content, text_of
+from app.docs.period import COVERAGE_ROWS, period_of
 from app.docs.resort import _is_company_folder
 
 log = logging.getLogger("pulse.docs")
 
-PLACE_VERSION = 390        # bump when the rows or the rules change enough to place again
+PLACE_VERSION = 391        # bump when the rows or the rules change enough to place again (391: periods)
 UNSORTED = {None, "", "From email", "From Drive"}
 
 
@@ -44,31 +45,88 @@ def _hints(meta: dict[str, Any], company: list[str] | None = None) -> list[str]:
     return out
 
 
+_NOISE_RX = re.compile(r"\b(copy|final|signed|new|updated?|latest|revised|v\d*|ver(sion)?|draft|scan(ned)?|"
+                       r"document|doc|file|img|image|pdf|xlsx?|docx?|page|pages|of|the|and|for|to|"
+                       r"fy|ay|q[1-4]|h[12]|jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|june?|july?|"
+                       r"aug(ust)?|sept?(ember)?|oct(ober)?|nov(ember)?|dec(ember)?|as ?of|asof)\b")
+
+
+def name_signature(filename: str) -> str | None:
+    """A file name with its dates, numbers and noise taken out ("Stock_AsOf_20251231 (2).xlsx"
+    → "stock"): what a person's correction is remembered by. None when nothing is left
+    that means anything ("scan_0012.pdf")."""
+    stem = _clean(re.sub(r"\.[a-z0-9]{1,6}$", "", filename or "", flags=re.I))
+    stem = re.sub(r"[^a-z ]+", " ", stem)
+    stem = _NOISE_RX.sub(" ", stem)
+    words = [w for w in stem.split() if len(w) > 1]
+    sig = " ".join(words)
+    return sig if len(sig) >= 3 else None
+
+
+def period_for(row: str | None, filename: str, hints: list[str], text: str = "") -> dict[str, str] | None:
+    """The months a document covers: its name, its folders (innermost first), its words."""
+    for src in [filename, *reversed(hints)]:
+        p = period_of(src, row=row)
+        if p:
+            return p
+    return period_of(text, row=row) if text else None
+
+
 async def place_fields(fields: dict[str, Any], content: bytes, filename: str, mime: str,
-                       extractor: Any) -> dict[str, Any]:
-    """The ingest fields with ``section`` / ``row`` filled in where the rules can."""
+                       extractor: Any, *, lessons: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The ingest fields with ``section`` / ``row`` / ``meta.period`` filled in where
+    the rules can. ``lessons``: corrections people made, by name signature — they come
+    first."""
     f = dict(fields)
     meta = dict(f.get("meta") or {})
     hints = _hints(meta)
     sec = f.get("section") or None
-    if sec:
+    text: str | None = None
+    lesson = (lessons or {}).get(name_signature(filename) or "")
+    if lesson and lesson.get("section"):
+        f["section"], f["row"] = lesson["section"], lesson.get("row")
+        meta.update({"placed": "lesson", "placed_by": f"what {lesson.get('by') or 'a person'} chose for "
+                                                      f"“{lesson.get('example') or filename}”"})
+    elif sec:
         # the name and folders placed it: on file, not in review
         if not f.get("row"):
             f["row"] = row_for(sec, filename, hints)
         meta.update({"placed": "name", "placed_by": "its name and folders"})
-        f["meta"] = meta
-        return f
-    placed = await place_by_content(extractor, filename, hints, text_of(content, filename, mime))
-    if placed:
-        f["section"], f["row"] = placed["section"], placed["row"]
-        meta.update({"placed": "content", "placed_by": placed["how"],
-                     **({"what": placed["what"]} if placed.get("what") else {})})
     else:
-        # neither its name nor what it says places it: a person decides — even from the
-        # team's own Drive
-        meta["team_folder"] = False
+        text = text_of(content, filename, mime)
+        placed = await place_by_content(extractor, filename, hints, text)
+        if placed:
+            f["section"], f["row"] = placed["section"], placed["row"]
+            meta.update({"placed": "content", "placed_by": placed["how"],
+                         **({"what": placed["what"]} if placed.get("what") else {})})
+        else:
+            # neither its name nor what it says places it: a person decides — even from
+            # the team's own Drive
+            meta["team_folder"] = False
+    if f.get("section"):
+        row = f.get("row")
+        period = period_for(row, filename, hints)
+        if period is None and row in COVERAGE_ROWS:
+            period = period_for(row, "", [], text if text is not None else text_of(content, filename, mime))
+        if period:
+            meta["period"] = period
     f["meta"] = meta
     return f
+
+
+def learn(lessons: dict[str, Any], filename: str, section: str, row: str | None, *, by: str) -> str | None:
+    """A person moved a document PRISM placed: the next file with the same kind of name
+    goes where they put it. Returns the signature learnt, or None."""
+    sig = name_signature(filename)
+    if not sig or section not in {*ROWS, "corr", "meet"}:
+        return None
+    old = lessons.get(sig) or {}
+    lessons[sig] = {"section": section, "row": row, "by": by, "example": filename[:120],
+                    "n": int(old.get("n") or 0) + 1 if old.get("section") == section and old.get("row") == row else 1}
+    if len(lessons) > 2000:                     # keep the most recent
+        for k in list(lessons)[: len(lessons) - 2000]:
+            lessons.pop(k, None)
+    return sig
 
 
 FoundFn = Callable[[str, str | None], Awaitable[dict[str, Any]]]
@@ -78,12 +136,13 @@ MoveFn = Callable[[str, list[dict[str, Any]]], Awaitable[dict[str, Any]]]
 
 async def place_found(tenant: str, found: FoundFn, content: ContentFn, move: MoveFn, extractor: Any,
                       *, memo: dict[str, Any] | None = None, read_limit: int = 600,
-                      batch: int = 300) -> dict[str, int]:
+                      batch: int = 300, lessons: dict[str, Any] | None = None) -> dict[str, int]:
     """Put what the readers filed before onto its rows, and sort the unsorted by what
     they say. ``memo`` remembers documents already read (by id) so a later run never
     asks the model about them again; ``read_limit`` caps the documents read per run."""
     memo = memo if memo is not None else {}
-    stats = {"seen": 0, "rows": 0, "sorted": 0, "on_file": 0, "read": 0, "unread": 0, "kept": 0, "errors": 0}
+    stats = {"seen": 0, "rows": 0, "sorted": 0, "on_file": 0, "periods": 0, "read": 0, "unread": 0,
+             "kept": 0, "errors": 0}
     moves: list[dict[str, Any]] = []
 
     async def flush() -> None:
@@ -107,6 +166,9 @@ async def place_found(tenant: str, found: FoundFn, content: ContentFn, move: Mov
         cur_sec, cur_row = it.get("section"), it.get("row")
         sec, row = placement(name, hints)
         how = "name"
+        lesson = (lessons or {}).get(name_signature(name) or "")
+        if lesson and lesson.get("section") and cur_sec in UNSORTED:
+            sec, row, how = lesson["section"], lesson.get("row"), "lesson"
         if sec is None and cur_sec in UNSORTED:
             if it["id"] in memo:
                 sec, row = memo[it["id"]] or (None, None)
@@ -137,11 +199,27 @@ async def place_found(tenant: str, found: FoundFn, content: ContentFn, move: Mov
             # the folder is the re-sort's business (and a person may have moved it):
             # only the row is added here
             sec, row = cur_sec, row_for(cur_sec, name, hints)
-        placed = "its name and folders" if how == "name" else "read the document"
-        if sec == cur_sec and (row or None) == (cur_row or None) and it.get("review"):
+        placed = {"name": "its name and folders", "lesson": "a person's earlier choice"}.get(how, "read the document")
+        period = it.get("period") or period_for(row, name, hints)
+        if period is None and row in COVERAGE_ROWS:
+            key = f"p:{it['id']}"
+            if key in memo:
+                period = memo[key]
+            elif stats["read"] < read_limit:
+                try:
+                    period = period_for(row, "", [], text_of(await content(tenant, it["id"]), name))
+                    stats["read"] += 1
+                except Exception:  # noqa: BLE001 - no period is fine; the rest carries on
+                    stats["errors"] += 1
+                    period = None
+                memo[key] = period
+        new_period = period if period and period != it.get("period") else None
+        if sec == cur_sec and (row or None) == (cur_row or None) and it.get("review") and not new_period:
             stats["kept"] += 1
             continue
-        moves.append({"id": it["id"], "section": sec, "row": row, "placed": placed})
+        moves.append({"id": it["id"], "section": sec, "row": row, "placed": placed,
+                      **({"period": new_period} if new_period else {})})
+        stats["periods"] += int(bool(new_period))
         stats["sorted" if sec != cur_sec else "rows" if (row or None) != (cur_row or None) else "on_file"] += 1
         if len(moves) >= batch:
             await flush()
