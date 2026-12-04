@@ -34,13 +34,21 @@ from app.mail.match import Firm, Match, match_thread, meeting_outsiders
 from app.mail.privacy import mask, mask_deep
 from app.mail.store import MailStore
 from app.mail.threads import PUBLIC_DOMAINS, SERVICE_SUBJECT_RX, Thread, parse_thread, skip_reason
+from app.reading_schedule import describe as describe_schedule
+from app.reading_schedule import next_run
 
 log = logging.getLogger("pulse.mail")
 
 INTERACTION_TYPE = "Email / Written Correspondence"
 MEETING_TYPE = "Virtual Meeting / Video Call"      # Gemini's notes of a Google Meet meeting
+# Reasons whose conversations are listed under "Left out" (subject and sender only).
+# Never "internal only" (colleagues' own mail), Private/HR labels, spam or trash.
+LEFT_OUT_LISTED = {"automated sender", "service provider", "service or marketing mail",
+                   "personal address, no company named", "calendar reply", "multi-customer tracker",
+                   "Evam fee record", "PRISM's own mail", "excluded subject", "no new information",
+                   "internal meeting notes"}
 RETRY_PASSES = 3               # a thread that fails is tried on this many passes
-QUEUE_SWEEP = 381              # bump to have every mailbox re-check its queued conversations once
+QUEUE_SWEEP = 383              # bump to have every mailbox re-check its queued conversations once
 FirmsFn = Callable[[str], Awaitable[list[Firm]]]
 SubjectFn = Callable[[str, str], Awaitable[tuple[str, str]]]
 FileFn = Callable[[str, str, dict[str, Any]], Awaitable[dict[str, Any]]]
@@ -66,6 +74,7 @@ class MailConfig:
     exclude_subjects: str = ""           # an extra regex: subjects never read
     attachment_backfill_threads: int = 300   # per pass, re-reading already-filed threads once
     service_domains: set[str] = field(default_factory=set)   # vendors: unmatched mail is left out
+    lender_domains: set[str] = field(default_factory=set)    # lenders: unmatched mail is low priority
 
 
 class MailError(RuntimeError):
@@ -215,6 +224,9 @@ class MailReader:
         out["configured"] = self.google.configured
         out["engine"] = self.extractor.engine
         out["reading"] = f"{tenant}:{email.lower()}" in self.running
+        sched = self.store.tenant(tenant).get("reading_schedule")
+        out["schedule"] = describe_schedule(sched, self.config.interval_s)
+        out["next_run"] = next_run(rec, time.time(), sched, self.config.interval_s)
         return out
 
     def coverage(self, tenant: str) -> list[dict[str, Any]]:
@@ -355,6 +367,7 @@ class MailReader:
                                                "ok": rec.get("error") is None})
             self.store.put_mailbox(tenant, email, rec)
             self.store.expire_queue(tenant, self.config.queue_days)
+            self.store.expire_left_out(tenant, 30)
             with contextlib.suppress(Exception):
                 self.store.save()
             self.running.pop(key, None)
@@ -409,6 +422,7 @@ class MailReader:
                           self._extra_subjects)
         if why:
             self._skip(stats, why)
+            self._note_left_out(tenant, mailbox, t, why)
             return
         key = t.key
         if self.store.is_ignored(tenant, key):
@@ -437,7 +451,7 @@ class MailReader:
             else:
                 self._skip(stats, "already filed")
             return
-        match = match_thread(t, firms, self.config.internal_domains, skip_domains=self._service_domains(tenant))
+        match = match_thread(t, firms, self.config.internal_domains, skip_domains=self._not_company_domains(tenant))
         if known and known.get("entity_id"):
             # a conversation that grew: keep the company it was filed under
             firm = next((f for f in firms if f.id == known["entity_id"]), None)
@@ -450,17 +464,20 @@ class MailReader:
             outsiders = t.outsiders(self.config.internal_domains)
             if outsiders and all(p.domain in PUBLIC_DOMAINS for p in outsiders):
                 self._skip(stats, "personal address, no company named")
+                self._note_left_out(tenant, mailbox, t, "personal address, no company named")
                 return
             if SERVICE_SUBJECT_RX.search(t.subject):
                 self._skip(stats, "service or marketing mail")
+                self._note_left_out(tenant, mailbox, t, "service or marketing mail")
                 return
         if match is None or match.confidence < self.config.min_confidence:
             if self._from_service(tenant, t.outsiders(self.config.internal_domains)):
                 # An office landlord, an expense card, a data vendor: names no company.
                 self._skip(stats, "service provider")
+                self._note_left_out(tenant, mailbox, t, "service provider")
                 return
             if self.store.queue(tenant).get(key) is None:
-                self.store.enqueue(tenant, key, self._queue_entry(t, mailbox, match))
+                self.store.enqueue(tenant, key, self._queue_entry(t, mailbox, match, tenant=tenant))
                 stats["queued"] += 1
             return
         await self.file_conversation(tenant, mailbox, t, match, known)
@@ -470,6 +487,109 @@ class MailReader:
 
     def _service_domains(self, tenant: str) -> set[str]:
         return self.config.service_domains | set(self.store.ignored_domains(tenant))
+
+    def _lender_domains(self, tenant: str) -> set[str]:
+        return self.config.lender_domains | set(self.store.lender_domains(tenant))
+
+    def _not_company_domains(self, tenant: str) -> set[str]:
+        """Domains that never name a customer by looking like its name."""
+        return self._service_domains(tenant) | self._lender_domains(tenant)
+
+    def _note_left_out(self, tenant: str, mailbox: str, t: Thread, why: str) -> None:
+        if why not in LEFT_OUT_LISTED or self.store.queue(tenant).get(t.key) is not None:
+            return
+        outsiders = t.outsiders(self.config.internal_domains)
+        sender = next((m.sender for m in t.messages if m.sender.domain not in self.config.internal_domains),
+                      t.first.sender)
+        self.store.note_left_out(tenant, t.key, {
+            "key": t.key, "mailbox": mailbox, "thread_id": t.thread_id,
+            "subject": mask(t.meeting_title if t.is_meeting_notes else t.subject)[:200],
+            "from": sender.email, "from_name": sender.name, "reason": why,
+            "parties": [p.email for p in outsiders][:5], "messages": len(t.messages),
+            "last_at": _iso(t.last.date), "at": time.time()})
+
+    def _priority(self, tenant: str, t: Thread, match: Match | None) -> tuple[str, str | None]:
+        """"normal" — a person should place it; "low" — shown under Probably not needed:
+        a lender's mail naming no client, or one short note with no company and no files."""
+        if match is not None:
+            return "normal", None
+        doms = {p.domain for p in t.outsiders(self.config.internal_domains) if p.domain}
+        business = doms - PUBLIC_DOMAINS
+        files = sum(1 for m in t.messages for a in m.attachments if not a.inline) + sum(
+            len(m.links) for m in t.messages)
+        if business and business <= self._lender_domains(tenant) and not files:
+            return "low", "a lender's mail that names no client"
+        words = sum(len(m.text.split()) for m in t.messages)
+        if len(t.messages) == 1 and not files and words < 40:
+            return "low", "one short note, no company named, no files"
+        return "normal", None
+
+    def mark_lender(self, tenant: str, domain: str, *, by: str = "") -> int:
+        """A lender's domain: its mail naming no client moves to Probably not needed."""
+        domain = domain.strip().lower().lstrip("@")
+        if not domain or "." not in domain or domain in PUBLIC_DOMAINS or domain in self.config.internal_domains:
+            raise MailError("Give a lender's own domain, such as orixindia.com.")
+        self.store.lender_domains(tenant)[domain] = {"by": by, "at": time.time()}
+        moved = 0
+        for e in self.store.queue(tenant).values():
+            doms = {str(p.get("email") or "").rsplit("@", 1)[-1].lower() for p in e.get("parties") or []}
+            if (domain in doms and not e.get("suggested") and not e.get("files")
+                    and doms - PUBLIC_DOMAINS <= self._lender_domains(tenant)):
+                e["priority"], e["why_low"] = "low", "a lender's mail that names no client"
+                moved += 1
+        self.store.save()
+        return moved
+
+    def left_out_list(self, tenant: str, *, mailbox: str | None = None) -> list[dict[str, Any]]:
+        rows = [dict(e) for e in self.store.left_out(tenant).values()
+                if mailbox is None or mailbox in (e.get("mailboxes") or [e.get("mailbox")])]
+        rows.sort(key=lambda e: e.get("last_at") or "", reverse=True)
+        return rows
+
+    async def rescue(self, tenant: str, key: str, *, by: str = "") -> dict[str, Any]:
+        """A left-out conversation that matters: it goes to the review queue (Needs you)
+        for a person to place on its company."""
+        entry = self.store.left_out(tenant).get(key)
+        if entry is None:
+            raise MailError("That conversation is no longer in the Left out list.")
+        rec = self.store.mailbox(tenant, entry["mailbox"])
+        if rec is None:
+            raise MailError("The mailbox it came from is no longer read.")
+        try:
+            access = await self._access(rec)
+        except TokenDeadError as exc:
+            raise MailError(f"The mailbox can no longer be opened ({exc}).") from None
+        t = parse_thread(await self.google.thread(access, entry["thread_id"]))
+        if t is None:
+            raise MailError("The conversation could not be read again from Gmail.")
+        firms = await self._firms(tenant)
+        match = match_thread(t, firms, self.config.internal_domains, skip_domains=self._not_company_domains(tenant))
+        q = self._queue_entry(t, entry["mailbox"], match, tenant=tenant)
+        q.update({"priority": "normal", "why_low": None, "rescued_by": by})
+        self.store.enqueue(tenant, t.key, q)
+        self.store.left_out(tenant).pop(key, None)
+        self.store.save()
+        return q
+
+    def filed_list(self, tenant: str, *, mailbox: str | None = None, days: int = 30) -> list[dict[str, Any]]:
+        """What the reader filed by itself, newest first: for a person to spot-check."""
+        cutoff = time.time() - days * 86400
+        rows = []
+        for key, c in self.store.tenant(tenant).get("conversations", {}).items():
+            if not c.get("entity_id") or float(c.get("filed_at") or 0) < cutoff:
+                continue
+            if mailbox is not None and mailbox not in (c.get("mailboxes") or []):
+                continue
+            if str(c.get("matched_on") or "").startswith("attached by"):
+                continue                     # placed by a person, not by the reader
+            rows.append({"key": key, "entity_id": c["entity_id"], "entity_name": c.get("entity_name"),
+                         "subject": c.get("subject"), "kind": c.get("kind") or "email",
+                         "matched_on": c.get("matched_on"), "filed_at": c.get("filed_at"),
+                         "last_at": c.get("last_at"), "messages": c.get("messages"),
+                         "mailboxes": c.get("mailboxes") or [], "signal": c.get("signal"),
+                         "interaction_ids": c.get("interaction_ids") or []})
+        rows.sort(key=lambda r: r.get("filed_at") or 0, reverse=True)
+        return rows
 
     def _from_service(self, tenant: str, outsiders: list[Any]) -> bool:
         """Every outside party is a service provider (or a personal address next to
@@ -540,15 +660,16 @@ class MailReader:
         if known is not None or attachments_only:
             self._skip(stats, "meeting already filed" if known else "not filed")
             return
-        match = match_thread(t, firms, self.config.internal_domains, skip_domains=self._service_domains(tenant))
+        match = match_thread(t, firms, self.config.internal_domains, skip_domains=self._not_company_domains(tenant))
         weak = match is None or match.confidence < self.config.min_confidence
         if weak and not meeting_outsiders(t, self.config.internal_domains):
             # No outside invitee and no company in the title: an internal meeting.
             self._skip(stats, "internal meeting notes")
+            self._note_left_out(tenant, mailbox, t, "internal meeting notes")
             return
         if weak:
             if self.store.queue(tenant).get(t.key) is None:
-                self.store.enqueue(tenant, t.key, self._queue_entry(t, mailbox, match))
+                self.store.enqueue(tenant, t.key, self._queue_entry(t, mailbox, match, tenant=tenant))
                 stats["queued"] += 1
             return
         assert match is not None
@@ -792,7 +913,8 @@ class MailReader:
                 ab["done"] = True
                 break
 
-    def _queue_entry(self, t: Thread, mailbox: str, match: Match | None) -> dict[str, Any]:
+    def _queue_entry(self, t: Thread, mailbox: str, match: Match | None, *,
+                     tenant: str | None = None) -> dict[str, Any]:
         outsiders = (meeting_outsiders(t, self.config.internal_domains) if t.is_meeting_notes
                      else t.outsiders(self.config.internal_domains))
         return {
@@ -805,6 +927,10 @@ class MailReader:
             "text": mask(t.text(4000)),
             "suggested": ({"entity_id": match.firm.id, "name": match.firm.name,
                            "confidence": match.confidence, "how": match.how} if match else None),
+            "files": sum(1 for m in t.messages for a in m.attachments if not a.inline)
+            + sum(len(m.links) for m in t.messages),
+            **dict(zip(("priority", "why_low"), self._priority(tenant, t, match) if tenant else ("normal", None),
+                       strict=True)),
             "queued_at": time.time(),
         }
 
@@ -885,6 +1011,7 @@ class MailReader:
             "interaction_ids": [*(known or {}).get("interaction_ids", []), row.get("id")],
             "filed_at": time.time(), "mailboxes": sorted({*((known or {}).get("mailboxes") or []), mailbox}),
             "signal": note.get("signal"), "matched_on": match.how,
+            "subject": mask(t.meeting_title if meeting else t.subject)[:200], "last_at": _iso(last.date),
         }
         if meeting:
             record["kind"] = "meeting"
@@ -961,7 +1088,7 @@ class MailReader:
             for tenant in self.tenants:
                 now = time.time()
                 due = [e for e, r in self.store.mailboxes(tenant).items()
-                       if _due(r, now, self.config.interval_s)]
+                       if _due(r, now, self.config.interval_s, self.store.tenant(tenant).get("reading_schedule"))]
                 for email in due:
                     with contextlib.suppress(Exception):
                         await self.run_mailbox(tenant, email)

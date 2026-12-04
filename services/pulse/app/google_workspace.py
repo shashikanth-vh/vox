@@ -162,11 +162,14 @@ async def access_for(rec: dict[str, Any], *, open_token: Any, google: Any, works
     return await google.access_token(refresh)
 
 
-def due(rec: dict[str, Any], now: float, interval_s: int) -> bool:
-    """A mailbox is read every interval. One whose permission failed waits for its
-    person to reconnect; a Workspace one is tried again every 6 hours (the admin may
-    have fixed the delegation in Google Admin since)."""
+def due(rec: dict[str, Any], now: float, interval_s: int, schedule: dict[str, Any] | None = None) -> bool:
+    """Is this mailbox or Drive due for a read? On the firm's reading schedule (every N
+    hours, or daily at set times; see app.reading_schedule). One whose permission failed
+    waits for its person to reconnect; a Workspace one is tried again every 6 hours (the
+    admin may have fixed the delegation in Google Admin since)."""
+    from app.reading_schedule import is_due
+
     since = now - float(rec.get("last_run") or 0)
     if rec.get("status") == "reconnect":
         return rec.get("auth") == "workspace" and since >= max(interval_s, 6 * 3600)
-    return since >= interval_s
+    return is_due(rec, now, schedule, interval_s)

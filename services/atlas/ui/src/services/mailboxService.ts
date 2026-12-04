@@ -36,6 +36,8 @@ export interface MailboxStatus {
   last_run?: number | null;
   last_ok?: number | null;
   reading?: boolean;
+  schedule?: string;          // "every 4 hours", "daily at 09:00 (IST)"
+  next_run?: number | null;
   backfill?: { done: boolean; pages: number; threads: number };
   counts?: { seen: number; filed: number; queued: number; errors: number; skipped: Record<string, number>;
     documents?: Record<string, number> };
@@ -56,6 +58,26 @@ export interface QueueItem {
   excerpt: string;
   suggested: { entity_id: string; name: string; confidence: number; how: string } | null;
   queued_at: number;
+  kind?: 'email' | 'meeting';
+  files?: number;
+  /** "low": shown under Probably not needed (a lender's mail naming no client, a one-line note). */
+  priority?: 'normal' | 'low';
+  why_low?: string | null;
+  rescued_by?: string;
+}
+
+/** A conversation the reader left out (kept 30 days): subject, sender and why. */
+export interface LeftOutItem {
+  key: string; mailbox: string; mailboxes: string[]; thread_id: string; subject: string;
+  from: string; from_name?: string; reason: string; parties: string[]; messages: number;
+  last_at: string; at: number;
+}
+
+/** A conversation the reader filed by itself, for spot-checks. */
+export interface FiledItem {
+  key: string; entity_id: string; entity_name?: string; subject?: string | null; kind: string;
+  matched_on?: string; filed_at?: number; last_at?: string | null; messages?: number;
+  mailboxes: string[]; signal?: string | null; interaction_ids: string[];
 }
 
 export interface Coverage {
@@ -92,6 +114,10 @@ export const mailboxService = {
     call<{ ok: boolean; interaction_id: string; subject_type: string }>(
       () => mail.post('/queue/attach', { key, entity_id: entityId, add_domain: addDomain })),
   ignore: (key: string) => call<{ ok: boolean; ignored: boolean }>(() => mail.post('/queue/ignore', { key })),
+  leftOut: () => call<{ items: LeftOutItem[]; total: number; by_reason: Record<string, number> }>(() => mail.get('/left-out')),
+  rescue: (key: string) => call<{ ok: boolean }>(() => mail.post('/left-out/rescue', { key })),
+  filed: (days = 30) => call<{ items: FiledItem[]; total: number }>(() => mail.get('/filed', { params: { days } })),
+  markLender: (domain: string) => call<{ ok: boolean; moved: number }>(() => mail.post('/queue/lender-domain', { domain })),
   ignoreDomain: (domain: string) => call<{ ok: boolean; dequeued: number }>(() => mail.post('/queue/ignore-domain', { domain })),
   ignoredDomains: () => call<{ built_in: string[]; chosen: { domain: string; by?: string; at?: number }[] }>(
     () => mail.get('/ignored-domains')),
@@ -147,6 +173,8 @@ export interface DriveStatus {
   last_run?: number | null;
   last_ok?: number | null;
   reading?: boolean;
+  schedule?: string;
+  next_run?: number | null;
   waiting?: number;
   folders?: { seen: number; mapped: number; waiting: number };
   counts?: { files: number; errors: number; documents: Record<string, number>; skipped: Record<string, number> };
@@ -219,8 +247,13 @@ export interface WorkspaceStatus {
   mail_enabled: boolean;
   drive_enabled: boolean;
   engine: string;
+  schedule?: ReadingSchedule | null;
+  schedule_text?: string;
+  every_hours?: number[];
   people: WorkspacePerson[];
 }
+
+export type ReadingSchedule = { mode: 'every'; hours: number } | { mode: 'daily'; times: string[]; tz?: string };
 
 export interface WorkspaceCheck { email: string; gmail: { ok: boolean; message?: string }; drive: { ok: boolean; message?: string } }
 
@@ -237,4 +270,6 @@ export const workspaceService = {
     call<DriveStatus>(() => ws.post('/drive/remove-folder', { email, id })),
   stopDrive: (email: string) => call<{ ok: boolean; stopped: boolean }>(() => ws.post('/drive/remove', { email })),
   readNow: (email: string) => call<{ ok: boolean; started: string[] }>(() => ws.post('/read-now', { email })),
+  setSchedule: (s: ReadingSchedule | { mode: 'default' }) =>
+    call<{ ok: boolean; schedule: ReadingSchedule | null; schedule_text: string }>(() => ws.post('/schedule', s)),
 };

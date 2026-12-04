@@ -8,7 +8,7 @@ import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { employeesService } from '../../services/employeesService';
 import {
-  docSummary, when, workspaceService, type WorkspaceCheck, type WorkspacePerson,
+  docSummary, when, workspaceService, type ReadingSchedule, type WorkspaceCheck, type WorkspacePerson,
 } from '../../services/mailboxService';
 import type { Employee } from './employee.types';
 
@@ -192,6 +192,11 @@ export default function WorkspaceReadingDialog({ onClose }: { onClose: () => voi
           </Box>
         )}
 
+        {ws && <ScheduleBox current={ws.schedule ?? null} text={ws.schedule_text || 'every hour'}
+          hours={ws.every_hours || [1, 2, 4, 6, 12, 24]}
+          onSaved={(t) => { setMsg({ sev: 'success', text: `Mailboxes and Drives are now read ${t}.` }); void refetch(); }}
+          onError={(t) => setMsg({ sev: 'error', text: t })} />}
+
         {msg && <Alert severity={msg.sev} sx={{ mb: 1.5, fontSize: 12.5 }} onClose={() => setMsg(null)}>{msg.text}</Alert>}
         {loadErr && <Alert severity="error" sx={{ mb: 1.5 }}>{loadErr}</Alert>}
 
@@ -341,5 +346,50 @@ function MailCell({ m }: { m?: WorkspacePerson['mail'] }) {
       </Typography>
       {m.error && <Typography sx={{ fontSize: 11.5, color: 'error.main' }}>{m.error}</Typography>}
     </Stack>
+  );
+}
+
+
+/** When everyone's mailbox and Drive are read: every N hours, or daily at set times (IST).
+ *  One setting for the whole firm; a mailbox still reading its history catches up hourly. */
+function ScheduleBox({ current, text, hours, onSaved, onError }: {
+  current: ReadingSchedule | null; text: string; hours: number[];
+  onSaved: (text: string) => void; onError: (text: string) => void;
+}) {
+  const [mode, setMode] = useState<'every' | 'daily'>(current?.mode === 'daily' ? 'daily' : 'every');
+  const [every, setEvery] = useState<number>(current?.mode === 'every' ? current.hours : 1);
+  const [times, setTimes] = useState<string>(current?.mode === 'daily' ? current.times.join(', ') : '09:00, 18:00');
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    setBusy(true);
+    const r = await workspaceService.setSchedule(mode === 'every'
+      ? (every === 1 ? { mode: 'default' } : { mode: 'every', hours: every })
+      : { mode: 'daily', times: times.split(/[\s,]+/).filter(Boolean) });
+    setBusy(false);
+    if (!r.ok) onError(r.error || 'The schedule was not saved.'); else onSaved(r.data!.schedule_text);
+  };
+  return (
+    <Box sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 1.5, p: 1.5, mb: 2 }}>
+      <Typography sx={{ fontSize: 13, fontWeight: 600 }}>Reading schedule — for everyone</Typography>
+      <Typography sx={{ fontSize: 12.5, color: 'text.secondary', mb: 1 }}>
+        Now: <b>{text}</b>. Applies to every mailbox and Drive, whoever connected them. A mailbox still reading its history
+        catches up every hour until it is done; “Read now” always works.
+      </Typography>
+      <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap" useFlexGap>
+        <TextField select size="small" label="Read" value={mode} onChange={(e) => setMode(e.target.value as 'every' | 'daily')} sx={{ width: 170 }}>
+          <MenuItem value="every">Every few hours</MenuItem>
+          <MenuItem value="daily">Daily at set times</MenuItem>
+        </TextField>
+        {mode === 'every' ? (
+          <TextField select size="small" label="Every" value={every} onChange={(e) => setEvery(Number(e.target.value))} sx={{ width: 150 }}>
+            {hours.map((h) => <MenuItem key={h} value={h}>{h === 1 ? '1 hour' : h === 24 ? '24 hours' : `${h} hours`}</MenuItem>)}
+          </TextField>
+        ) : (
+          <TextField size="small" label="Times (IST, 24-hour)" value={times} onChange={(e) => setTimes(e.target.value)}
+            placeholder="09:00, 18:00" helperText="Up to six, comma-separated" sx={{ width: 240 }} />
+        )}
+        <Button size="small" variant="contained" disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save schedule'}</Button>
+      </Stack>
+    </Box>
   );
 }

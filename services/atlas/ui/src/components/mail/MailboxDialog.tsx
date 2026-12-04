@@ -120,6 +120,11 @@ export default function MailboxDialog({ open, onClose }: { open: boolean; onClos
               </Typography>
             )}
             {st.error && <Alert severity="error" sx={{ fontSize: 12.5 }}>{st.error}</Alert>}
+            {st.schedule && (
+              <Typography sx={{ fontSize: 12.5, color: 'text.secondary' }}>
+                Read {st.schedule}{st.next_run ? ` · next ${when(st.next_run)}` : ''} (set by your admin for everyone).
+              </Typography>
+            )}
             <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 1 }}>
               {[['Last read', when(st.last_run)], ['Last success', when(st.last_ok)],
                 ['Conversations seen', String(counts?.seen ?? 0)], ['Filed', String(counts?.filed ?? 0)],

@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react';
-import { Alert, Autocomplete, Box, Button, Checkbox, Chip, FormControlLabel, Paper, Snackbar, Stack, Tooltip,
+import { Alert, Autocomplete, Box, Button, Checkbox, Chip, FormControlLabel, Paper, Snackbar, Stack, Tooltip, Accordion, AccordionSummary, AccordionDetails, Tabs, Tab,
   TextField, Typography } from '@mui/material';
+import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../../auth/AuthContext';
 import { entitiesService } from '../../services/entitiesService';
-import { driveService, mailboxService, type DriveFolder, type FetchItem, type QueueItem } from '../../services/mailboxService';
+import { driveService, mailboxService, type DriveFolder, type FetchItem, type FiledItem, type LeftOutItem, type QueueItem } from '../../services/mailboxService';
 import { tokens } from '../../theme';
 
 // Personal mail providers: a domain here says nothing about who the sender works for.
@@ -22,7 +23,7 @@ const day = (iso: string) => (iso ? iso.slice(0, 10) : '');
  * itself, or ignores the conversation for good. Each person sees their own
  * mailbox's items; Admin and Management see everyone's.
  */
-export default function MailQueue() {
+function NeedsYou() {
   const { user } = useAuth();
   const qc = useQueryClient();
   const oversees = (user.roles as string[]).some((r) => r === 'Admin' || r === 'Management');
@@ -97,6 +98,15 @@ export default function MailQueue() {
     void qc.invalidateQueries({ queryKey: ['mailbox', 'queue'] });
   };
 
+  const markLender = async (domain: string) => {
+    setBusy(`@${domain}`);
+    const r = await mailboxService.markLender(domain);
+    setBusy(null);
+    if (!r.ok) { setToast({ sev: 'error', msg: r.error || 'Could not mark the lender.' }); return; }
+    setToast({ sev: 'success', msg: `@${domain} is a lender: ${r.data?.moved ?? 0} conversation(s) naming no client moved to Probably not needed.` });
+    void qc.invalidateQueries({ queryKey: ['mailbox', 'queue'] });
+  };
+
   const items = queue || [];
   // The domains most of the queue comes from: one click clears an office landlord or a
   // data vendor's notices. Personal addresses (gmail.com …) are never offered.
@@ -108,34 +118,9 @@ export default function MailQueue() {
   const topDomains = Object.entries(items.reduce<Record<string, number>>((acc, it) => {
     const d = domainOf(it); if (d) acc[d] = (acc[d] || 0) + 1; return acc;
   }, {})).filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1]).slice(0, 15);
-  return (
-    <Box>
-      <DriveFolders companies={companies} byId={byId} oversees={oversees}
-        onToast={(t) => setToast(t)} />
-      <FetchList oversees={oversees} onToast={(t) => setToast(t)} />
-      <Typography sx={{ fontSize: 13, color: tokens.muted, mb: 1 }}>
-        Conversations from connected mailboxes that could not be placed on a company. Pick the company and file it;
-        with <b>remember the domain</b> ticked, the next mail from that address files by itself.
-        {oversees ? ' You see every mailbox’s queue.' : ' You see your own mailbox’s queue.'}
-      </Typography>
-      {topDomains.length > 0 && (
-        <GroupPanel
-          title="Several conversations from one sender's domain"
-          help={'Decide once for the whole domain. File all puts every conversation from it on the company and remembers '
-            + 'the domain, so the next mail files by itself. Ignore all is for service providers (office, cards, data '
-            + 'vendors) — mail from them that names a company is still filed.'}
-          groups={topDomains.map(([d, n]) => ({ key: d, label: `@${d}`, count: n }))}
-          companies={companies} busy={busy}
-          fileLabel="File all on this company"
-          onFile={(g, p) => void fileDomain(g.key, p)}
-          onIgnore={(g) => void ignoreDomain(g.key, g.count)} />
-      )}
-      {error && <Alert severity="error" sx={{ fontSize: 12.5, mb: 1 }}>{String((error as Error).message)}</Alert>}
-      {!isLoading && items.length === 0 && (
-        <Typography sx={{ fontSize: 13, color: tokens.muted }}>Nothing waiting. Conversations the reader can place go straight to the timelines.</Typography>
-      )}
-      <Stack spacing={1}>
-        {items.map((it) => {
+  const main = items.filter((it) => it.priority !== 'low');
+  const low = items.filter((it) => it.priority === 'low');
+  const renderCard = (it: QueueItem) => {
           const p = pickFor(it);
           return (
             <Paper key={it.key} variant="outlined" sx={{ p: 1.5, borderRadius: 2 }}>
@@ -150,6 +135,7 @@ export default function MailQueue() {
                 With {it.parties.map((x) => x.name ? `${x.name} <${x.email}>` : x.email).join(', ') || 'an outside party'}
               </Typography>
               <Typography sx={{ fontSize: 12.75, mt: 0.75, fontStyle: 'italic' }}>“{it.excerpt}”</Typography>
+              {it.why_low && <Typography sx={{ fontSize: 12, color: tokens.muted, mt: 0.5 }}>Why it is here: {it.why_low}.</Typography>}
               {it.suggested && (
                 <Chip size="small" sx={{ mt: 0.75 }} variant="outlined" color="primary"
                   label={`Reader's guess: ${it.suggested.name} (${Math.round(it.suggested.confidence * 100)}%, ${it.suggested.how})`} />
@@ -175,8 +161,48 @@ export default function MailQueue() {
               </Stack>
             </Paper>
           );
-        })}
+  };
+  return (
+    <Box>
+      <DriveFolders companies={companies} byId={byId} oversees={oversees}
+        onToast={(t) => setToast(t)} />
+      <FetchList oversees={oversees} onToast={(t) => setToast(t)} />
+      <Typography sx={{ fontSize: 13, color: tokens.muted, mb: 1 }}>
+        Conversations from connected mailboxes that could not be placed on a company. Pick the company and file it;
+        with <b>remember the domain</b> ticked, the next mail from that address files by itself.
+        {oversees ? ' You see every mailbox’s queue.' : ' You see your own mailbox’s queue.'}
+      </Typography>
+      {topDomains.length > 0 && (
+        <GroupPanel
+          title="Several conversations from one sender's domain"
+          help={'Decide once for the whole domain. File all puts every conversation from it on the company and remembers '
+            + 'the domain, so the next mail files by itself. Ignore all is for service providers (office, cards, data '
+            + 'vendors) — mail from them that names a company is still filed.'}
+          groups={topDomains.map(([d, n]) => ({ key: d, label: `@${d}`, count: n }))}
+          companies={companies} busy={busy}
+          fileLabel="File all on this company"
+          onFile={(g, p) => void fileDomain(g.key, p)}
+          onIgnore={(g) => void ignoreDomain(g.key, g.count)}
+          onLender={(g) => void markLender(g.key)} />
+      )}
+      {error && <Alert severity="error" sx={{ fontSize: 12.5, mb: 1 }}>{String((error as Error).message)}</Alert>}
+      {!isLoading && main.length === 0 && (
+        <Typography sx={{ fontSize: 13, color: tokens.muted }}>Nothing waiting. Conversations the reader can place go straight to the timelines.</Typography>
+      )}
+      <Stack spacing={1}>
+        {main.map(renderCard)}
       </Stack>
+      {low.length > 0 && (
+        <Accordion disableGutters variant="outlined" sx={{ mt: 1.5, borderRadius: 2, '&:before': { display: 'none' } }}>
+          <AccordionSummary expandIcon={<ExpandMoreIcon />}>
+            <Typography sx={{ fontSize: 13.5, fontWeight: 600 }}>
+              Probably not needed ({low.length})
+              <span style={{ fontWeight: 400, color: tokens.muted }}> — lenders' mail that names no client, one-line notes with no company or files</span>
+            </Typography>
+          </AccordionSummary>
+          <AccordionDetails><Stack spacing={1}>{low.map(renderCard)}</Stack></AccordionDetails>
+        </Accordion>
+      )}
       <Snackbar open={!!toast} autoHideDuration={5000} onClose={() => setToast(null)} anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}>
         <Alert severity={toast?.sev || 'success'} onClose={() => setToast(null)} sx={{ fontSize: 12.5 }}>{toast?.msg}</Alert>
       </Snackbar>
@@ -363,11 +389,12 @@ function FetchList({ oversees, onToast }: {
 
 /** One row per group (a sender's domain, a Drive folder): pick the company once and
  *  apply it to everything in the group, or ignore the group. */
-function GroupPanel({ title, help, groups, companies, busy, fileLabel, onFile, onIgnore }: {
+function GroupPanel({ title, help, groups, companies, busy, fileLabel, onFile, onIgnore, onLender }: {
   title: string; help: string; groups: { key: string; label: string; count: number }[];
   companies: Pick[]; busy: string | null; fileLabel: string;
   onFile: (g: { key: string; count: number }, p: Pick) => void;
   onIgnore: (g: { key: string; count: number }) => void;
+  onLender?: (g: { key: string; count: number }) => void;
 }) {
   const [picks, setPicks] = useState<Record<string, Pick | null>>({});
   return (
@@ -390,11 +417,132 @@ function GroupPanel({ title, help, groups, companies, busy, fileLabel, onFile, o
               <Button size="small" variant="contained" disabled={!p || !!busy} onClick={() => p && onFile(g, p)}>
                 {on ? 'Working…' : fileLabel}
               </Button>
+              {onLender && (
+                <Tooltip title="A lender or financier: its mail that names no client moves to Probably not needed">
+                  <span><Button size="small" color="inherit" disabled={!!busy} onClick={() => onLender(g)}>Lender</Button></span>
+                </Tooltip>
+              )}
               <Button size="small" color="inherit" disabled={!!busy} onClick={() => onIgnore(g)}>Ignore all</Button>
             </Stack>
           );
         })}
       </Stack>
     </Paper>
+  );
+}
+
+
+/**
+ * Tools → Mail review queue, in three views. **Needs you** is the only list that waits on
+ * a person (and the only one counted); **Filed by PRISM** and **Left out** are there to
+ * look at when you want to check the reader's work.
+ */
+export default function MailQueue() {
+  const [tab, setTab] = useState<'needs' | 'filed' | 'left'>('needs');
+  return (
+    <Box>
+      <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ mb: 1.5, borderBottom: 1, borderColor: 'divider' }}>
+        <Tab value="needs" label="Needs you" />
+        <Tab value="filed" label="Filed by PRISM" />
+        <Tab value="left" label="Left out" />
+      </Tabs>
+      {tab === 'needs' && <NeedsYou />}
+      {tab === 'filed' && <FiledByPrism />}
+      {tab === 'left' && <LeftOut />}
+    </Box>
+  );
+}
+
+function FiledByPrism() {
+  const { data, isLoading, error } = useQuery({
+    queryKey: ['mailbox', 'filed'],
+    queryFn: async () => { const r = await mailboxService.filed(30); if (!r.ok) throw new Error(r.error); return r.data!; },
+    staleTime: 60_000,
+  });
+  const [q, setQ] = useState('');
+  const rows = (data?.items || []).filter((r) => !q || `${r.entity_name} ${r.subject} ${r.matched_on}`.toLowerCase().includes(q.toLowerCase()));
+  return (
+    <Box>
+      <Typography sx={{ fontSize: 13, color: tokens.muted, mb: 1 }}>
+        Conversations and meetings the reader placed on a company by itself in the last 30 days, with why it chose the
+        company. Nothing here waits for you — look through it when you want to check the reader. A wrong one: open the
+        company's timeline and move or remove the interaction.
+      </Typography>
+      <TextField size="small" placeholder="Search company, subject or reason" value={q} onChange={(e) => setQ(e.target.value)} sx={{ mb: 1, minWidth: 320 }} />
+      {error && <Alert severity="error" sx={{ fontSize: 12.5 }}>{String((error as Error).message)}</Alert>}
+      {!isLoading && rows.length === 0 && <Typography sx={{ fontSize: 13, color: tokens.muted }}>Nothing filed in this period.</Typography>}
+      <Stack spacing={0.75}>
+        {rows.slice(0, 500).map((r: FiledItem) => (
+          <Paper key={r.key} variant="outlined" sx={{ p: 1.1, borderRadius: 1.5 }}>
+            <Stack direction="row" spacing={1} alignItems="baseline" flexWrap="wrap" useFlexGap>
+              <Typography sx={{ fontSize: 13.5, fontWeight: 600 }}>{r.entity_name || 'Company'}</Typography>
+              <Typography sx={{ fontSize: 13 }}>{r.kind === 'meeting' ? '📅 ' : ''}{r.subject || '(subject not kept for filings before release 383)'}</Typography>
+              {r.signal && r.signal !== 'NONE' && <Chip size="small" label={r.signal} color={r.signal === 'RED' ? 'error' : r.signal === 'AMBER' ? 'warning' : 'success'} variant="outlined" />}
+            </Stack>
+            <Typography sx={{ fontSize: 12, color: tokens.muted }}>
+              {r.last_at ? `${day(r.last_at)} · ` : ''}{r.messages ?? '?'} message(s) · matched on {r.matched_on || '—'} · {r.mailboxes.join(', ')}
+            </Typography>
+          </Paper>
+        ))}
+      </Stack>
+    </Box>
+  );
+}
+
+function LeftOut() {
+  const qc = useQueryClient();
+  const [reason, setReason] = useState<string>('');
+  const [busy, setBusy] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ sev: 'success' | 'error'; msg: string } | null>(null);
+  const { data, isLoading, error } = useQuery({
+    queryKey: ['mailbox', 'left-out'],
+    queryFn: async () => { const r = await mailboxService.leftOut(); if (!r.ok) throw new Error(r.error); return r.data!; },
+    staleTime: 60_000,
+  });
+  const rescue = async (it: LeftOutItem) => {
+    setBusy(it.key);
+    const r = await mailboxService.rescue(it.key);
+    setBusy(null);
+    if (!r.ok) { setToast({ sev: 'error', msg: r.error || 'Could not send it to review.' }); return; }
+    setToast({ sev: 'success', msg: `“${it.subject}” is now under Needs you.` });
+    void qc.invalidateQueries({ queryKey: ['mailbox'] });
+  };
+  const by = Object.entries(data?.by_reason || {}).sort((a, b) => b[1] - a[1]);
+  const rows = (data?.items || []).filter((r) => !reason || r.reason === reason);
+  return (
+    <Box>
+      <Typography sx={{ fontSize: 13, color: tokens.muted, mb: 1 }}>
+        What the reader left out in the last 30 days, and why — subject and sender only. Colleagues' internal mail and
+        Private/HR labels are never listed. If one matters, send it to <b>Needs you</b> and place it on its company.
+      </Typography>
+      <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap sx={{ mb: 1 }}>
+        <Chip size="small" label={`All · ${data?.total ?? 0}`} color={reason ? 'default' : 'primary'} onClick={() => setReason('')} />
+        {by.map(([k, n]) => (
+          <Chip key={k} size="small" label={`${k} · ${n}`} color={reason === k ? 'primary' : 'default'} onClick={() => setReason(k)} />
+        ))}
+      </Stack>
+      {error && <Alert severity="error" sx={{ fontSize: 12.5 }}>{String((error as Error).message)}</Alert>}
+      {!isLoading && rows.length === 0 && <Typography sx={{ fontSize: 13, color: tokens.muted }}>Nothing left out in this period.</Typography>}
+      <Stack spacing={0.75}>
+        {rows.slice(0, 500).map((r) => (
+          <Paper key={r.key} variant="outlined" sx={{ p: 1.1, borderRadius: 1.5 }}>
+            <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+              <Box sx={{ flex: 1, minWidth: 240 }}>
+                <Typography sx={{ fontSize: 13.5, fontWeight: 600 }}>{r.subject || '(no subject)'}</Typography>
+                <Typography sx={{ fontSize: 12, color: tokens.muted }}>
+                  {r.from_name ? `${r.from_name} <${r.from}>` : r.from} · {day(r.last_at)} · {r.reason} · {r.mailboxes.join(', ')}
+                </Typography>
+              </Box>
+              <Button size="small" disabled={busy === r.key} onClick={() => void rescue(r)}>
+                {busy === r.key ? 'Sending…' : 'This one matters'}
+              </Button>
+            </Stack>
+          </Paper>
+        ))}
+      </Stack>
+      <Snackbar open={!!toast} autoHideDuration={5000} onClose={() => setToast(null)} anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}>
+        <Alert severity={toast?.sev || 'success'} onClose={() => setToast(null)} sx={{ fontSize: 12.5 }}>{toast?.msg}</Alert>
+      </Snackbar>
+    </Box>
   );
 }

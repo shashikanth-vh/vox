@@ -36,6 +36,8 @@ from app.docs.classify import keep_reason, section_for
 from app.drive.google import EXPORTS, FOLDER, SCOPE, SHORTCUT, GoogleDrive, folder_id_from, version_of
 from app.google_workspace import Workspace, WorkspaceDeniedError, access_for
 from app.google_workspace import due as _due
+from app.reading_schedule import describe as describe_schedule
+from app.reading_schedule import next_run
 from app.mail.google import GoogleError, GoogleMail, TokenDeadError
 from app.mail.match import _CORP_RX, Firm, Match, _norm, _short_names
 from app.mail.store import MailStore
@@ -338,6 +340,9 @@ class DriveReader:
         out["reading"] = f"{tenant}:{email.lower()}" in self.running
         out["waiting"] = sum(1 for e in self._sec(tenant, "drive_queue").values()
                              if e.get("owner") == email.lower())
+        sched = self.store.tenant(tenant).get("reading_schedule")
+        out["schedule"] = describe_schedule(sched, self.config.interval_s)
+        out["next_run"] = next_run(rec, time.time(), sched, self.config.interval_s)
         return out
 
     def coverage(self, tenant: str) -> list[dict[str, Any]]:
@@ -583,7 +588,9 @@ class DriveReader:
                 "item_key": f"drive:{item['id']}", "account": owner,
                 "section": section_for(fname, hints),
                 "meta": {"path": where, "link": item.get("webViewLink"),
-                         "date": item.get("modifiedTime"), "drive": owner}}, folders=hints)
+                         "date": item.get("modifiedTime"), "drive": owner,
+                         # the team's own customer folder: on file without review
+                         "team_folder": True}}, folders=hints)
             outcomes = [str(a.get("outcome") or "new") for a in answers]
             for o in outcomes:
                 stats["documents"][o] = stats["documents"].get(o, 0) + 1
@@ -635,7 +642,7 @@ class DriveReader:
             for tenant in self.tenants:
                 now = time.time()
                 due = [e for e, r in list(self.drives(tenant).items())
-                       if _due(r, now, self.config.interval_s)]
+                       if _due(r, now, self.config.interval_s, self.store.tenant(tenant).get("reading_schedule"))]
                 for email in due:
                     with contextlib.suppress(Exception):
                         await self.run_drive(tenant, email)

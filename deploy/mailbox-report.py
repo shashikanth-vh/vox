@@ -73,7 +73,8 @@ DOCUMENTS = """
 SELECT coalesce(e.display_name, e.legal_name, '(company not found)') AS company, e.code,
        s.kind, s.name AS source_name, s.outcome, s.seen_at, s.meta AS source_meta,
        d.title, d.section, d.status, d.original_filename, d.size_bytes,
-       (d.deleted_at IS NOT NULL) AS removed, d.verified_by, d.verified_at
+       (d.deleted_at IS NOT NULL) AS removed, d.verified_by, d.verified_at,
+       d.meta->>'review' AS review_flag
   FROM document_sources s
   JOIN documents d ON d.id = s.document_id
   LEFT JOIN entities e ON e.id = coalesce(s.entity_id, d.entity_id)
@@ -98,6 +99,8 @@ def review_state(d: dict[str, Any]) -> str:
     if d.get("removed"):
         return "Removed"
     st = d.get("status") or ""
+    if st not in ("Verified", "Rejected", "Superseded") and d.get("review_flag") == "team-drive":
+        return "On file (team Drive)"
     return {"Verified": "Accepted", "Rejected": "Rejected",
             "Superseded": "Replaced by a newer version"}.get(st, "Needs review")
 
@@ -170,6 +173,11 @@ def build(email: str, since: str, inter: list[dict], docs: list[dict], store: di
     live_docs = [d for d in docs if d.get("outcome") in ("new", "version")]
     linked = [d for d in docs if d.get("outcome") == "duplicate"]
     pending_docs = [d for d in live_docs if review_state(d) == "Needs review"]
+    team_docs = [d for d in live_docs if review_state(d) == "On file (team Drive)"]
+    low_q = [q for q in queue if q.get("priority") == "low"]
+    queue = [q for q in queue if q.get("priority") != "low"]
+    left = [x for t in store.values() if isinstance(t, dict)
+            for x in (t.get("left_out") or {}).values() if email in (x.get("mailboxes") or [x.get("mailbox")])]
     companies = sorted({i["company"] for i in inter} | {d["company"] for d in docs})
 
     summary = [
@@ -177,6 +185,8 @@ def build(email: str, since: str, inter: list[dict], docs: list[dict], store: di
         f"across {len({i['company'] for i in inter})} companies",
         f"{len(live_docs)} document(s) filed in Data Registers ({len(linked)} more were already on file "
         f"and only linked)",
+        f"On file from the team's Drive (no review needed): {len(team_docs)}; probably-not-needed mail: "
+        f"{len(low_q)}; left out (last 30 days): {len(left)}",
         f"Waiting for a person: {len(queue)} conversation(s)/meeting(s) in the Mail review queue, "
         f"{len(dqueue)} Drive folder(s)/file(s), {len(fetch)} link(s) PRISM could not open, "
         f"{len(pending_docs)} filed document(s) marked Needs review",
@@ -193,9 +203,11 @@ def build(email: str, since: str, inter: list[dict], docs: list[dict], store: di
     tiles = [("Conversations logged", len(mails)), ("Meetings logged", len(meetings)),
              ("Documents filed", len(live_docs)), ("Already on file", len(linked)),
              ("Mail waiting", len(queue)), ("Drive waiting", len(dqueue)),
-             ("Links to fetch", len(fetch)), ("Docs needing review", len(pending_docs))]
+             ("Links to fetch", len(fetch)), ("Docs needing review", len(pending_docs)),
+             ("On file, team Drive", len(team_docs)), ("Probably not needed", len(low_q)),
+             ("Left out (30 days)", len(left))]
     parts.append('<div class="tiles">' + "".join(
-        f'<div class="tile{" warn" if i >= 4 and n else ""}"><b>{n}</b><span>{e(t)}</span></div>'
+        f'<div class="tile{" warn" if 4 <= i <= 7 and n else ""}"><b>{n}</b><span>{e(t)}</span></div>'
         for i, (t, n) in enumerate(tiles)) + "</div>")
 
     # connection state
@@ -243,6 +255,12 @@ def build(email: str, since: str, inter: list[dict], docs: list[dict], store: di
          ", ".join(p.get("email") or "" for p in q.get("parties") or [])[:200],
          (f"{q['suggested']['name']} ({q['suggested'].get('how')})" if q.get("suggested") else "none")]
         for q in sorted(queue, key=lambda q: q.get("last_at") or "", reverse=True)]))
+    if low_q:
+        parts.append(f"<h3>Probably not needed ({len(low_q)}) — lenders' mail naming no client, one-line notes</h3>")
+        parts.append(table(["Last message", "Subject", "Outside parties", "Why"], [
+            [ts(q.get("last_at")), q.get("subject"),
+             ", ".join(p.get("email") or "" for p in q.get("parties") or [])[:200], q.get("why_low")]
+            for q in sorted(low_q, key=lambda q: q.get("last_at") or "", reverse=True)]))
     parts.append("<h3>Drive folders and files waiting</h3>")
     parts.append(table(["What", "Path", "PRISM's guess", "Link"], [
         ["File" if q.get("kind") == "file" else "Folder", q.get("path") or q.get("name"),

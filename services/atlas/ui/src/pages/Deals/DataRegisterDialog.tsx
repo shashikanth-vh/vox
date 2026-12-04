@@ -6,7 +6,7 @@ import FileUploadOutlinedIcon from '@mui/icons-material/FileUploadOutlined';
 import CreateNewFolderOutlinedIcon from '@mui/icons-material/CreateNewFolderOutlined';
 import AddIcon from '@mui/icons-material/Add';
 import MoreVertIcon from '@mui/icons-material/MoreVert';
-import { REQ_DOCS, documentsService } from '../../services/documentsService';
+import { REQ_DOCS, documentsService, needsReview } from '../../services/documentsService';
 import type { DocEntry, DocIndex } from '../../services/documentsService';
 import { clientsService } from '../../services/clientsService';
 import { api, errText } from '../../api/http';
@@ -48,7 +48,8 @@ function ReviewPill({ e, req }: { e?: DocEntry; req: boolean }) {
     !e ? (req ? ['Missing', tokens.bad, tokens.badBg] : ['Optional', tokens.muted, tokens.paper])
       : e.status === 'Verified' ? ['Accepted', tokens.ok, tokens.okBg]
         : e.status === 'Rejected' ? ['Rejected', tokens.bad, tokens.badBg]
-          : ['Needs review', '#8A5D0F', '#FBEFD5'];
+          : e.review === 'team-drive' ? ['On file · team Drive', tokens.ink, tokens.paper]
+            : ['Needs review', '#8A5D0F', '#FBEFD5'];
   return (
     <Box component="span" sx={{ display: 'inline-block', px: 1.1, py: 0.3, borderRadius: 1.2, fontSize: 11.5, fontWeight: 600,
       color: fg, bgcolor: bg, whiteSpace: 'nowrap' }}>{label}</Box>
@@ -219,7 +220,7 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
   };
   /** Files in a folder still waiting for a reviewer (not accepted, not rejected). */
   const pendingIn = (sec: string): DocEntry[] =>
-    Object.values(docs[sec] || {}).filter((e) => !!e.id && e.status !== 'Verified' && e.status !== 'Rejected');
+    Object.values(docs[sec] || {}).filter(needsReview);
   const acceptAll = async (sec: string, title: string) => {
     const ids = pendingIn(sec).map((e) => e.id!) ;
     if (!ids.length) return;

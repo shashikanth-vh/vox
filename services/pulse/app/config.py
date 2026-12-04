@@ -148,6 +148,13 @@ class Settings(BaseSettings):
     # (office space, expense cards, data vendors, credit-bureau OTPs). Mail from them
     # that names a company is still filed. People add more from the queue
     # ("Ignore everything from this domain").
+    # Lenders and financiers: their mail that names no client is shown under "Probably
+    # not needed" instead of the main review list; their domain never names a company.
+    mail_lender_domains: str = ("orixindia.com,ckersfinance.in,northernarc.com,icici.bank.in,icicibank.com,"
+                                "recur.club,jiocredit.in,ahcapital.in,kotak.com,esafbank.com,oxyzo.in,"
+                                "indusind.com,suchfin.com,finnup.in,poonawallafincorp.com,getvantage.co,"
+                                "tatacapital.com,godrejcapital.com,axisfinance.in,hdfcbank.com,sbi.co.in,"
+                                "aubank.in,bajajfinserv.in,abfl.adityabirlacapital.com,credlix.com")
     mail_service_domains: str = ("questoffices.com,zaggle.info,privatecircle.co.in,transunionapps.com,"
                                  "transunion.com,scoreme.in,probe42.in,tracxn.com")
     # ---- The Drive reader (opt-in per person) --------------------------------------
@@ -284,7 +291,8 @@ class Settings(BaseSettings):
             engine_concurrency=self.mail_engine_concurrency, attachments=self.mail_attachments,
             attachment_backfill_threads=self.mail_attachment_backfill_threads,
             links=self.mail_links, exclude_subjects=self.mail_exclude_subjects,
-            service_domains={d.strip().lower() for d in self.mail_service_domains.split(",") if d.strip()})
+            service_domains={d.strip().lower() for d in self.mail_service_domains.split(",") if d.strip()},
+            lender_domains={d.strip().lower() for d in self.mail_lender_domains.split(",") if d.strip()})
 
     def drive_config(self):  # noqa: ANN201 - the reader's own dataclass, imported lazily
         from app.drive.reader import DriveConfig

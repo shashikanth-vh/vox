@@ -124,6 +124,12 @@ async def ingest_document(
                              outcome=outcome, meta=meta or None)
         session.add(src)
         await _note_source(doc, kind, account, filename, meta, actor)
+        if kind == "drive" and meta.get("team_folder") and doc.status in ("On File", "Pending"):
+            # A file in the team's own customer folder is the team's filing: on file,
+            # not waiting for review (it can still be accepted or rejected).
+            m = dict(doc.meta or {})
+            m.setdefault("review", "team-drive")
+            doc.meta = m
         await session.flush()
         await session.refresh(doc)          # server-side updated_at / version, for the answer
         return {"outcome": outcome, "document": doc, "source_id": src.id}

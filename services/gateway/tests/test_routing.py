@@ -88,6 +88,8 @@ def test_capability_routes_map_to_operations():
     assert operation_for("POST", "/pulse/v1/mail/queue/attach") == "log_interaction"
     assert operation_for("POST", "/pulse/v1/mail/queue/ignore") == "log_interaction"
     assert operation_for("POST", "/pulse/v1/mail/queue/ignore-domain") == "log_interaction"
+    assert operation_for("POST", "/pulse/v1/mail/queue/lender-domain") == "log_interaction"
+    assert operation_for("POST", "/pulse/v1/mail/left-out/rescue") == "log_interaction"
     assert operation_for("POST", "/pulse/v1/mail/ignored-domains/remove") == "log_interaction"
     assert operation_for("GET", "/pulse/v1/mail/coverage") == "edit_employee"
     assert operation_for("GET", "/pulse/v1/mail/me") is None

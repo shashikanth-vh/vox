@@ -40,6 +40,7 @@ from fastapi import Depends, FastAPI, Header, Query, Request
 from fastapi.responses import ORJSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from app import reading_schedule as rsched
 from app.config import Settings, get_settings
 from app.docs.fetch import DriveLinkFetcher
 from app.drive import reader as driver
@@ -1193,7 +1194,9 @@ def create_app() -> FastAPI:
         reader: mailr.MailReader = request.app.state.mail_reader
         chosen = reader.store.ignored_domains(tenant)
         return {"ok": True, "built_in": sorted(reader.config.service_domains),
-                "chosen": [{"domain": d, **v} for d, v in sorted(chosen.items())]}
+                "chosen": [{"domain": d, **v} for d, v in sorted(chosen.items())],
+                "lenders_built_in": sorted(reader.config.lender_domains),
+                "lenders_chosen": [{"domain": d, **v} for d, v in sorted(reader.store.lender_domains(tenant).items())]}
 
     @app.post("/v1/mail/ignored-domains/remove", tags=["Mailbox"],
               summary="Stop leaving out a domain someone chose to ignore")
@@ -1204,8 +1207,75 @@ def create_app() -> FastAPI:
         email, _ = _caller(request)
         if not email:
             return ORJSONResponse(status_code=401, content={"ok": False, "message": "Sign in first."})
-        return {"ok": True, "removed": request.app.state.mail_reader.unignore_domain(
-            tenant, str(payload.get("domain") or ""))}
+        reader = request.app.state.mail_reader
+        d = str(payload.get("domain") or "").strip().lower().lstrip("@")
+        lender = reader.store.lender_domains(tenant).pop(d, None) is not None
+        if lender:
+            reader.store.save()
+        return {"ok": True, "removed": reader.unignore_domain(tenant, d) or lender}
+
+    @app.post("/v1/mail/queue/lender-domain", tags=["Mailbox"],
+              summary="Mark a lender's domain: its mail naming no client is shown under Probably not needed")
+    async def mail_lender_domain(payload: dict, request: Request, tenant: str = Depends(tenant_of),
+                                 x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        email, _ = _caller(request)
+        if not email:
+            return ORJSONResponse(status_code=401, content={"ok": False, "message": "Sign in first."})
+        try:
+            n = request.app.state.mail_reader.mark_lender(tenant, str(payload.get("domain") or ""), by=email)
+        except mailr.MailError as exc:
+            return _mail_refused(exc)
+        return {"ok": True, "moved": n}
+
+    @app.get("/v1/mail/left-out", tags=["Mailbox"],
+             summary="Conversations the reader left out (last 30 days): subject, sender and why")
+    async def mail_left_out(request: Request, tenant: str = Depends(tenant_of),
+                            x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        email, roles = _caller(request)
+        if not email:
+            return ORJSONResponse(status_code=401, content={"ok": False, "message": "Sign in first."})
+        rows = request.app.state.mail_reader.left_out_list(tenant, mailbox=None if _oversees(roles) else email)
+        by: dict[str, int] = {}
+        for r in rows:
+            by[r["reason"]] = by.get(r["reason"], 0) + 1
+        return {"items": rows[:1000], "total": len(rows), "by_reason": by}
+
+    @app.post("/v1/mail/left-out/rescue", tags=["Mailbox"],
+              summary="A left-out conversation that matters: send it to the review queue")
+    async def mail_rescue(payload: dict, request: Request, tenant: str = Depends(tenant_of),
+                          x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        email, roles = _caller(request)
+        if not email:
+            return ORJSONResponse(status_code=401, content={"ok": False, "message": "Sign in first."})
+        reader: mailr.MailReader = request.app.state.mail_reader
+        key = str(payload.get("key") or "")
+        entry = reader.store.left_out(tenant).get(key)
+        if entry is not None and email not in (entry.get("mailboxes") or []) and not _oversees(roles):
+            return ORJSONResponse(status_code=403, content={"ok": False, "message": "Not your mailbox's conversation."})
+        try:
+            q = await reader.rescue(tenant, key, by=email)
+        except (GoogleError, mailr.MailError) as exc:
+            return _mail_refused(exc)
+        return {"ok": True, "queued": {k: v for k, v in q.items() if k != "text"}}
+
+    @app.get("/v1/mail/filed", tags=["Mailbox"],
+             summary="What the reader filed by itself (last 30 days), for spot-checks")
+    async def mail_filed(request: Request, tenant: str = Depends(tenant_of), days: int = 30,
+                         x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        email, roles = _caller(request)
+        if not email:
+            return ORJSONResponse(status_code=401, content={"ok": False, "message": "Sign in first."})
+        rows = request.app.state.mail_reader.filed_list(
+            tenant, mailbox=None if _oversees(roles) else email, days=max(1, min(int(days), 365)))
+        return {"items": rows[:1000], "total": len(rows)}
 
     @app.get("/v1/mail/coverage", tags=["Mailbox"], summary="Admin: every connected mailbox and its state")
     async def mail_coverage(request: Request, tenant: str = Depends(tenant_of),
@@ -1299,9 +1369,36 @@ def create_app() -> FastAPI:
         _, refused = _admin(request)
         if refused:
             return refused
+        sched = app.state.mail_store.tenant(tenant).get("reading_schedule")
         return {"ok": True, **app.state.workspace.setup(), "mail_enabled": settings.mail_enabled,
                 "drive_enabled": settings.drive_enabled, "engine": app.state.mail_extractor.engine,
-                "people": _ws_people(tenant)}
+                "schedule": sched, "schedule_text": rsched.describe(sched, settings.mail_interval_s),
+                "every_hours": list(rsched.EVERY_HOURS), "people": _ws_people(tenant)}
+
+    @app.post("/v1/workspace/schedule", tags=["Workspace"],
+              summary="Admin: when mailboxes and Drives are read (every N hours, or daily at set times)")
+    async def workspace_schedule(payload: dict, request: Request, tenant: str = Depends(tenant_of),
+                                 x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        """``{"mode": "every", "hours": 4}`` or ``{"mode": "daily", "times": ["09:00", "18:00"]}``
+        (India time unless ``tz``), or ``{"mode": "default"}`` for every hour."""
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        by, refused = _admin(request)
+        if refused:
+            return refused
+        t = app.state.mail_store.tenant(tenant)
+        if str(payload.get("mode") or "") == "default":
+            t.pop("reading_schedule", None)
+            sched = None
+        else:
+            try:
+                sched = rsched.clean(payload)
+            except rsched.ScheduleError as exc:
+                return ORJSONResponse(status_code=422, content={"ok": False, "message": str(exc)})
+            t["reading_schedule"] = {**sched, "by": by, "at": time.time()}
+        app.state.mail_store.save()
+        log.info("pulse_reading_schedule_set", extra={"tenant": tenant, "by": by, "schedule": sched})
+        return {"ok": True, "schedule": sched, "schedule_text": rsched.describe(sched, settings.mail_interval_s)}
 
     @app.post("/v1/workspace/check", tags=["Workspace"],
               summary="Admin: does Google Admin allow PRISM to read this person's Gmail and Drive?")

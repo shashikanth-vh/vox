@@ -72,6 +72,46 @@ An interaction dated before a lead's last touch adds history only: the lead's
 last-interaction date and next action are updated by an interaction at or after the
 last touch, never rewound by a backfill.
 
+## Review in three views, and the reading schedule (release 383)
+
+**Tools → Mail review queue** has three tabs. Only the first waits on a person, and
+only it is counted:
+
+- **Needs you** — mail the reader could not place that looks like business (a likely
+  company, a business domain, files or links, a real exchange); Drive folders and files
+  waiting (grouped by folder); links to fetch. Below it, collapsed, **Probably not
+  needed**: a lender's mail that names no client, and one short note (under 40 words)
+  with no company and no files. Built-in lender domains: `PULSE_MAIL_LENDER_DOMAINS`
+  (Orix, CKers, Northern Arc, ICICI, Recur, Jio Credit, AH Capital, Kotak, …); the
+  **Lender** button on a sender-domain row adds one. A lender's domain never names a
+  company by looking like its name.
+- **Filed by PRISM** — what the reader placed by itself in the last 30 days, with why
+  it chose the company (domain, contact, look-alike domain, first word, name in
+  subject…). For spot-checks; nothing waits.
+- **Left out** — what the reader left out in the last 30 days, by reason, with
+  subject and sender only (never the text; colleagues' internal mail and Private/HR
+  labels are never listed). **This one matters** sends it to Needs you.
+
+**Documents from the team's own Drive** (customer folders in the Drive folders people
+or the admin chose — Progressed Deals, Client and related…) are **On file · team
+Drive**: in the Data Register, not counted as needing review, and can still be accepted
+or rejected. Files from outside parties (e-mail attachments, Drive links in e-mails)
+wait for review as before. Migration 0033 marks the ones filed before 383.
+
+**Nothing is doubled when more people connect.** A conversation is one item however
+many mailboxes hold it (its Message-ID): one filing, one queue entry, one Left out row
+naming every mailbox. Gemini notes: one meeting per title and day. Attachments: one per
+message part. Drive: one per file id, and a waiting folder is one item whoever's Drive
+reached it. The Register keeps one copy per company of the same bytes (linked as
+another source). The activity report counts each under the first mailbox that filed it.
+
+**Reading schedule (firm-wide).** Employees → Mail & Drive reading → *Reading schedule*:
+every 1, 2, 4, 6, 12 or 24 hours, or daily at up to six times (IST, e.g. 09:00, 18:00).
+Admin and Management only; it applies to every mailbox and Drive, whoever connected
+them. A mailbox still reading its history (or owed conversations) is read hourly until
+it has caught up; *Read now* always works. Each person's dialog shows the schedule and
+the next read.
+
 ## Keeping the review lists short (release 381)
 
 **Mail review queue.** A conversation reaches the queue only when no rule places it

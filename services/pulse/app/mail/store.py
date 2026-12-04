@@ -27,6 +27,7 @@ log = logging.getLogger("pulse.mail")
 QUEUE_MAX = 2000               # per tenant; oldest entries fall off first
 CONVERSATION_MEMORY_MAX = 50_000
 ATTACHMENT_MEMORY_MAX = 200_000  # attachment refs already handed to the Register
+LEFT_OUT_MAX = 5000            # per tenant: conversations left out, kept 30 days
 
 
 class MailStoreError(RuntimeError):
@@ -221,6 +222,41 @@ class MailStore:
         still filed; only mail that names none is left out."""
         with self._lock:
             return self.tenant(tenant).setdefault("ignored_domains", {})
+
+    def lender_domains(self, tenant: str) -> dict[str, Any]:
+        """Lenders' and financiers' domains a person marked: their mail that names no
+        client waits under *Probably not needed*, and their domain never names a company."""
+        with self._lock:
+            return self.tenant(tenant).setdefault("lender_domains", {})
+
+    def left_out(self, tenant: str) -> dict[str, Any]:
+        """Conversations the reader left out, for 30 days: subject, sender and why —
+        never the text. One entry per conversation, however many mailboxes hold it."""
+        with self._lock:
+            return self.tenant(tenant).setdefault("left_out", {})
+
+    def note_left_out(self, tenant: str, key: str, entry: dict[str, Any], *, keep: int = LEFT_OUT_MAX) -> None:
+        with self._lock:
+            lo = self.left_out(tenant)
+            known = lo.get(key)
+            if known is not None:
+                boxes = set(known.get("mailboxes") or [known.get("mailbox")]) | {entry.get("mailbox")}
+                known.update({k: v for k, v in entry.items() if k not in ("mailbox", "at")})
+                known["mailboxes"] = sorted(b for b in boxes if b)
+                return
+            lo[key] = {**entry, "mailboxes": [entry.get("mailbox")]}
+            if len(lo) > keep:
+                for k in sorted(lo, key=lambda k: lo[k].get("at", 0))[: len(lo) - keep]:
+                    del lo[k]
+
+    def expire_left_out(self, tenant: str, days: int = 30) -> int:
+        cutoff = time.time() - days * 86400
+        with self._lock:
+            lo = self.left_out(tenant)
+            gone = [k for k, e in lo.items() if e.get("at", 0) < cutoff]
+            for k in gone:
+                del lo[k]
+            return len(gone)
 
     def is_ignored(self, tenant: str, key: str) -> bool:
         with self._lock:

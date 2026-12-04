@@ -6,6 +6,21 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Review only what needs a person.** Mail review queue in three tabs: *Needs you*
+  (counted), with lenders' mail naming no client and one-line notes collapsed under
+  *Probably not needed* (built-in lender domains, plus a **Lender** button); *Filed by
+  PRISM* (what the reader placed itself, with why — for spot-checks); *Left out* (last 30
+  days, by reason, subject and sender only, with **This one matters**). Documents from the
+  team's own Drive folders are *On file · team Drive*, not *Needs review* (migration 0033
+  marks those already filed); outside parties' files still wait for review. The activity
+  report shows the same split. Queued conversations are re-read once to get priorities.
+- **Firm-wide reading schedule.** Admin/Management set when every mailbox and Drive is
+  read: every 1/2/4/6/12/24 hours or daily at set times (IST). Catching-up mailboxes stay
+  hourly; Read now always works; each person sees the schedule and next read.
+- **No duplicates across people** is now covered by tests: two mailboxes holding the same
+  conversations give one filing, one queue item, one Left out row; two Drives reaching
+  the same folder give no second filing and no second waiting item.
+
 - **Decide once for a group in the review queues.** The Mail review queue lists the
   sender domains with two or more conversations waiting: pick the company and **File
   all on this company** (the domain is remembered, so later mail files itself), or

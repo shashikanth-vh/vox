@@ -170,3 +170,19 @@ async def test_a_reviewer_accepts_a_folder_of_found_files_at_once(client: AsyncC
     assert again["verified"] == 0 and again["skipped"][0]["why"] == "it is Verified"
     nobody = await client.post("/v1/documents/validate-bulk", json={"ids": [docs[0]["id"]]})
     assert nobody.status_code in (401, 403)
+
+
+async def test_the_teams_drive_filing_is_on_file_without_review(client: AsyncClient):
+    eid = await _entity(client)
+    team = (await _ingest(client, eid, b"%PDF team drive file", "DPR.pdf", kind="drive",
+                          ref="drive:T1:v1", item="drive:T1", meta={"path": "Clients/X", "team_folder": True}))
+    assert team["document"]["meta"]["review"] == "team-drive"
+    mail = (await _ingest(client, eid, b"%PDF from a customer", "KYC.pdf", kind="email", ref="email:m:1"))
+    assert "review" not in (mail["document"]["meta"] or {})
+    link = (await _ingest(client, eid, b"%PDF via a link", "CMA.pdf", kind="drive", ref="drive:L1:v1",
+                          meta={"via": "link in an e-mail", "link": "https://drive"}))
+    assert "review" not in (link["document"]["meta"] or {})
+    # the customer's file is later found in the team's Drive too: the team filed it
+    dup = (await _ingest(client, eid, b"%PDF from a customer", "KYC copy.pdf", kind="drive",
+                         ref="drive:T2:v1", meta={"path": "Clients/X/KYC", "team_folder": True}))
+    assert dup["outcome"] == "duplicate" and dup["document"]["meta"]["review"] == "team-drive"

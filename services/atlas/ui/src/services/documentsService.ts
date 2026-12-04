@@ -20,6 +20,8 @@ export interface DocEntry {
    * further source of the same bytes here instead of filing a copy.
    */
   sources?: DocSource[];
+  /** "team-drive": filed from the team's own Drive folder — on file, not waiting for review. */
+  review?: string;
   /** Mock mode only: a data: URI kept in the session. */
   data?: string; inline?: boolean;
 }
@@ -74,6 +76,7 @@ function toEntry(r: any): DocEntry {
     verifiedBy: r.verified_by ?? null,
     checksum: r.checksum || undefined,
     sources: Array.isArray(r.meta?.sources) ? r.meta.sources : undefined,
+    review: typeof r.meta?.review === 'string' ? r.meta.review : undefined,
   };
 }
 
@@ -291,3 +294,8 @@ export const documentsService = {
     return { ok: true };
   },
 };
+
+/** Waiting for a person: on file but neither accepted nor rejected, and not the team's
+ *  own Drive filing (which is on file without review). */
+export const needsReview = (e?: DocEntry): boolean =>
+  !!e?.id && e.status !== 'Verified' && e.status !== 'Rejected' && e.review !== 'team-drive';

@@ -95,7 +95,8 @@ _RAW: list[tuple[str, str, str]] = [
     # mailbox, and PULSE checks the identity headers itself. Placing a queued
     # conversation on a company files an interaction, so it takes that gate; the
     # coverage page is the Employees master's concern.
-    ("POST",   r"^/pulse/v1/mail/queue/(attach|ignore|ignore-domain)$", "log_interaction"),
+    ("POST",   r"^/pulse/v1/mail/queue/(attach|ignore|ignore-domain|lender-domain)$", "log_interaction"),
+    ("POST",   r"^/pulse/v1/mail/left-out/rescue$", "log_interaction"),
     ("POST",   r"^/pulse/v1/mail/ignored-domains/remove$", "log_interaction"),
     ("GET",    r"^/pulse/v1/mail/coverage$", "edit_employee"),
     # The Drive reader, the same way: a person's own connection is theirs to manage
