@@ -72,6 +72,39 @@ An interaction dated before a lead's last touch adds history only: the lead's
 last-interaction date and next action are updated by an interaction at or after the
 last touch, never rewound by a backfill.
 
+## Keeping the review lists short (release 381)
+
+**Mail review queue.** A conversation reaches the queue only when no rule places it
+and it is not obviously a service provider's:
+
+- *Placed by itself now:* a sender's domain that looks like exactly one company's
+  name or code (`inframat.in` → Inframat Alloys — the domain is then added to the
+  company, so later mail files at once), and a company's distinctive first word in the
+  subject ("Draft Head of Terms - Lithina") when no other company starts with that
+  word and the word is not a common one (Green, Solar, Shree…). Two companies' words in
+  one subject stay a guess for a person.
+- *Left out (counted, never queued):* one-time passwords and verification codes,
+  vendor feeds ("MCA Daily Highlights", "Weekly Recap", "Information update you
+  requested … is complete"), and mail naming no company from a **service domain**:
+  `PULSE_MAIL_SERVICE_DOMAINS` (default questoffices.com, zaggle.info,
+  privatecircle.co.in, transunionapps.com, transunion.com, scoreme.in, probe42.in,
+  tracxn.com) plus any domain someone chose in the queue with **Ignore all from
+  @domain** (the queue's top shows the domains most of it comes from). Mail from those
+  domains that names a company is still filed. Undo: `/v1/mail/ignored-domains/remove`.
+- After deploying 381 every mailbox reads its queued conversations again once, so the
+  new rules apply to what already waits (a few passes for a long queue).
+
+On Prateek's queue of 4 Dec (383 waiting) these rules would have placed 104, left out
+167 as service mail, and left about 112 — mostly lenders' mail that names no client
+(Orix, CKers, Northern Arc, ICICI…) and clients not yet in PRISM.
+
+**Documents needing review.** In a company's Data Register each folder shows how many
+files wait, and **Accept all needing review** accepts the folder's waiting files in one
+go (the same checks as one by one: not a file you uploaded, not already decided; each
+acceptance is audited). More of the team's folder names now choose the Data Register
+folder (Stock Statement, Work Order, LOA, PO, TDS, PAS filing, SLD, GA layout, PVsyst,
+property papers, net worth, computation…).
+
 ## Google Workspace: an admin chooses whose mail is read
 
 Release 380. Instead of each person clicking *Connect my mailbox*, an Admin or

@@ -87,6 +87,8 @@ def test_capability_routes_map_to_operations():
     # the Employees master's; a person's own connection is theirs to manage.
     assert operation_for("POST", "/pulse/v1/mail/queue/attach") == "log_interaction"
     assert operation_for("POST", "/pulse/v1/mail/queue/ignore") == "log_interaction"
+    assert operation_for("POST", "/pulse/v1/mail/queue/ignore-domain") == "log_interaction"
+    assert operation_for("POST", "/pulse/v1/mail/ignored-domains/remove") == "log_interaction"
     assert operation_for("GET", "/pulse/v1/mail/coverage") == "edit_employee"
     assert operation_for("GET", "/pulse/v1/mail/me") is None
     assert operation_for("POST", "/pulse/v1/mail/connect") is None

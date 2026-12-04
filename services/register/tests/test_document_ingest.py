@@ -150,3 +150,23 @@ async def test_the_duplicates_report_lists_copies_filed_before_dedup(client: Asy
     assert {d["title"] for d in mine[0]["documents"]} == {"COI", "COI again"}
     analyst = {"X-User-Email": "a@evamfinance.com", "X-User-Roles": "Deal Analyst"}
     assert (await client.get("/v1/documents/duplicates", headers=analyst)).status_code == 403
+
+
+async def test_a_reviewer_accepts_a_folder_of_found_files_at_once(client: AsyncClient):
+    eid = await _entity(client)
+    docs = [(await _ingest(client, eid, f"%PDF stock statement {i}".encode(), f"Stock {i}.pdf",
+                           kind="drive", ref=f"drive:S{i}:v1", item=f"drive:S{i}", section="bank"))["document"]
+            for i in range(3)]
+    reviewer = {"X-User-Email": "prateek@evamfinance.com", "X-User-Roles": "Management"}
+    r = await client.post("/v1/documents/validate-bulk", headers=reviewer,
+                          json={"ids": [d["id"] for d in docs] + [str(uuid.uuid4())], "note": "checked folder"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["verified"] == 3 and body["skipped"] == [{"id": body["skipped"][0]["id"], "why": "not found"}]
+    states = {d["status"] for d in await _live(client, eid)}
+    assert states == {"Verified"}
+    again = (await client.post("/v1/documents/validate-bulk", headers=reviewer,
+                               json={"ids": [docs[0]["id"]]})).json()
+    assert again["verified"] == 0 and again["skipped"][0]["why"] == "it is Verified"
+    nobody = await client.post("/v1/documents/validate-bulk", json={"ids": [docs[0]["id"]]})
+    assert nobody.status_code in (401, 403)

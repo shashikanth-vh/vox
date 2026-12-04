@@ -32,7 +32,12 @@ _GENERATED_RX = re.compile(r"automatically generated|auto-?generated message|do 
                            r"this is a system generated", re.I)
 SERVICE_SUBJECT_RX = re.compile(r"\btrial\b.{0,20}\b(expir|end)|\byour trial\b|verify your (e-?mail|account)|"
                                 r"password reset|reset your password|\bwelcome to\b|\bsign[- ]?in alert|"
-                                r"security alert|\byour (order|receipt)\b|\bwebinar\b|\bnewsletter\b", re.I)
+                                r"security alert|\byour (order|receipt)\b|\bwebinar\b|\bnewsletter\b|"
+                                # one-time passwords and verification codes (CIBIL, Zaggle, …)
+                                r"\botp\b|one[- ]time password|verification code|e-?mail otp|"
+                                # data-vendor feeds and report-ready notices (PrivateCircle, Probe42, …)
+                                r"daily highlights|weekly recap|\bweekly digest\b|"
+                                r"information update you requested|your report is ready|\breport (is )?ready\b", re.I)
 # Google Meet's AI notes ("Notes by Gemini"): machine-sent, but the record of a meeting.
 # They are read as MEETINGS, not skipped as automated mail.
 MEETING_NOTES_SENDERS = {"gemini-notes@google.com", "meet-notes-noreply@google.com"}

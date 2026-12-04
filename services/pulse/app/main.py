@@ -1167,6 +1167,46 @@ def create_app() -> FastAPI:
                 "ok": False, "message": "Not your mailbox's conversation."})
         return {"ok": True, "ignored": reader.ignore(tenant, key)}
 
+    @app.post("/v1/mail/queue/ignore-domain", tags=["Mailbox"],
+              summary="Never queue mail that comes only from this domain and names no company")
+    async def mail_ignore_domain(payload: dict, request: Request, tenant: str = Depends(tenant_of),
+                                 x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        """``{"domain": "questoffices.com"}`` — an office landlord, a data vendor. Mail
+        from it that names a company is still filed. Undo: /v1/mail/ignored-domains/remove."""
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        email, _ = _caller(request)
+        if not email:
+            return ORJSONResponse(status_code=401, content={"ok": False, "message": "Sign in first."})
+        try:
+            n = request.app.state.mail_reader.ignore_domain(tenant, str(payload.get("domain") or ""), by=email)
+        except mailr.MailError as exc:
+            return _mail_refused(exc)
+        return {"ok": True, "dequeued": n}
+
+    @app.get("/v1/mail/ignored-domains", tags=["Mailbox"],
+             summary="Domains whose mail naming no company is left out (built-in and chosen)")
+    async def mail_ignored_domains(request: Request, tenant: str = Depends(tenant_of),
+                                   x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        reader: mailr.MailReader = request.app.state.mail_reader
+        chosen = reader.store.ignored_domains(tenant)
+        return {"ok": True, "built_in": sorted(reader.config.service_domains),
+                "chosen": [{"domain": d, **v} for d, v in sorted(chosen.items())]}
+
+    @app.post("/v1/mail/ignored-domains/remove", tags=["Mailbox"],
+              summary="Stop leaving out a domain someone chose to ignore")
+    async def mail_unignore_domain(payload: dict, request: Request, tenant: str = Depends(tenant_of),
+                                   x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        email, _ = _caller(request)
+        if not email:
+            return ORJSONResponse(status_code=401, content={"ok": False, "message": "Sign in first."})
+        return {"ok": True, "removed": request.app.state.mail_reader.unignore_domain(
+            tenant, str(payload.get("domain") or ""))}
+
     @app.get("/v1/mail/coverage", tags=["Mailbox"], summary="Admin: every connected mailbox and its state")
     async def mail_coverage(request: Request, tenant: str = Depends(tenant_of),
                             x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:

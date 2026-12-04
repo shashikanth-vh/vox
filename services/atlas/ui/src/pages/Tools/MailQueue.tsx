@@ -1,11 +1,15 @@
 import { useMemo, useState } from 'react';
-import { Alert, Autocomplete, Box, Button, Checkbox, Chip, FormControlLabel, Paper, Snackbar, Stack,
+import { Alert, Autocomplete, Box, Button, Checkbox, Chip, FormControlLabel, Paper, Snackbar, Stack, Tooltip,
   TextField, Typography } from '@mui/material';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../../auth/AuthContext';
 import { entitiesService } from '../../services/entitiesService';
 import { driveService, mailboxService, type DriveFolder, type FetchItem, type QueueItem } from '../../services/mailboxService';
 import { tokens } from '../../theme';
+
+// Personal mail providers: a domain here says nothing about who the sender works for.
+const PERSONAL = new Set(['gmail.com', 'googlemail.com', 'yahoo.com', 'yahoo.in', 'yahoo.co.in', 'outlook.com',
+  'hotmail.com', 'live.com', 'rediffmail.com', 'icloud.com', 'protonmail.com', 'proton.me', 'aol.com', 'msn.com', 'ymail.com']);
 
 type Pick = { entityId: string; label: string };
 
@@ -64,7 +68,28 @@ export default function MailQueue() {
     void qc.invalidateQueries({ queryKey: ['mailbox', 'queue'] });
   };
 
+  const ignoreDomain = async (domain: string, n: number) => {
+    if (!window.confirm(`Never queue mail again that comes only from @${domain} and names no company? `
+      + `${n} conversation${n === 1 ? '' : 's'} from it leave the queue now. Mail from ${domain} that names a company is still filed.`)) return;
+    setBusy(`@${domain}`);
+    const r = await mailboxService.ignoreDomain(domain);
+    setBusy(null);
+    if (!r.ok) { setToast({ sev: 'error', msg: r.error || 'Could not ignore the domain.' }); return; }
+    setToast({ sev: 'success', msg: `@${domain} ignored: ${r.data?.dequeued ?? 0} conversation(s) left the queue.` });
+    void qc.invalidateQueries({ queryKey: ['mailbox', 'queue'] });
+  };
+
   const items = queue || [];
+  // The domains most of the queue comes from: one click clears an office landlord or a
+  // data vendor's notices. Personal addresses (gmail.com …) are never offered.
+  const domainOf = (it: QueueItem): string | null => {
+    const d = it.parties.map((x) => (x.email.split('@')[1] || '').toLowerCase())
+      .find((x) => x && !PERSONAL.has(x));
+    return d || null;
+  };
+  const topDomains = Object.entries(items.reduce<Record<string, number>>((acc, it) => {
+    const d = domainOf(it); if (d) acc[d] = (acc[d] || 0) + 1; return acc;
+  }, {})).filter(([, n]) => n >= 3).sort((a, b) => b[1] - a[1]).slice(0, 8);
   return (
     <Box>
       <DriveFolders companies={companies} byId={byId} oversees={oversees}
@@ -75,6 +100,20 @@ export default function MailQueue() {
         with <b>remember the domain</b> ticked, the next mail from that address files by itself.
         {oversees ? ' You see every mailbox’s queue.' : ' You see your own mailbox’s queue.'}
       </Typography>
+      {topDomains.length > 0 && (
+        <Paper variant="outlined" sx={{ p: 1.25, mb: 1.25, borderRadius: 2 }}>
+          <Typography sx={{ fontSize: 12.5, color: tokens.muted, mb: 0.75 }}>
+            Most of the queue comes from these senders. If one is a service provider (office, card, data vendor) rather
+            than a client or lender, ignore it in one click — mail from it that names a company is still filed.
+          </Typography>
+          <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+            {topDomains.map(([d, n]) => (
+              <Chip key={d} size="small" variant="outlined" label={`@${d} · ${n}`} disabled={busy === `@${d}`}
+                onDelete={() => void ignoreDomain(d, n)} deleteIcon={<Tooltip title={`Ignore everything from @${d}`}><span style={{ fontSize: 11, padding: '0 6px' }}>Ignore all</span></Tooltip>} />
+            ))}
+          </Stack>
+        </Paper>
+      )}
       {error && <Alert severity="error" sx={{ fontSize: 12.5, mb: 1 }}>{String((error as Error).message)}</Alert>}
       {!isLoading && items.length === 0 && (
         <Typography sx={{ fontSize: 13, color: tokens.muted }}>Nothing waiting. Conversations the reader can place go straight to the timelines.</Typography>
@@ -111,6 +150,12 @@ export default function MailQueue() {
                   {busy === it.key ? 'Filing…' : 'File on this company'}
                 </Button>
                 <Button size="small" color="inherit" disabled={busy === it.key} onClick={() => ignore(it)}>Ignore</Button>
+                {domainOf(it) && (
+                  <Button size="small" color="inherit" disabled={!!busy}
+                    onClick={() => void ignoreDomain(domainOf(it)!, items.filter((x) => domainOf(x) === domainOf(it)).length)}>
+                    Ignore all from @{domainOf(it)}
+                  </Button>
+                )}
               </Stack>
             </Paper>
           );

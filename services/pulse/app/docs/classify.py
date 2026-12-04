@@ -17,25 +17,32 @@ import re
 # ("bank statement" before "statement", "gst return" before "gst").
 _RULES: list[tuple[str, str]] = [
     ("comp", r"gst ?returns?|gstr|cibil|crif|bureau|experian|equifax|"
-             r"statutory|compliance|epf|esic|tds return|roc filing"),
+             r"statutory|compliance|epf|esic|tds return|\btds\b|roc filing|tax ?documents?|pas ?filing|"
+             r"\bmca\b ?filings?"),
     ("bank", r"bank ?statement|statement of account|"
              r"\b(hdfc|icici|sbi|axis|kotak|idfc|indusind|federal|canara|pnb|rbl|yes|bob|"
              r"union|indian|boi|uco|idbi)\b.{0,30}\bstatements?\b|\bsoa\b|bank|sanction letter|sanction|"
              r"loan ?(agreement|statement|outstanding)|repayment|emi|overdraft|\bod\b|\bcc limit|"
-             r"cash credit|debt|borrowing|lender"),
+             r"cash credit|debt|borrowing|lender|stock ?statements?|stock_statement|drawing power|"
+             r"sanction|\bnoc\b|lien"),
     ("fin", r"financial|audited|audit report|balance ?sheet|\bbs\b|p ?& ?l|p ?and ?l|pnl|"
             r"profit|provisional|\bitr\b|income tax|26 ?as|cma|projection|forecast|"
-            r"\bmis\b|ledger|trial balance|valuation|revenue"),
+            r"\bmis\b|ledger|trial balance|valuation|revenue|net ?worth|\bnw\b|cash ?flows?|"
+            r"form 3c[abd]|tax audit|computation"),
     ("kyc", r"kyc|\bpan\b|aadha?ar|passport|voter|driving licen|certificate of incorporation|"
             r"\bcoi\b|incorporation|\bmoa\b|\baoa\b|memorandum|articles of association|"
             r"gst ?(certificate|registration|reg)|udyam|msme|shareholding|share ?holding|"
             r"cap ?table|director|promoter|board resolution|constitution|partnership deed|"
             r"llp agreement|\bdin\b"),
     ("proj", r"\bdpr\b|project report|project|technical|ppa|offtake|land|lease deed|"
-             r"environment|clearance|epc|engineering|site|capex|quotation|feasibility"),
+             r"environment|clearance|epc|engineering|site|capex|quotation|feasibility|\bsld\b|"
+             r"single line diagram|\bga\b ?layout|layout|pvsyst|approval letters?|property papers?|"
+             r"title deed|\bie\b ?report"),
     ("deal", r"term ?sheet|mandate|\bim\b|information memorandum|teaser|pitch|deck|\bnda|"
              r"credit notes?|credit appraisal|credit memo|\bcam\b|"
-             r"non.?disclosure|engagement letter|loi|letter of intent|agreement|proposal"),
+             r"non.?disclosure|engagement letter|loi|letter of intent|agreement|proposal|"
+             r"work ?orders?|\bloa\b|letter of award|purchase orders?|\bpo\b|order book|"
+             r"business details|\bipo\b|queries|query"),
 ]
 _COMPILED = [(k, re.compile(rx, re.I)) for k, rx in _RULES]
 

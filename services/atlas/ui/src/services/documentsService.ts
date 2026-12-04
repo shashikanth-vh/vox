@@ -196,6 +196,31 @@ export const documentsService = {
   },
 
   /**
+   * Accept many files at once (a folder of files PRISM found in mail and Drive). The
+   * register applies the same checks to each — a file the reviewer uploaded, or one not
+   * in a checkable state, is skipped with the reason; the rest are accepted.
+   */
+  async validateMany(ids: string[], by: string, code: string):
+  Promise<{ ok: boolean; verified: number; skipped: { id: string; why: string }[]; error?: string }> {
+    if (!USE_REAL_API) return { ok: true, verified: ids.length, skipped: [] };
+    let verified = 0;
+    const skipped: { id: string; why: string }[] = [];
+    try {
+      for (let i = 0; i < ids.length; i += 500) {
+        const r = await api.post<{ verified: number; skipped: { id: string; why: string }[] }>(
+          '/documents/validate-bulk', { ids: ids.slice(i, i + 500) });
+        verified += Number(r?.verified || 0);
+        skipped.push(...(r?.skipped || []));
+      }
+    } catch (e: any) {
+      return { ok: false, verified, skipped, error: errText(e?.response?.data)
+        || `The register refused the acceptance (HTTP ${e?.response?.status ?? '?'}).` };
+    }
+    writeAudit(by, `Documents accepted (${verified})`, code, '');
+    return { ok: true, verified, skipped };
+  },
+
+  /**
    * The stored bytes, as a download.
    *
    * Reported rather than thrown: a download that quietly does nothing is indistinguishable

@@ -144,6 +144,12 @@ class Settings(BaseSettings):
     # An extra regex of subjects never read, on top of the built-in exclusions
     # (Evam's fee records, multi-customer trackers, PRISM's own mail, calendar replies).
     mail_exclude_subjects: str = ""
+    # Service providers whose mail naming no company never goes to the review queue
+    # (office space, expense cards, data vendors, credit-bureau OTPs). Mail from them
+    # that names a company is still filed. People add more from the queue
+    # ("Ignore everything from this domain").
+    mail_service_domains: str = ("questoffices.com,zaggle.info,privatecircle.co.in,transunionapps.com,"
+                                 "transunion.com,scoreme.in,probe42.in,tracxn.com")
     # ---- The Drive reader (opt-in per person) --------------------------------------
     # Each analyst connects their Drive (read-only) and names the folder that holds a
     # folder per customer; every subfolder is matched to a company and its files are
@@ -277,7 +283,8 @@ class Settings(BaseSettings):
             min_confidence=self.mail_min_confidence, queue_days=self.mail_queue_days,
             engine_concurrency=self.mail_engine_concurrency, attachments=self.mail_attachments,
             attachment_backfill_threads=self.mail_attachment_backfill_threads,
-            links=self.mail_links, exclude_subjects=self.mail_exclude_subjects)
+            links=self.mail_links, exclude_subjects=self.mail_exclude_subjects,
+            service_domains={d.strip().lower() for d in self.mail_service_domains.split(",") if d.strip()})
 
     def drive_config(self):  # noqa: ANN201 - the reader's own dataclass, imported lazily
         from app.drive.reader import DriveConfig

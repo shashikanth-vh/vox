@@ -217,6 +217,24 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
     if (!r.ok) { setErr(r.error || 'The verification was refused.'); return; }
     reload();
   };
+  /** Files in a folder still waiting for a reviewer (not accepted, not rejected). */
+  const pendingIn = (sec: string): DocEntry[] =>
+    Object.values(docs[sec] || {}).filter((e) => !!e.id && e.status !== 'Verified' && e.status !== 'Rejected');
+  const acceptAll = async (sec: string, title: string) => {
+    const ids = pendingIn(sec).map((e) => e.id!) ;
+    if (!ids.length) return;
+    if (!confirm(`Accept all ${ids.length} file${ids.length === 1 ? '' : 's'} needing review in “${title}”? `
+      + 'Accepting says you have looked at them; a wrong one can still be rejected later.')) return;
+    setErr(''); setBusy(sec + '#accept');
+    const r = await documentsService.validateMany(ids, user.full, code);
+    setBusy('');
+    if (!r.ok) setErr(r.error || 'The acceptance was refused.');
+    else if (r.skipped.length) {
+      const why = [...new Set(r.skipped.map((x) => x.why))].join('; ');
+      setErr(`${r.verified} accepted; ${r.skipped.length} not accepted (${why}).`);
+    }
+    reload();
+  };
   const [ren, setRen] = useState<{ id: string; name: string } | null>(null);
   const [renBusy, setRenBusy] = useState(false);
   const renameSave = async () => {
@@ -277,6 +295,7 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
     const active = sel === k;
     // How many files the folder holds — every live file, extras and loose papers included.
     const n = Object.keys(docs[k] || {}).length;
+    const waiting = pendingIn(k).length;
     return (
       <Box key={k} component="button" type="button" onClick={() => setSel(k)}
         sx={{ all: 'unset', boxSizing: 'border-box', width: '100%', display: 'flex', alignItems: 'center', gap: 1.1,
@@ -286,6 +305,12 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
           '&:focus-visible': { outline: `2px solid ${tokens.teal}`, outlineOffset: -2 } }}>
         <FolderIcon sx={{ fontSize: 20, color: '#C99A2E' }} />
         <Box component="span" sx={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t}</Box>
+        {waiting > 0 && (
+          <Tooltip title={`${waiting} file${waiting === 1 ? '' : 's'} needing review`}>
+            <Box component="span" sx={{ fontSize: 11, fontWeight: 700, color: '#8A5D0F', bgcolor: '#FBEFD5',
+              borderRadius: 99, px: 0.8, py: 0.1 }}>{waiting}</Box>
+          </Tooltip>
+        )}
         <Tooltip title={`${n} file${n === 1 ? '' : 's'} uploaded`}>
           <Box component="span" sx={{ fontSize: 11.5, fontWeight: 700, color: n ? tokens.ink : tokens.muted,
             bgcolor: n ? tokens.paper : 'transparent', borderRadius: 99, px: 0.9, py: 0.1, minWidth: 22, textAlign: 'center' }}>{n}</Box>
@@ -411,6 +436,12 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
                       sx={{ fontSize: 13.5, px: 2, py: 0.8, borderRadius: 1.5, borderColor: tokens.teal, color: tokens.teal }}>
                       {busy === folder.k + '*' ? `Uploading${progress ? ' ' + progress : ''}…` : 'Upload'}
                     </Button>
+                    {pendingIn(folder.k).length > 0 && (
+                      <Button variant="outlined" disabled={!!busy} onClick={() => void acceptAll(folder.k, folder.t)}
+                        sx={{ fontSize: 13.5, px: 2, py: 0.8, borderRadius: 1.5, borderColor: tokens.ok, color: tokens.ok }}>
+                        {busy === folder.k + '#accept' ? 'Accepting…' : `Accept all needing review (${pendingIn(folder.k).length})`}
+                      </Button>
+                    )}
                     <Button variant="outlined" startIcon={<CreateNewFolderOutlinedIcon />}
                       onClick={() => setFolderDlg('')}
                       sx={{ fontSize: 13.5, px: 2, py: 0.8, borderRadius: 1.5, borderColor: tokens.line, color: tokens.ink }}>

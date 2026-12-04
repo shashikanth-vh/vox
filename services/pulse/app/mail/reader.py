@@ -17,7 +17,7 @@ import logging
 import re
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -40,6 +40,7 @@ log = logging.getLogger("pulse.mail")
 INTERACTION_TYPE = "Email / Written Correspondence"
 MEETING_TYPE = "Virtual Meeting / Video Call"      # Gemini's notes of a Google Meet meeting
 RETRY_PASSES = 3               # a thread that fails is tried on this many passes
+QUEUE_SWEEP = 381              # bump to have every mailbox re-check its queued conversations once
 FirmsFn = Callable[[str], Awaitable[list[Firm]]]
 SubjectFn = Callable[[str, str], Awaitable[tuple[str, str]]]
 FileFn = Callable[[str, str, dict[str, Any]], Awaitable[dict[str, Any]]]
@@ -64,6 +65,7 @@ class MailConfig:
     links: bool = True                   # fetch Drive links in filed conversations
     exclude_subjects: str = ""           # an extra regex: subjects never read
     attachment_backfill_threads: int = 300   # per pass, re-reading already-filed threads once
+    service_domains: set[str] = field(default_factory=set)   # vendors: unmatched mail is left out
 
 
 class MailError(RuntimeError):
@@ -239,6 +241,8 @@ class MailReader:
             access = await self._access(rec)
             firms = await self._firms(tenant)
             budget = self.config.max_threads_per_run
+            # 0. new matching rules: what waits in the queue is read again, once
+            self._sweep_queue(tenant, email, rec)
             # 1. what an earlier pass owes: threads it listed but did not reach, or
             #    could not finish (a refusal, retried up to RETRY_PASSES times) — first.
             retry = rec.setdefault("retry", {})
@@ -433,7 +437,7 @@ class MailReader:
             else:
                 self._skip(stats, "already filed")
             return
-        match = match_thread(t, firms, self.config.internal_domains)
+        match = match_thread(t, firms, self.config.internal_domains, skip_domains=self._service_domains(tenant))
         if known and known.get("entity_id"):
             # a conversation that grew: keep the company it was filed under
             firm = next((f for f in firms if f.id == known["entity_id"]), None)
@@ -451,13 +455,81 @@ class MailReader:
                 self._skip(stats, "service or marketing mail")
                 return
         if match is None or match.confidence < self.config.min_confidence:
+            if self._from_service(tenant, t.outsiders(self.config.internal_domains)):
+                # An office landlord, an expense card, a data vendor: names no company.
+                self._skip(stats, "service provider")
+                return
             if self.store.queue(tenant).get(key) is None:
                 self.store.enqueue(tenant, key, self._queue_entry(t, mailbox, match))
                 stats["queued"] += 1
             return
         await self.file_conversation(tenant, mailbox, t, match, known)
         stats["filed"] += 1
+        await self._learn_domain(tenant, match)
         await self._attachments_of(tenant, mailbox, access, t, key, match.firm, stats)
+
+    def _service_domains(self, tenant: str) -> set[str]:
+        return self.config.service_domains | set(self.store.ignored_domains(tenant))
+
+    def _from_service(self, tenant: str, outsiders: list[Any]) -> bool:
+        """Every outside party is a service provider (or a personal address next to
+        one): nothing here is a customer conversation."""
+        svc = self._service_domains(tenant)
+        doms = {p.domain for p in outsiders if p.domain}
+        return bool(doms & svc) and doms <= (svc | PUBLIC_DOMAINS)
+
+    async def _learn_domain(self, tenant: str, match: Match) -> None:
+        """Filed because the sender's domain looks like the company's name
+        (inframat.in → Inframat Alloys): the domain is added to the company, so the
+        next mail from it files at once."""
+        if not match.how.startswith("domain looks like") or self._add_domain is None:
+            return
+        domain = match.how.rsplit(" ", 1)[-1]
+        if domain and domain not in match.firm.domains:
+            with contextlib.suppress(Exception):
+                await self._add_domain(tenant, match.firm.id, domain)
+                match.firm.domains.append(domain)
+
+    def ignore_domain(self, tenant: str, domain: str, *, by: str = "") -> int:
+        """Never queue mail again that comes only from ``domain`` and names no company;
+        the conversations from it waiting now leave the queue. Returns how many left."""
+        domain = domain.strip().lower().lstrip("@")
+        if not domain or "." not in domain:
+            raise MailError("Give a domain such as questoffices.com.")
+        if domain in PUBLIC_DOMAINS or domain in self.config.internal_domains:
+            raise MailError(f"{domain} cannot be ignored: it is a personal-mail or the firm's own domain.")
+        self.store.ignored_domains(tenant)[domain] = {"by": by, "at": time.time()}
+        svc = self._service_domains(tenant)
+        q = self.store.queue(tenant)
+        gone = [k for k, e in q.items()
+                if (doms := {str(p.get("email") or "").rsplit("@", 1)[-1].lower() for p in e.get("parties") or []})
+                and domain in doms and doms <= (svc | PUBLIC_DOMAINS)]
+        for k in gone:
+            self.store.dequeue(tenant, k)
+        self.store.save()
+        log.info("pulse_mail_domain_ignored", extra={"tenant": tenant, "domain": domain, "by": by,
+                                                     "dequeued": len(gone)})
+        return len(gone)
+
+    def unignore_domain(self, tenant: str, domain: str) -> bool:
+        gone = self.store.ignored_domains(tenant).pop(domain.strip().lower().lstrip("@"), None) is not None
+        if gone:
+            self.store.save()
+        return gone
+
+    def _sweep_queue(self, tenant: str, email: str, rec: dict[str, Any]) -> None:
+        """Once per new set of matching rules: this mailbox's queued conversations are
+        read again (owed, first in the next passes), so what the new rules can place
+        is filed and what they leave out leaves the queue."""
+        if int(rec.get("queue_sweep") or 0) >= QUEUE_SWEEP:
+            return
+        retry = rec.setdefault("retry", {})
+        q = self.store.queue(tenant)
+        for k, e in list(q.items()):
+            if e.get("mailbox") == email and e.get("thread_id"):
+                retry.setdefault(str(e["thread_id"]), 0)
+                self.store.dequeue(tenant, k)
+        rec["queue_sweep"] = QUEUE_SWEEP
 
     async def _meeting_notes(self, tenant: str, mailbox: str, t: Thread, firms: list[Firm],
                              known: dict[str, Any] | None, stats: dict[str, Any], *,
@@ -468,7 +540,7 @@ class MailReader:
         if known is not None or attachments_only:
             self._skip(stats, "meeting already filed" if known else "not filed")
             return
-        match = match_thread(t, firms, self.config.internal_domains)
+        match = match_thread(t, firms, self.config.internal_domains, skip_domains=self._service_domains(tenant))
         weak = match is None or match.confidence < self.config.min_confidence
         if weak and not meeting_outsiders(t, self.config.internal_domains):
             # No outside invitee and no company in the title: an internal meeting.

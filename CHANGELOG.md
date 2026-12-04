@@ -6,6 +6,16 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Shorter review lists.** Mail: a sender domain that looks like one company's name
+  files the mail and teaches the company its domain; a company's distinctive first word
+  in the subject files it; OTPs, vendor feeds and service providers' mail naming no
+  company are left out (`PULSE_MAIL_SERVICE_DOMAINS`, plus "Ignore all from @domain" in
+  the queue, with the top sending domains offered at the top); the queue is re-read once
+  under the new rules. On Prateek's 383 waiting conversations: ~112 would remain.
+  Documents: per-folder "needing review" counts and **Accept all needing review** in the
+  Data Register (`POST /v1/documents/validate-bulk`, same maker-checker checks, audited
+  per file); more folder names choose the Data Register folder.
+
 - **Admin chooses whose mail and Drive are read (Google Workspace).** Employees →
   *Mail & Drive reading* lets Admin / Management pick people whose mailbox (with 3–24
   months of history) and Drive folders PRISM reads, through Google Workspace

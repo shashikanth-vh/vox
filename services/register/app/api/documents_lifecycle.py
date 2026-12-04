@@ -65,6 +65,12 @@ class ValidateIn(BaseModel):
     expires_on: date | None = None
 
 
+class BulkValidateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ids: list[uuid.UUID] = Field(min_length=1, max_length=500)
+    note: str | None = Field(default=None, max_length=4000)
+
+
 class RejectIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     note: str = Field(min_length=1, max_length=4000)   # reasons are MANDATORY
@@ -264,3 +270,48 @@ async def expiry_sweep(payload: SweepIn,
     return {"swept_on": today.isoformat(),
             "expired": [_dump(r) for r in expired_rows],
             "expiring": [_dump(r) for r in expiring_rows]}
+
+
+@router.post("/v1/documents/validate-bulk", tags=["Documents"],
+             summary="Accept many documents at once (a folder in the Data Register)")
+async def validate_documents_bulk(payload: BulkValidateIn,
+                                  ctx: RequestContext = Depends(get_context)) -> Any:
+    """The same checker action as ``/validate``, for a reviewer clearing a folder of
+    files PRISM found in mail and Drive. Each document passes the same checks (scope,
+    maker ≠ checker, a checkable status); one that does not is skipped with the reason
+    and the rest are accepted. Each is audited on its own."""
+    checker = _checker(ctx)
+    scoped: set[tuple[str, Any]] = set()
+    done: list[str] = []
+    skipped: list[dict[str, str]] = []
+    rows = (await ctx.session.execute(
+        select(Document).where(Document.tenant_id == ctx.tenant_id, Document.id.in_(payload.ids),
+                               Document.deleted_at.is_(None)))).scalars().all()
+    found = {r.id for r in rows}
+    skipped += [{"id": str(i), "why": "not found"} for i in payload.ids if i not in found]
+    now = datetime.now(UTC)
+    for row in rows:
+        key = (row.subject_type, row.subject_id)
+        if key not in scoped:
+            await _ensure_subject_scope(ctx, "upload_remove_documents", row.subject_type, row.subject_id)
+            scoped.add(key)
+        if row.uploaded_by and row.uploaded_by == checker:
+            skipped.append({"id": str(row.id), "why": "you uploaded it (another person must accept it)"})
+            continue
+        if row.status not in _CHECKABLE:
+            skipped.append({"id": str(row.id), "why": f"it is {row.status}"})
+            continue
+        row.status = "Verified"
+        row.verified_by = checker
+        row.verified_at = now
+        if payload.note:
+            row.status_note = payload.note
+        row.updated_by = ctx.actor
+        row.version = (row.version or 1) + 1
+        ctx.session.add(AuditLog(
+            tenant_id=ctx.tenant_id, actor=ctx.actor, action="document.validate",
+            resource_type="documents", resource_id=str(row.id), request_id=request_id_ctx.get(),
+            changes={"by": checker, "note": payload.note, "bulk": True}))
+        done.append(str(row.id))
+    await ctx.session.flush()
+    return {"verified": len(done), "ids": done, "skipped": skipped}

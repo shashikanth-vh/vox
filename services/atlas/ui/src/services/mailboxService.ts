@@ -92,6 +92,10 @@ export const mailboxService = {
     call<{ ok: boolean; interaction_id: string; subject_type: string }>(
       () => mail.post('/queue/attach', { key, entity_id: entityId, add_domain: addDomain })),
   ignore: (key: string) => call<{ ok: boolean; ignored: boolean }>(() => mail.post('/queue/ignore', { key })),
+  ignoreDomain: (domain: string) => call<{ ok: boolean; dequeued: number }>(() => mail.post('/queue/ignore-domain', { domain })),
+  ignoredDomains: () => call<{ built_in: string[]; chosen: { domain: string; by?: string; at?: number }[] }>(
+    () => mail.get('/ignored-domains')),
+  unignoreDomain: (domain: string) => call<{ ok: boolean; removed: boolean }>(() => mail.post('/ignored-domains/remove', { domain })),
   coverage: () => call<Coverage>(() => mail.get('/coverage')),
   fetchList: () => call<{ items: FetchItem[]; total: number }>(() => mail.get('/fetch-list')),
   dismissFetch: (key: string) => call<{ ok: boolean }>(() => mail.post('/fetch-list/dismiss', { key })),

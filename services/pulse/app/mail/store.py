@@ -215,6 +215,13 @@ class MailStore:
         with self._lock:
             self.tenant(tenant)["ignored"][key] = time.time()
 
+    def ignored_domains(self, tenant: str) -> dict[str, Any]:
+        """Senders' domains a person chose never to see again in the review queue
+        (an office landlord, a data vendor). Mail from them that names a company is
+        still filed; only mail that names none is left out."""
+        with self._lock:
+            return self.tenant(tenant).setdefault("ignored_domains", {})
+
     def is_ignored(self, tenant: str, key: str) -> bool:
         with self._lock:
             return key in self.tenant(tenant)["ignored"]
