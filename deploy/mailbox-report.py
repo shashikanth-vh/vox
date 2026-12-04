@@ -108,7 +108,9 @@ def review_state(d: dict[str, Any]) -> str:
 OUTCOME = {"new": "Filed (new)", "duplicate": "Already on file - linked as a source",
            "version": "Filed as a newer version", "seen": "Already filed earlier"}
 SECTION = {"kyc": "KYC & Constitutional", "fin": "Financials", "bank": "Banking & Debt",
-           "comp": "Compliance & Bureau", "proj": "Project & Technical", "deal": "Deal Documents"}
+           "comp": "Compliance & Bureau", "proj": "Business & Project", "deal": "Deal Documents",
+           "prom": "Promoters & Management", "sanc_disb": "Sanction, Agreements & Disbursement",
+           "monitor": "Monitoring & Collections"}
 
 
 def ts(v: Any) -> str:

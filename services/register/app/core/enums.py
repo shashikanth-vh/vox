@@ -262,8 +262,12 @@ class DocumentSection(StrEnum):
     FINANCIALS = "Financials"
     BANKING_DEBT = "Banking & Debt"
     COMPLIANCE_BUREAU = "Compliance & Bureau"
-    PROJECT_TECHNICAL = "Project & Technical"
+    PROJECT_TECHNICAL = "Project & Technical"   # renamed "Business & Project" (Dec 2026)
     DEAL_DOCUMENTS = "Deal Documents"
+    PROMOTERS_MANAGEMENT = "Promoters & Management"
+    BUSINESS_PROJECT = "Business & Project"
+    SANCTION_DISBURSEMENT = "Sanction, Agreements & Disbursement"
+    MONITORING_COLLECTIONS = "Monitoring & Collections"
 
 
 class DocumentStatus(StrEnum):

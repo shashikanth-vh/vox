@@ -72,6 +72,36 @@ An interaction dated before a lead's last touch adds history only: the lead's
 last-interaction date and next action are updated by an interaction at or after the
 last touch, never rewound by a backfill.
 
+## The nine Data Register folders (release 384)
+
+The team's decision (Dec 2026): nine folders per company, plus Other —
+
+| # | Folder | Code | What goes in it |
+|---|---|---|---|
+| 01 | KYC & Constitutional | kyc | COI, MOA/AOA, company PAN, GST, shareholding, LEI |
+| 02 | Promoters & Management | prom | promoters'/directors' KYC, net worth, ITRs, CIBIL; guarantors |
+| 03 | Financials | fin | audited/provisional accounts, ITR, CMA, projections, MIS |
+| 04 | Banking & Debt | bank | bank statements, existing lenders' sanctions, SOA, debt schedule |
+| 05 | Compliance & Bureau | comp | GST returns, TDS, ROC/PAS filings, company CIBIL/CRIF |
+| 06 | Business & Project | proj | work orders, LOAs, POs, order book, DPR, land, SLD, PPA, company profile |
+| 07 | Deal Documents | deal | mandate, NDA, IM, term sheet, CAM, credit appraisal, analyst workings |
+| 08 | Sanction, Agreements & Disbursement | sanc_disb | our facility's sanction, agreements, hypothecation, CP/CS, NACH, disbursement |
+| 09 | Monitoring & Collections | monitor | stock statements, DP, covenant/compliance certificates, collections |
+
+**Nothing from the past moves out of sight.** The six existing codes keep their meaning;
+"Project & Technical" is now called "Business & Project" (same folder). Migration 0034
+moves the *Promoter / Director KYC* checklist row to Promoters — with its files — and
+adds the new rows as optional, so the 17 required items are unchanged. After 384 starts,
+PRISM goes once over every document the readers filed (never a file a person put on a
+checklist row) and moves those today's rules place better — passports and Aadhaar to
+Promoters, stock statements to Monitoring, work orders to Business & Project, facility
+agreements to Sanction & Disbursement, and much of what sat in *From email* / *From
+Drive*. On Prateek's 3,908 documents: about 730 move; the file, its status and its
+history are unchanged (each move is audited).
+
+Drive folders named for the standard ("02 Promoters & Management", "08 Sanction,
+Agreements & Disbursement", "09 Monitoring & Collections"…) and Kannan's 13 are both read.
+
 ## Review in three views, and the reading schedule (release 383)
 
 **Tools → Mail review queue** has three tabs. Only the first waits on a person, and

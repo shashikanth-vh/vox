@@ -32,11 +32,19 @@ export interface DocSource { kind: 'email' | 'drive' | 'upload' | string; label?
 // The required-document checklist, per section (ports v11's REQ_DOCS). `k` is the
 // register's `section`, and each item's `k` its `slot_key` — so what the UI calls a
 // checklist row and what the register calls a document slot are the same thing.
+// The nine folders (Dec 2026). The section CODES never change meaning — a document filed
+// under 'kyc' or 'proj' before stays where it was — three folders were added (prom,
+// sanc_disb, monitor) and the promoters' KYC slot moved from KYC to Promoters (register
+// migration 0034 moves the files with it). Only the new slots are optional, so the
+// required count is unchanged.
 export const REQ_DOCS: { k: string; t: string; d: { k: string; n: string; req: number }[] }[] = [
   { k: 'kyc', t: 'KYC & Constitutional', d: [
     { k: 'coi', n: 'Certificate of Incorporation', req: 1 }, { k: 'moa', n: 'MOA & AOA', req: 1 },
     { k: 'pan', n: 'Company PAN', req: 1 }, { k: 'gst', n: 'GST Registration', req: 1 },
-    { k: 'shp', n: 'Shareholding pattern', req: 1 }, { k: 'dirkyc', n: 'Promoter / Director KYC', req: 1 }] },
+    { k: 'shp', n: 'Shareholding pattern', req: 1 }] },
+  { k: 'prom', t: 'Promoters & Management', d: [
+    { k: 'dirkyc', n: 'Promoter / Director KYC', req: 1 }, { k: 'pnw', n: 'Promoter net worth statements', req: 0 },
+    { k: 'pitr', n: 'Promoter ITRs', req: 0 }, { k: 'pcibil', n: 'Promoter CIBIL / bureau', req: 0 }] },
   { k: 'fin', t: 'Financials', d: [
     { k: 'af3', n: 'Audited financials — last 3 FYs', req: 1 }, { k: 'prov', n: 'Provisional financials — current FY', req: 1 },
     { k: 'itr', n: 'ITR acknowledgements — 3 years', req: 1 }, { k: 'cma', n: 'Projections / CMA data', req: 1 }] },
@@ -46,11 +54,18 @@ export const REQ_DOCS: { k: string; t: string; d: { k: string; n: string; req: n
   { k: 'comp', t: 'Compliance & Bureau', d: [
     { k: 'gstr', n: 'GST returns — 12 months', req: 1 }, { k: 'cibc', n: 'CIBIL consent letter', req: 1 },
     { k: 'stat', n: 'Statutory dues confirmation', req: 0 }] },
-  { k: 'proj', t: 'Project & Technical', d: [
+  { k: 'proj', t: 'Business & Project', d: [
     { k: 'dpr', n: 'Project report / DPR', req: 1 }, { k: 'ppa', n: 'PPA / offtake agreement', req: 0 },
-    { k: 'land', n: 'Land documents', req: 0 }, { k: 'env', n: 'Environmental clearances', req: 0 }] },
+    { k: 'land', n: 'Land documents', req: 0 }, { k: 'env', n: 'Environmental clearances', req: 0 },
+    { k: 'orders', n: 'Work orders / LOAs / POs', req: 0 }] },
   { k: 'deal', t: 'Deal Documents', d: [
     { k: 'mand', n: 'Mandate letter', req: 1 }, { k: 'im', n: 'Information Memorandum', req: 0 }, { k: 'ts', n: 'Term sheet', req: 0 }] },
+  { k: 'sanc_disb', t: 'Sanction, Agreements & Disbursement', d: [
+    { k: 'fsanc', n: 'Sanction letter (this facility)', req: 0 }, { k: 'agmt', n: 'Signed facility agreements', req: 0 },
+    { k: 'cpcs', n: 'CP / CS compliance', req: 0 }, { k: 'disb', n: 'Disbursement proofs', req: 0 }] },
+  { k: 'monitor', t: 'Monitoring & Collections', d: [
+    { k: 'stock', n: 'Stock statements', req: 0 }, { k: 'cov', n: 'Covenant / compliance certificates', req: 0 },
+    { k: 'collect', n: 'Repayment / collection records', req: 0 }] },
 ];
 
 const INLINE_MAX = 400 * 1024; // mock mode only: keep bytes in the session up to this size

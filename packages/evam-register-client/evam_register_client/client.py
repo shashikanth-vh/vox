@@ -171,6 +171,22 @@ class AsyncRegisterClient:
                             content_type or "application/octet-stream")},
             data=form, retry_safe=True))
 
+    async def found_documents(self, *, after: str | None = None, limit: int = 500,
+                              request_id: str | None = None) -> dict:
+        """The documents the readers filed (not a person's checklist files), with their
+        first source's name and folder path, oldest id first: ``{"items": […], "next": id}``."""
+        params: dict[str, Any] = {"limit": limit}
+        if after:
+            params["after"] = after
+        return await self._send(_Plan("GET", "/v1/documents/found", params=params,
+                                      request_id=request_id))
+
+    async def resection_documents(self, moves: list[dict], *, request_id: str | None = None) -> dict:
+        """Move reader-filed documents to another Data Register folder:
+        ``[{"id": …, "section": "prom"}, …]``. Safe to repeat."""
+        return await self._send(_Plan("POST", "/v1/documents/resection", json={"moves": moves},
+                                      request_id=request_id, retry_safe=True))
+
     async def get(self, resource: str, obj_id: str, *, include_deleted: bool = False,
                   request_id: str | None = None) -> dict:
         params = {"include_deleted": "true"} if include_deleted else None

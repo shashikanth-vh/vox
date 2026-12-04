@@ -186,3 +186,61 @@ async def test_the_teams_drive_filing_is_on_file_without_review(client: AsyncCli
     dup = (await _ingest(client, eid, b"%PDF from a customer", "KYC copy.pdf", kind="drive",
                          ref="drive:T2:v1", meta={"path": "Clients/X/KYC", "team_folder": True}))
     assert dup["outcome"] == "duplicate" and dup["document"]["meta"]["review"] == "team-drive"
+
+
+async def test_found_documents_are_listed_and_only_readers_files_move(client: AsyncClient):
+    eid = await _entity(client)
+    a = (await _ingest(client, eid, b"%PDF stock sep", "Stock Statement Sep.pdf", kind="drive",
+                       ref="drive:S9:v1", meta={"path": "Clients/Ingest Co/Stock Statement"}))["document"]
+    up = await client.post(f"/v1/entities/{eid}/documents/upload", headers=ADMIN,
+                           files={"file": ("coi.pdf", b"%PDF coi", "application/pdf")},
+                           data={"section": "kyc", "slot_key": "coi", "title": "COI"})
+    assert up.status_code == 201, up.text
+    page = (await client.get("/v1/documents/found", headers=ADMIN, params={"limit": 2000})).json()
+    mine = [i for i in page["items"] if i["entity_id"] == eid]
+    assert [i["name"] for i in mine] == ["Stock Statement Sep.pdf"], "a person's checklist file is not listed"
+    assert mine[0]["path"] == "Clients/Ingest Co/Stock Statement" and "Ingest Co" in mine[0]["company"]
+    r = (await client.post("/v1/documents/resection", headers=ADMIN, json={"moves": [
+        {"id": a["id"], "section": "monitor"}, {"id": up.json()["id"], "section": "prom"}]})).json()
+    assert r == {"moved": 1, "unchanged": 0, "not_movable": 1}
+    bad = await client.post("/v1/documents/resection", headers=ADMIN,
+                            json={"moves": [{"id": a["id"], "section": "Nowhere"}]})
+    assert bad.status_code == 422
+    rm = {"X-User-Email": "rm@evamfinance.com", "X-User-Roles": "BD RM"}
+    assert (await client.get("/v1/documents/found", headers=rm)).status_code == 403
+
+
+async def test_the_nine_folders_migration_moves_the_promoters_kyc_with_its_files(client: AsyncClient):
+    import os
+    import subprocess
+
+    eid = await _entity(client)
+    up = await client.post(f"/v1/entities/{eid}/documents/upload", headers=ADMIN,
+                           files={"file": ("dir kyc.pdf", b"%PDF director kyc", "application/pdf")},
+                           data={"section": "kyc", "slot_key": "dirkyc", "title": "Promoter / Director KYC"})
+    assert up.status_code == 201, up.text
+    up2 = await client.post(f"/v1/entities/{eid}/documents/upload", headers=ADMIN,
+                            files={"file": ("dir kyc 2.pdf", b"%PDF director kyc two", "application/pdf")},
+                            data={"section": "kyc", "slot_key": "dirkyc~2", "title": "Promoter / Director KYC"})
+    assert up2.status_code == 201, up2.text
+    for body in ({"section": "KYC & Constitutional", "section_order": 1, "slot_key": "promoter_director_kyc",
+                  "label": "Promoter / Director KYC", "is_required": True},
+                 {"section": "Project & Technical", "section_order": 5, "slot_key": "project_report_dpr",
+                  "label": "Project report / DPR", "is_required": True}):
+        r = await client.post("/v1/document-checklist", headers=ADMIN, json=body)
+        assert r.status_code == 201, r.text
+    root = os.path.dirname(os.path.dirname(__file__))
+    for cmd in (["alembic", "downgrade", "0033"], ["alembic", "upgrade", "head"]):
+        res = subprocess.run(cmd, env={**os.environ}, capture_output=True, cwd=root)
+        assert res.returncode == 0, res.stderr.decode()[-1500:]
+    docs = (await client.get(f"/v1/entities/{eid}/documents", headers=ADMIN, params={"limit": 100})).json()
+    docs = docs if isinstance(docs, list) else docs["items"]
+    assert {d["slot_key"]: d["section"] for d in docs} == {"dirkyc": "prom", "dirkyc~2": "prom"}
+    items = (await client.get("/v1/document-checklist", headers=ADMIN, params={"limit": 200})).json()
+    items = items if isinstance(items, list) else items["items"]
+    by = {i["slot_key"]: i for i in items}
+    assert by["promoter_director_kyc"]["section"] == "Promoters & Management"
+    assert by["promoter_director_kyc"]["is_required"] is True
+    assert by["project_report_dpr"]["section"] == "Business & Project"
+    assert by["stock_statements"]["section"] == "Monitoring & Collections" and not by["stock_statements"]["is_required"]
+    assert by["facility_agreements"]["section_order"] == 8

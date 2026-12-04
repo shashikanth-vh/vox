@@ -6,6 +6,16 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Nine Data Register folders.** KYC & Constitutional, Promoters & Management,
+  Financials, Banking & Debt, Compliance & Bureau, Business & Project (was Project &
+  Technical), Deal Documents, Sanction, Agreements & Disbursement, Monitoring &
+  Collections. Existing codes keep their meaning; migration 0034 moves the Promoter /
+  Director KYC row and its files to Promoters, renames and reorders the checklist and
+  adds optional rows (17 required items unchanged). The reader files into the new
+  folders, reads the standard and Kannan's folder names, and once sorts again every
+  document it filed before (`GET /v1/documents/found`, `POST /v1/documents/resection`,
+  reader slots only, audited). Grading accepts the old folder name.
+
 - **Review only what needs a person.** Mail review queue in three tabs: *Needs you*
   (counted), with lenders' mail naming no client and one-line notes collapsed under
   *Probably not needed* (built-in lender domains, plus a **Lender** button); *Filed by

@@ -37,7 +37,7 @@ BETA = Firm(id="e-beta", name="Beta Power", legal_name="Beta Power Limited")
     ("HDFC bank statement Apr-Sep.pdf", [], "bank"),
     ("GSTR-3B Mar26.pdf", [], "comp"),
     ("GST registration certificate.pdf", [], "kyc"),
-    ("Director PAN - Ravi.jpg", [], "kyc"),
+    ("Director PAN - Ravi.jpg", [], "prom"),
     ("DPR 50MW Jodhpur.pdf", [], "proj"),
     ("Term Sheet v3.docx", [], "deal"),
     ("scan_0012.pdf", ["Banking"], "bank"),

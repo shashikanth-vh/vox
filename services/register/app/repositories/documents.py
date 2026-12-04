@@ -122,9 +122,11 @@ def _object_key(
     return f"{tenant_id}/{subject_type}/{subject_id}/{uuid.uuid4().hex}-{safe}"
 
 
-_SECTION_TITLES = {"kyc": "KYC & Constitutional", "fin": "Financials", "bank": "Banking & Debt",
-                   "comp": "Compliance & Bureau", "proj": "Project & Technical",
-                   "deal": "Deal Documents"}
+_SECTION_TITLES = {"kyc": "KYC & Constitutional", "prom": "Promoters & Management",
+                   "fin": "Financials", "bank": "Banking & Debt",
+                   "comp": "Compliance & Bureau", "proj": "Business & Project",
+                   "deal": "Deal Documents", "sanc_disb": "Sanction, Agreements & Disbursement",
+                   "monitor": "Monitoring & Collections"}
 
 
 async def _refuse_duplicate(session: AsyncSession, tenant_id: uuid.UUID, subject_type: str,

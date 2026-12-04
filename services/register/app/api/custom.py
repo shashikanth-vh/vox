@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import Depends, File, Form, Header, Query, Response, UploadFile
+from pydantic import BaseModel, Field
 from fastapi.responses import RedirectResponse
 from sqlalchemy import func, or_, select
 
@@ -1204,6 +1205,103 @@ async def ingest_entity_document(
         title=title, meta=meta_d if isinstance(meta_d, dict) else {})
     return {"outcome": out["outcome"], "source_id": str(out["source_id"]),
             "document": s.DocumentRead.model_validate(out["document"]).model_dump(mode="json")}
+
+
+# The Data Register's folder codes (the nine folders, Dec 2026) a reader may file into,
+# plus its two "not sorted yet" folders.
+READER_SECTIONS = {"kyc", "prom", "fin", "bank", "comp", "proj", "deal", "sanc_disb", "monitor",
+                   "From email", "From Drive"}
+
+
+def _reader_or_overseer(ctx: RequestContext) -> None:
+    if ctx.user is None:
+        authz.enforce_operation(None, "ingest_documents")
+        return
+    if not ({"Admin", "Management"} & set(ctx.user.roles)):
+        raise ForbiddenError("Admin or Management only.")
+
+
+@router.get("/v1/documents/found", tags=["Documents"],
+            summary="Reader: the documents the mail and Drive readers filed, with their source")
+async def found_documents(ctx: RequestContext = Depends(get_context),
+                          after: uuid.UUID | None = Query(default=None),
+                          limit: int = Query(default=500, ge=1, le=2000)) -> Any:
+    """Live documents in a reader's own slot (``x_…``) — never a file a person put on a
+    checklist row — with the first source's file name and Drive path, and the company's
+    names (so a folder named after the company is not read as a kind of document)."""
+    _reader_or_overseer(ctx)
+    from app.models import DocumentSource
+
+    q = (select(Document, Entity.display_name, Entity.legal_name)
+         .join(Entity, Entity.id == Document.entity_id, isouter=True)
+         .where(Document.tenant_id == ctx.tenant_id, Document.deleted_at.is_(None),
+                Document.status != "Superseded", Document.slot_key.like("x\\_%"))
+         .order_by(Document.id).limit(limit))
+    if after is not None:
+        q = q.where(Document.id > after)
+    rows = (await ctx.session.execute(q)).all()
+    ids = [d.id for d, *_ in rows]
+    srcs: dict[uuid.UUID, Any] = {}
+    if ids:
+        for src in (await ctx.session.execute(
+                select(DocumentSource).where(DocumentSource.tenant_id == ctx.tenant_id,
+                                             DocumentSource.document_id.in_(ids))
+                .order_by(DocumentSource.seen_at.asc()))).scalars():
+            srcs.setdefault(src.document_id, src)
+    items = []
+    for d, dn, ln in rows:
+        src = srcs.get(d.id)
+        meta = (src.meta or {}) if src else {}
+        items.append({"id": str(d.id), "entity_id": str(d.entity_id) if d.entity_id else None,
+                      "company": [x for x in (dn, ln) if x], "section": d.section,
+                      "name": (src.name if src else None) or d.original_filename or d.title,
+                      "kind": src.kind if src else None, "path": meta.get("path"),
+                      "via": meta.get("via"), "status": d.status})
+    return {"items": items, "next": str(ids[-1]) if len(ids) == limit else None}
+
+
+def _request_id() -> str | None:
+    from evam_backend_core.logging import request_id_ctx
+
+    return request_id_ctx.get()
+
+
+class _Move(BaseModel):
+    id: uuid.UUID
+    section: str
+
+
+class _ResectionIn(BaseModel):
+    moves: list[_Move] = Field(min_length=1, max_length=2000)
+
+
+@router.post("/v1/documents/resection", tags=["Documents"],
+             summary="Reader: move reader-filed documents to another Data Register folder")
+async def resection_documents(payload: _ResectionIn, ctx: RequestContext = Depends(get_context)) -> Any:
+    """Only documents in a reader's own slot (``x_…``) move — a person's checklist files
+    never do. The file, its status and its history are unchanged; only the folder."""
+    _reader_or_overseer(ctx)
+    bad = sorted({m.section for m in payload.moves if m.section not in READER_SECTIONS})
+    if bad:
+        raise ValidationAppError(f"Unknown folder(s): {', '.join(bad)}.")
+    want = {m.id: m.section for m in payload.moves}
+    rows = (await ctx.session.execute(select(Document).where(
+        Document.tenant_id == ctx.tenant_id, Document.id.in_(list(want)),
+        Document.deleted_at.is_(None), Document.slot_key.like("x\\_%")))).scalars().all()
+    moved = 0
+    for d in rows:
+        to = want[d.id]
+        if d.section == to:
+            continue
+        ctx.session.add(AuditLog(
+            tenant_id=ctx.tenant_id, actor=ctx.actor, action="document.resection",
+            resource_type="documents", resource_id=str(d.id), request_id=_request_id(),
+            changes={"section": {"from": d.section, "to": to}}))
+        d.section = to
+        d.updated_by = ctx.actor
+        moved += 1
+    await ctx.session.flush()
+    return {"moved": moved, "unchanged": len(rows) - moved, "not_movable": len(want) - len(rows)}
 
 
 @router.get("/v1/documents/duplicates", tags=["Documents"],

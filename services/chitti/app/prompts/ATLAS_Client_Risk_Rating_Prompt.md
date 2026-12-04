@@ -5,7 +5,7 @@
 | ATLAS section | What to pull for a client | Risk signal it gives |
 |---|---|---|
 | **Deals → company profile (360°)** | Sector, state, CIN, website, open leads, deals and products, exposure (₹ ask), last touch, news count, Brief, Engagements (stage and days in stage), Key Contacts, Interactions & VOX | Size of exposure, how engaged the client is, whether a key contact exists |
-| **Profile → Data Register** (17 required docs) | KYC & Constitutional (6), Financials (4), Banking & Debt (3), Compliance & Bureau (2), Project & Technical (1), Deal Documents (1), plus *uploaded / verified* status | How complete and verified the documents are. This is the only source of hard financials today |
+| **Profile → Data Register** (17 required docs) | KYC & Constitutional (5), Promoters & Management (1), Financials (4), Banking & Debt (3), Compliance & Bureau (2), Business & Project (1), Deal Documents (1); Sanction, Agreements & Disbursement and Monitoring & Collections (optional), plus *uploaded / verified* status | How complete and verified the documents are. This is the only source of hard financials today |
 | **Profile → Ask the indexed documents** | Run the preset questions: *Key financials, Promoters & shareholding, Registrations, Banking & CIBIL, Compliance* | Revenue, EBITDA, debt, net worth, CIBIL, bank conduct, statutory dues |
 | **Profile → News (PULSE radar)** / **Tools → India News Radar** | 30-day headlines tagged GOOD / BAD / UGLY | Reputation, legal, regulatory and order-book events |
 | **Lending** | Line ID, ₹ Cr, stage (Data Awaited → Diligence → Note Circulated → Sanctioned → CP/CS → Ready → Disbursed, or Rejected), stage-updated date, remarks, sanction terms | Credit-committee outcome, how long the line has been stuck |

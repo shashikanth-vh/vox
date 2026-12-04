@@ -79,8 +79,8 @@ def test_our_fee_invoices_and_prism_draft_cams_are_not_filed_but_the_customers_i
 @pytest.mark.parametrize("name,folders,want", [
     ("scan.pdf", ["04 Financial Statements & Tax"], "fin"),
     ("scan.pdf", ["05 Banking & Existing Borrowings"], "bank"),
-    ("Evam sanction letter.pdf", ["10 Sanctions, Agreements & Disbursements"], "deal"),
-    ("Promoter PAN.pdf", ["02 Promoters & Management"], "kyc"),
+    ("Evam sanction letter.pdf", ["10 Sanctions, Agreements & Disbursements"], "sanc_disb"),
+    ("Promoter PAN.pdf", ["02 Promoters & Management"], "prom"),
     ("bank statement.pdf", ["12 General Correspondence & Clarifications"], "bank"),
     ("notes.pdf", ["13 Meetings & Meeting Records"], None),
 ])
@@ -281,7 +281,7 @@ async def test_a_register_laid_out_as_groups_and_containers_is_read_company_by_c
     assert by_name["scan_0001.pdf"]["section"] == "fin"
     assert by_name["scan_0001.pdf"]["meta"]["path"] == (
         "PRISM REGISTER - KANNAN/01 Customer Groups/Srichakra/Srichakra Polymers/04 Financial Statements & Tax")
-    assert by_name["Sanction letter.pdf"]["section"] == "deal"
+    assert by_name["Sanction letter.pdf"]["section"] == "sanc_disb"
     [waiting] = dr.queue("EVAM")
     assert waiting["name"] == "00 Group-Level Documents"
     assert waiting["path"] == "01 Customer Groups/Srichakra/00 Group-Level Documents"

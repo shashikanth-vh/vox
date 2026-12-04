@@ -139,14 +139,14 @@ async def test_the_queue_is_read_again_once_under_the_new_rules(tmp_path):
 
 
 @pytest.mark.parametrize("name,folders,want", [
-    ("Stock_AsOf_20251231.xlsx", ["Stock Statement"], "bank"),
-    ("0927_Aadhya_LOA.pdf", ["LOA"], "deal"),
-    ("scan1.pdf", ["Work Orders"], "deal"),
+    ("Stock_AsOf_20251231.xlsx", ["Stock Statement"], "monitor"),
+    ("0927_Aadhya_LOA.pdf", ["LOA"], "proj"),
+    ("scan1.pdf", ["Work Orders"], "proj"),
     ("TDS paid.xlsx", ["TDS Paid"], "comp"),
     ("PAS3_receipt.pdf", ["Pas Filing"], "comp"),
     ("Bhunaksha Kh-379.pdf", ["Land", "Property paper"], "proj"),
     ("drawing.pdf", ["SLD"], "proj"),
-    ("Networth Certificate_Self.pdf", [], "fin"),
+    ("Networth Certificate_Self.pdf", [], "prom"),
     ("Computation AY 24-25.pdf", [], "fin"),
 ])
 def test_more_of_the_teams_folder_names_choose_the_data_register_folder(name, folders, want):

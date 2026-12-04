@@ -237,6 +237,32 @@ def create_app() -> FastAPI:
             app.state.mail_store, app.state.google_mail, app.state.google_drive, _mail_firms,
             _ingest_document, settings.drive_config(), settings.mail_tenant_list(),
             workspace=app.state.workspace)
+        # Once per change of folders or rules: sort again what the readers filed before
+        # (the nine folders, Dec 2026). Safe to repeat; marked done per tenant.
+        async def _resort_found() -> None:
+            from app.docs.resort import RESORT_VERSION, resort
+
+            await asyncio.sleep(30)
+            for tenant in settings.mail_tenant_list():
+                t = app.state.mail_store.tenant(tenant)
+                if int(t.get("resort_version") or 0) >= RESORT_VERSION:
+                    continue
+                try:
+                    stats = await resort(
+                        tenant,
+                        lambda tn, after: _tenant_client(app, tn).found_documents(after=after),
+                        lambda tn, moves: _tenant_client(app, tn).resection_documents(moves))
+                except Exception as exc:  # noqa: BLE001 - tried again at the next start
+                    log.warning("pulse_documents_resort_failed",
+                                extra={"tenant": tenant, "error": f"{type(exc).__name__}: {exc}"[:300]})
+                    continue
+                t["resort_version"] = RESORT_VERSION
+                t["resort_last"] = stats
+                with contextlib.suppress(Exception):
+                    app.state.mail_store.save()
+
+        app.state.resort_task = (asyncio.create_task(_resort_found())
+                                 if settings.mail_enabled or settings.drive_enabled else None)
         app.state.drive_task = None
         if settings.drive_enabled:
             app.state.drive_task = asyncio.create_task(
@@ -254,7 +280,7 @@ def create_app() -> FastAPI:
             "schedules": len(app.state.schedules.all()), "store_writable": writable})
         yield
         for task in (app.state.scheduler_task, app.state.monitor_task, app.state.mail_task,
-                     app.state.drive_task, *app.state.monitor.running.values()):
+                     app.state.drive_task, app.state.resort_task, *app.state.monitor.running.values()):
             if task is not None:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):

@@ -117,9 +117,14 @@ def is_zip(name: str, ctype: str, blob: bytes) -> bool:
     return "[Content_Types].xml" not in names
 # The Data Register stores a section as the UI's short code (documentsService.ts);
 # settings and reports use the names people see. Both are accepted.
-SECTION_NAMES = {"kyc": "KYC & Constitutional", "fin": "Financials", "bank": "Banking & Debt",
-                 "comp": "Compliance & Bureau", "proj": "Project & Technical",
-                 "deal": "Deal Documents"}
+SECTION_NAMES = {"kyc": "KYC & Constitutional", "prom": "Promoters & Management",
+                 "fin": "Financials", "bank": "Banking & Debt",
+                 "comp": "Compliance & Bureau", "proj": "Business & Project",
+                 "deal": "Deal Documents", "sanc_disb": "Sanction, Agreements & Disbursement",
+                 "monitor": "Monitoring & Collections",
+                 # the folder's name before the nine-folder standard (Dec 2026): settings
+                 # that still say it keep meaning the same folder
+                 "project & technical": "Business & Project"}
 
 
 # PULSE says GOOD / BAD / UGLY / POLICY; the rubric's news lines use the radar's colours.
@@ -230,7 +235,7 @@ _KIND_OF_TEXT = (("bank statement", r"prism ledger summary|statement of account|
                  ("KYC", r"permanent account number|income tax department|aadhaa?r"))
 # Only where a section holds ONE kind: "Banking & Debt" holds statements AND sanction
 # letters, and calling a letter a statement would vouch for bank data that is not there.
-_SECTION_KIND = {"kyc": "KYC", "fin": "financial statements"}
+_SECTION_KIND = {"kyc": "KYC", "prom": "KYC", "fin": "financial statements"}
 
 
 def kind_of(name: str, section: str = "", text: str = "") -> str | None:
