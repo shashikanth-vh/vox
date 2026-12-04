@@ -6,6 +6,16 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Drive waiting list: smarter, and never "one company" for a folder of many.** Folder
+  names match through spacing, typos and extra words ("Sri Chakra polyplast",
+  "CheckPower", "INDENTIFYPLUS DELIVERY SERVICE", "Epitome Sustaineable", "Rid EV" →
+  ANV Web Ventures (RidEV)); a folder holding KYC, Financials, ITR, PPA… is ONE company
+  (Ovik Solar: 1 item, not 16); a group's loose papers carry the group's company as the
+  guess; Own Book / Syndication / CAM are read as folders of many companies, so the
+  screen offers "Place all" only inside one group's folder; the list is rebuilt each pass
+  (stale "Untitled folder" entries leave). On Prateek's 69 waiting: about 33 decisions,
+  31 of them companies not yet in PRISM.
+
 - **Kannan's thirteen Data Register folders** replace the nine (adopted 4 Dec 2026):
   Company KYC & Corporate Documents, Promoters & Management, Business & Operations,
   Financial Statements & Tax, Banking & Existing Borrowings, Projects, Assets &

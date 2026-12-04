@@ -253,10 +253,21 @@ function DriveFolders({ companies, byId, oversees, onToast }: {
 
   // Items waiting from the same Drive folder ("Syndication/Ovik Solar/KYC", "…/Financials",
   // "…/Audit Report.pdf"): decided once for the folder.
+  // Only items inside ONE group's folder are offered together ("Own Book/Sri Chakra": its
+  // papers and member folders). Folders inside Own Book, Syndication or CAM are each a
+  // different company — never "place all on one company".
   const parentOf = (f: DriveFolder) => (f.path || f.name).split('/').slice(0, -1).join('/');
-  const groups = Object.entries(folders.reduce<Record<string, DriveFolder[]>>((acc, f) => {
-    const k = parentOf(f); if (k) (acc[k] = acc[k] || []).push(f); return acc;
-  }, {})).filter(([, fs]) => fs.length >= 2).sort((a, b) => b[1].length - a[1].length);
+  const groups = Object.entries(folders.filter((f) => f.under === 'group')
+    .reduce<Record<string, DriveFolder[]>>((acc, f) => {
+      const k = parentOf(f); if (k) (acc[k] = acc[k] || []).push(f); return acc;
+    }, {})).filter(([, fs]) => fs.length >= 2).sort((a, b) => b[1].length - a[1].length);
+  const guessOf = (fs: DriveFolder[]): Pick | null => {
+    const s = fs.find((f) => f.suggested)?.suggested;
+    return s ? (byId.get(s.entity_id) || { entityId: s.entity_id, label: s.name }) : null;
+  };
+  // Companies PRISM does not know yet, per deal-stage folder, for the hint line.
+  const unknownBy = folders.filter((f) => f.under !== 'group' && f.kind !== 'file' && !f.suggested)
+    .reduce<Record<string, number>>((acc, f) => { const k = parentOf(f) || 'top'; acc[k] = (acc[k] || 0) + 1; return acc; }, {});
   const mapGroup = async (key: string, p: Pick) => {
     const fs = folders.filter((f) => parentOf(f) === key);
     if (!window.confirm(`Place all ${fs.length} folder(s) and file(s) waiting in “${key}” on ${p.label}?`)) return;
@@ -285,13 +296,19 @@ function DriveFolders({ companies, byId, oversees, onToast }: {
       <Typography sx={{ fontSize: 14, fontWeight: 700, mb: 0.5 }}>Drive folders and files waiting</Typography>
       {groups.length > 0 && (
         <GroupPanel
-          title="Several items waiting in one Drive folder"
-          help="When everything in a folder belongs to one company (Ovik Solar's KYC, Financials, PPA…), place it all at once."
-          groups={groups.map(([k, fs]) => ({ key: k, label: `📁 ${k}`, count: fs.length }))}
+          title="Several items waiting inside one group's folder"
+          help="Papers and folders inside one group's folder (e.g. Own Book / Sri Chakra): PRISM's best guess is filled in — check it and place them all at once."
+          groups={groups.map(([k, fs]) => ({ key: k, label: `📁 ${k}`, count: fs.length, guess: guessOf(fs) }))}
           companies={companies} busy={busy?.startsWith('g:') ? `@${busy.slice(2)}` : busy}
           fileLabel="Place all on this company"
           onFile={(g, p) => void mapGroup(g.key, p)}
           onIgnore={(g) => void ignoreGroup(g.key)} />
+      )}
+      {Object.keys(unknownBy).length > 0 && (
+        <Typography sx={{ fontSize: 12.5, color: tokens.muted, mb: 1 }}>
+          Companies not in PRISM yet (each its own folder): {Object.entries(unknownBy).map(([k, n]) => `${k} ${n}`).join(' · ')}.
+          Add them under Clients and they file on the next pass; or pick an existing company below, or Ignore.
+        </Typography>
       )}
       <Typography sx={{ fontSize: 13, color: tokens.muted, mb: 1 }}>
         Customer folders whose company could not be told from the name, and files lying outside any company
@@ -390,7 +407,7 @@ function FetchList({ oversees, onToast }: {
 /** One row per group (a sender's domain, a Drive folder): pick the company once and
  *  apply it to everything in the group, or ignore the group. */
 function GroupPanel({ title, help, groups, companies, busy, fileLabel, onFile, onIgnore, onLender }: {
-  title: string; help: string; groups: { key: string; label: string; count: number }[];
+  title: string; help: string; groups: { key: string; label: string; count: number; guess?: Pick | null }[];
   companies: Pick[]; busy: string | null; fileLabel: string;
   onFile: (g: { key: string; count: number }, p: Pick) => void;
   onIgnore: (g: { key: string; count: number }) => void;
@@ -403,7 +420,7 @@ function GroupPanel({ title, help, groups, companies, busy, fileLabel, onFile, o
       <Typography sx={{ fontSize: 12.5, color: tokens.muted, mb: 1 }}>{help}</Typography>
       <Stack spacing={0.75}>
         {groups.map((g) => {
-          const p = picks[g.key] ?? null;
+          const p = g.key in picks ? picks[g.key] : (g.guess ?? null);
           const on = busy === `@${g.key}`;
           return (
             <Stack key={g.key} direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>

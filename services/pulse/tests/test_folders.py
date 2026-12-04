@@ -91,3 +91,53 @@ async def test_resort_moves_only_what_changes_and_pages_through_everything():
     stats = await resort("EVAM", found, move, batch=1)
     assert stats == {"seen": 4, "moved": 2, "kept": 2}
     assert [m for b in sent for m in b] == [{"id": "1", "section": "monitor"}, {"id": "4", "section": "prom"}]
+
+
+@pytest.mark.asyncio
+async def test_progressed_deals_reads_as_companies_groups_and_containers(tmp_path):
+    """Prateek's shared "Progressed Deals": Syndication and Own Book hold many companies
+    (never "place all on one company"); Ovik Solar holds KYC, Financials, ITR, PPA… so it is
+    ONE company waiting, not seventeen items; Sri Chakra is a group (it holds Srichakra
+    Polyplast), its loose papers carry the group's guess; a stale entry leaves the list."""
+    from app.drive import reader as driver
+    from app.drive.google import FOLDER
+    from app.mail.match import Firm
+    from app.mail.store import MailStore
+    from tests.test_document_readers import DriveGoogle, FakeDrive, FakeIngest
+    from tests.test_mailbox import FakeRegister
+
+    d = FakeDrive("prateek@evamfinance.com")
+    d.add(None, "ROOTPROGRESSED", "Progressed Deals", FOLDER)
+    d.add("ROOTPROGRESSED", "F-syn", "Syndication", FOLDER)
+    d.add("ROOTPROGRESSED", "F-own", "Own Book", FOLDER)
+    d.add("F-syn", "F-ovik", "Ovik Solar", FOLDER)
+    for i, n in enumerate(["KYC", "Financials", "ITR", "PPA", "Bank Statement", "Networth Certificate",
+                           "Bhagwati kripa Solar Mills Docs"]):
+        d.add("F-ovik", f"F-ovik-{i}", n, FOLDER)
+    d.add("F-syn", "F-dexler", "Dexler", FOLDER)
+    d.add("F-syn", "F-indus", "Indus Assist", FOLDER)
+    d.add("F-indus", "x-indus", "Audited FY25.pdf", data=b"%PDF indus")
+    d.add("F-own", "F-sri", "Sri Chakra", FOLDER)
+    d.add("F-sri", "F-srip", "Sri Chakra polyplast", FOLDER)
+    d.add("F-srip", "x-srip", "GST certificate.pdf", data=b"%PDF src gst")
+    d.add("F-sri", "x-sanc", "Evam_Sanction_Letter.pdf", data=b"%PDF evam sanction")
+    d.add("F-own", "F-untitled", "Untitled folder", FOLDER)
+    firms = [Firm(id="e-src", name="Srichakra Polyplast (India) Pvt. Ltd.", legal_name="Srichakra Polyplast (India) Pvt Ltd"),
+             Firm(id="e-srr", name="Srichakra Reclamations Private Limited", legal_name="Srichakra Reclamations Pvt Ltd"),
+             Firm(id="e-indus", name="IndusAssist Private Limited", legal_name="IndusAssist Private Limited")]
+    store = MailStore(str(tmp_path / "mail.json"))
+    reg, ingest = FakeRegister(firms), FakeIngest()
+    dr = driver.DriveReader(store, DriveGoogle(d.owner, {}), d, reg.firms_fn, ingest, driver.DriveConfig(), ["EVAM"])
+    await dr.connect("EVAM", d.owner, "c", "https://drive.google.com/drive/folders/ROOTPROGRESSED")
+    q = store.tenant("EVAM").setdefault("drive_queue", {})
+    q["F-untitled"] = {"folder_id": "F-untitled", "owner": d.owner, "name": "Untitled folder", "path": "Own Book/Untitled folder"}
+    await dr.run_drive("EVAM", d.owner)
+    q = store.tenant("EVAM")["drive_queue"]
+    by_path = {e["path"]: e for e in q.values()}
+    assert set(by_path) == {"Syndication/Ovik Solar", "Syndication/Dexler", "Own Book/Sri Chakra/Evam_Sanction_Letter.pdf"}
+    assert by_path["Syndication/Ovik Solar"]["under"] == "container"
+    assert by_path["Syndication/Dexler"]["under"] == "container"
+    sanc = by_path["Own Book/Sri Chakra/Evam_Sanction_Letter.pdf"]
+    assert sanc["under"] == "group" and sanc["suggested"]["name"].startswith("Srichakra")
+    filed = {c["filename"]: c["entity_id"] for c in ingest.calls}
+    assert filed == {"Audited FY25.pdf": "e-indus", "GST certificate.pdf": "e-src"}, "spacing no longer hides a company"

@@ -75,7 +75,8 @@ TYPE_RX = re.compile(r"\b(nda'?s?|non.?disclosure|mandates?|credit|cam|mom|minut
                      r"term sheets?|kyc|financials?|legal|progressed|syndication|"
                      r"lending|leasing|assets?|deals?|pipeline|closed|live|active|disbursed|"
                      r"rejected|dropped|onboarding|proposals?|teasers?|information memorandum|"
-                     r"due diligence|valuations?|monitoring)\b", re.I)
+                     r"due diligence|valuations?|monitoring|own ?book|our book|book|portfolio|progressed deals?|"
+                     r"pipeline deals?|sanctioned|live deals?|closed deals?)\b", re.I)
 CONTAINER_RX = re.compile(r"\b(customer groups?|customers|clients|standalone|companies|groups|"
                           r"asset markets?|transactions|deals|prospects|portfolio|borrowers|"
                           r"live cases|closed cases)\b", re.I)
@@ -116,13 +117,84 @@ def match_folder(name: str, firms: list[Firm]) -> Match | None:
     if len(exact) > 1:
         return Match(exact[0].firm, 0.6, "folder name fits several companies")
     if not partial:
-        return None
+        return _close_match(name, firms)
     partial.sort(key=lambda p: p[0], reverse=True)
     best = partial[0]
     if len(partial) > 1 and partial[1][0] == best[0] and partial[1][1].firm.id != best[1].firm.id:
         return Match(best[1].firm, 0.6, "folder name fits several companies")
     return best[1]
 
+
+# Words people add to a folder name that say nothing about the company.
+_FOLDER_NOISE_RX = re.compile(r"\b(documents?|docs?|data|files?|folder|updated|update|new|latest|final|"
+                              r"copy|old|details|papers?|india|group|services?)\b|[_\-]\d+$", re.I)
+
+
+def _compact(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", (s or "").lower())
+
+
+def _close_match(name: str, firms: list[Firm]) -> Match | None:
+    """Spacing, typos and extra words: "Sri Chakra polyplast" = Srichakra Polyplast,
+    "CheckPower" = Chek Power, "INDENTIFYPLUS DELIVERY SERVICE" = Identifyplus Delivery
+    Services, "Aapaavani New Updated" = Aapaavani Environmental Solutions. Close enough
+    and only one company → filed (0.85, or 0.80 for a name inside a name); otherwise the
+    best guess is offered to a person (0.6)."""
+    from difflib import SequenceMatcher
+
+    from app.mail.match import _COMMON_FIRST
+
+    c = _compact(_FOLDER_NOISE_RX.sub(" ", _CORP_RX.sub(" ", name)))
+    if len(c) < 5 or c in _COMMON_FIRST:
+        return None
+    scored: list[tuple[float, str, Firm]] = []
+    for f in firms:
+        best = 0.0
+        how = ""
+        # a name in brackets is the company's other name: "ANV Web Ventures (RidEV)"
+        extra = re.findall(r"\(([^)]{3,40})\)", f"{f.name} {f.legal_name}")
+        for raw in {f.name, f.legal_name, *f.aliases, f.code, *extra}:
+            k = _compact(_FOLDER_NOISE_RX.sub(" ", _CORP_RX.sub(" ", raw or "")))
+            if len(k) < 4:
+                continue
+            if k == c:
+                best, how = 1.0, raw
+                break
+            if (c in k or k in c) and min(len(c), len(k)) >= 5 and min(len(c), len(k)) / max(len(c), len(k)) >= 0.3:
+                if best < 0.9:
+                    best, how = 0.9, raw
+                continue
+            r = SequenceMatcher(None, c, k).ratio()
+            if r > best:
+                best, how = r, raw
+        if best >= 0.78:
+            scored.append((best, how, f))
+    if not scored:
+        return None
+    scored.sort(key=lambda x: x[0], reverse=True)
+    top, how, firm = scored[0]
+    rival = next((x for x in scored[1:] if x[2].id != firm.id), None)
+    if rival is not None and rival[0] >= top - 0.03:
+        return Match(firm, 0.6, f"folder name is close to several companies ({firm.name}, {rival[2].name})")
+    if top >= 1.0:
+        return Match(firm, 0.95, f"folder name = {how} (spacing)")
+    if top >= 0.92:
+        return Match(firm, 0.85, f"folder name is close to {how}")
+    if top >= 0.9:
+        return Match(firm, 0.80, f"folder name contains {how}" if len(c) < len(_compact(how)) else f"{how} is in the folder name")
+    return Match(firm, 0.6, f"folder name is like {how}")
+
+
+# A subfolder named for a kind of document: its parent is ONE company's folder.
+DOC_FOLDER_RX = re.compile(
+    r"^\s*[\d.\-_ ]*(company kyc|individual kyc|kyc|financials?|financial statements?|audited|provisional|"
+    r"bank ?statements?|banking|itr|income tax|gst( returns?)?|ppa|net ?worth( certificates?)?|"
+    r"cma|projections?|dpr|land( documents?)?|legal|sanctions?|agreements?|stock statements?|cibil|"
+    r"bureau|tax|compliance|promoters?|directors?|security|valuations?|cam|mom|minutes|"
+    r"additional docs?|other docs?|others?|ratings?|credit rating|insurance|approvals?|business|operations|"
+    r"projects?|funding|analyst|credit appraisal|monitoring|collections?|general correspondence|"
+    r"meetings?|corporate documents?)\b[\w &,]{0,32}$",
+    re.I)
 
 _version = version_of
 
@@ -361,7 +433,8 @@ class DriveReader:
         if task is not None:
             self.running[key] = task
         stats: dict[str, Any] = {"folders": 0, "mapped": 0, "waiting": 0, "files": 0,
-                                 "documents": {}, "skipped": {}, "errors": 0, "note": ""}
+                                 "documents": {}, "skipped": {}, "errors": 0, "note": "",
+                                 "pass_id": time.time()}
         rec["last_run"] = time.time()
         try:
             access = await self._access(rec)
@@ -374,6 +447,12 @@ class DriveReader:
                                          budget, stats)
             if budget[0] <= 0:
                 stats["note"] = "More files wait for the next pass."
+            # The whole tree was read: what this person's Drive no longer shows as waiting
+            # (renamed, now matched, now skipped, moved away) leaves the waiting list.
+            q = self._sec(tenant, "drive_queue")
+            for fid in [k for k, e in q.items()
+                        if e.get("owner") == email and e.get("seen_pass") != stats["pass_id"]]:
+                q.pop(fid, None)
             rec["status"] = "connected"
             rec["error"] = None
             rec["last_ok"] = time.time()
@@ -416,7 +495,8 @@ class DriveReader:
 
     async def _customers_in(self, tenant: str, owner: str, access: str, root: dict[str, Any],
                             folder_id: str, trail: list[str], level: int, firms: list[Firm],
-                            budget: list[int], stats: dict[str, Any]) -> None:
+                            budget: list[int], stats: dict[str, Any], *, under: str = "root",
+                            guess: Match | None = None) -> None:
         """Each folder here is a customer (matched or waiting), a folder that HOLDS
         customers — a container ("Customer Groups"), a kind of document ("NDA's"), a deal
         stage ("Progressed Deals / Syndication") or a group whose subfolders are its
@@ -425,7 +505,8 @@ class DriveReader:
         tied to the company its name names, or waits for a person."""
         for item in await self.drive.children(access, folder_id, drive_id=root.get("drive_id")):
             if item.get("mimeType") != FOLDER:
-                await self._loose_file(tenant, owner, access, root, item, trail, firms, budget, stats)
+                await self._loose_file(tenant, owner, access, root, item, trail, firms, budget, stats,
+                                       under=under, guess=guess)
                 continue
             name = str(item.get("name") or "")
             if item["id"] in self._sec(tenant, "drive_ignored"):
@@ -448,11 +529,18 @@ class DriveReader:
             # folders is read as a group, not filed as one company.
             matched = m is not None and m.confidence >= self.config.min_confidence
             looks_like_holder = bool(CONTAINER_RX.search(name)) or (not matched and bool(TYPE_RX.search(name)))
-            if level < 3 and not exact and (looks_like_holder or await self._holds_customers(
-                    tenant, access, root, item, firms)):
+            # What the folder holds decides what it is: KYC, Financials, ITR, PPA… inside
+            # = ONE company's folder (it waits as one item, never opened as a group);
+            # a known company's folder inside = a group.
+            kind = None if exact or level >= 3 else await self._folder_kind(tenant, access, root, item, firms)
+            if level < 3 and not exact and kind != "company" and (looks_like_holder or kind == "group"):
                 stats["groups"] = stats.get("groups", 0) + 1
-                await self._customers_in(tenant, owner, access, root, item["id"], [*trail, name],
-                                         level + 1, firms, budget, stats)
+                as_group = kind == "group" and not looks_like_holder
+                await self._customers_in(
+                    tenant, owner, access, root, item["id"], [*trail, name], level + 1, firms, budget,
+                    stats, under="group" if as_group else "container",
+                    # what lies loose in a group is most likely its flagship's (a guess)
+                    guess=(m if as_group and m is not None else guess))
                 continue
             if m is not None and m.confidence >= self.config.min_confidence:
                 maps[item["id"]] = {"entity_id": m.firm.id, "entity_name": m.firm.name,
@@ -464,7 +552,26 @@ class DriveReader:
                                  maps[item["id"]], budget, stats)
                 continue
             stats["folders"] += 1
-            self._wait(tenant, owner, item, trail, m, stats)
+            self._wait(tenant, owner, item, trail, m or guess, stats, under=under)
+
+    async def _folder_kind(self, tenant: str, access: str, root: dict[str, Any],
+                           item: dict[str, Any], firms: list[Firm]) -> str | None:
+        """"company" — its subfolders are kinds of document (KYC, Financials, Bank
+        Statement, ITR, PPA…): one company's folder; "group" — a known or matching
+        company's folder sits inside; else None."""
+        maps = self._sec(tenant, "drive_folders")
+        kids = [c for c in await self.drive.children(access, item["id"], drive_id=root.get("drive_id"))
+                if c.get("mimeType") == FOLDER]
+        docs = sum(1 for c in kids if DOC_FOLDER_RX.search(str(c.get("name") or "")))
+        if docs >= 2 and docs * 5 >= len(kids) * 2:
+            return "company"
+        for c in kids:
+            if c["id"] in maps:
+                return "group"
+            cm = match_folder(str(c.get("name") or ""), firms)
+            if cm is not None and cm.confidence >= 0.95:
+                return "group"
+        return None
 
     async def _holds_customers(self, tenant: str, access: str, root: dict[str, Any],
                                item: dict[str, Any], firms: list[Firm]) -> bool:
@@ -482,7 +589,8 @@ class DriveReader:
 
     async def _loose_file(self, tenant: str, owner: str, access: str, root: dict[str, Any],
                           item: dict[str, Any], trail: list[str], firms: list[Firm],
-                          budget: list[int], stats: dict[str, Any]) -> None:
+                          budget: list[int], stats: dict[str, Any], *, under: str = "root",
+                          guess: Match | None = None) -> None:
         """A file outside any company folder: filed under the company its name names
         ("Hyworth.docx" in Credit Notes), else it waits for a person, like a folder."""
         fid = item["id"]
@@ -510,16 +618,25 @@ class DriveReader:
             return
         if keep_reason(name, mime, int(item.get("size") or 0)) is None:
             stats["loose"] = stats.get("loose", 0) + 1
-            self._wait(tenant, owner, item, trail, m, stats, kind="file")
+            self._wait(tenant, owner, item, trail, m or guess, stats, kind="file", under=under)
 
     def _wait(self, tenant: str, owner: str, item: dict[str, Any], trail: list[str],
-              m: Match | None, stats: dict[str, Any], *, kind: str = "folder") -> None:
+              m: Match | None, stats: dict[str, Any], *, kind: str = "folder", under: str = "root") -> None:
+        """``under``: "group" — inside a group folder (decide them together);
+        "container"/"root" — inside a folder of many companies (each its own)."""
         q = self._sec(tenant, "drive_queue")
         fid = item["id"]
+        if fid in q and q[fid].get("owner") == owner:
+            # seen again this pass: refresh what the reader now thinks
+            q[fid].update({"under": under, "seen_pass": stats.get("pass_id"),
+                           "path": "/".join([*trail, str(item.get("name") or "")]),
+                           "suggested": ({"entity_id": m.firm.id, "name": m.firm.name,
+                                          "confidence": m.confidence, "how": m.how} if m else None)})
         if fid not in q:
             q[fid] = {"folder_id": fid, "kind": kind, "name": item.get("name") or "", "owner": owner,
                       "path": "/".join([*trail, str(item.get("name") or "")]),
                       "link": item.get("webViewLink"), "queued_at": time.time(),
+                      "under": under, "seen_pass": stats.get("pass_id"),
                       "suggested": ({"entity_id": m.firm.id, "name": m.firm.name,
                                      "confidence": m.confidence, "how": m.how} if m else None)}
         stats["waiting"] += 1

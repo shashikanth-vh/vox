@@ -72,6 +72,23 @@ An interaction dated before a lead's last touch adds history only: the lead's
 last-interaction date and next action are updated by an interaction at or after the
 last touch, never rewound by a backfill.
 
+## How Drive folders are read (release 386)
+
+Prateek's main Drive source is **Progressed Deals**, holding **Own Book** (Evam's own
+lending book) and **Syndication** (syndicated deals); every folder inside those is a
+company. "Client and related / CAM" holds one folder per company's CAM.
+
+- **Folder of many companies** (Own Book, Syndication, CAM, Customer Groups…): opened;
+  each folder inside is matched on its own, never "place all on one company".
+- **One company's folder** — its subfolders are kinds of document (KYC, Financials, Bank
+  Statement, ITR, PPA, Kannan's 01–13…): matched as a whole or waits as ONE item.
+- **A group** — it holds a known company's folder (Sri Chakra holds Srichakra Polyplast):
+  opened; what lies loose in it waits with the group's company as the guess, and the
+  screen offers to place it all at once.
+- **Names** match through spacing, typos and extra words (Docs, Updated, New, Pvt Ltd);
+  a company's other name in brackets ("ANV Web Ventures (RidEV)") counts.
+- The waiting list is rebuilt on every pass of that person's Drive.
+
 ## Kannan's thirteen Data Register folders (release 385)
 
 The team's decision (4 Dec 2026): Kannan's thirteen folders per company (brief v2,

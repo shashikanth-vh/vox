@@ -184,6 +184,9 @@ export interface DriveStatus {
 export interface DriveFolder {
   folder_id: string;
   kind?: 'folder' | 'file';   // a file outside any company folder ("Credit Notes / MFT.docx")
+  /** "group": inside one group's folder (decide together); "container"/"root": inside a
+   *  folder of many companies (Own Book, Syndication) — each is its own company. */
+  under?: 'group' | 'container' | 'root';
   name: string;
   owner: string;
   path?: string;
