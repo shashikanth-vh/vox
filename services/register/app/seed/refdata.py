@@ -148,9 +148,11 @@ REF_VALUES: dict[str, list[str]] = {
                         "Restructured"],
     # Data Register (documents) dropdowns.
     "Document Section": [
-        "KYC & Constitutional", "Promoters & Management", "Financials", "Banking & Debt",
-        "Compliance & Bureau", "Business & Project", "Deal Documents",
-        "Sanction, Agreements & Disbursement", "Monitoring & Collections",
+        "Company KYC & Corporate Documents", "Promoters & Management", "Business & Operations",
+        "Financial Statements & Tax", "Banking & Existing Borrowings", "Projects, Assets & Security",
+        "Funding Requests & Transactions", "Analyst Workings", "Credit Appraisal & Approvals",
+        "Sanctions, Agreements & Disbursements", "Monitoring & Collections",
+        "General Correspondence & Clarifications", "Meetings & Meeting Records",
     ],
     "Document Status": ["On File", "Pending", "Verified", "Waived", "Rejected",
                         "Superseded", "Expired"],

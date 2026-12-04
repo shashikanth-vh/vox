@@ -117,14 +117,24 @@ def is_zip(name: str, ctype: str, blob: bytes) -> bool:
     return "[Content_Types].xml" not in names
 # The Data Register stores a section as the UI's short code (documentsService.ts);
 # settings and reports use the names people see. Both are accepted.
-SECTION_NAMES = {"kyc": "KYC & Constitutional", "prom": "Promoters & Management",
-                 "fin": "Financials", "bank": "Banking & Debt",
-                 "comp": "Compliance & Bureau", "proj": "Business & Project",
-                 "deal": "Deal Documents", "sanc_disb": "Sanction, Agreements & Disbursement",
-                 "monitor": "Monitoring & Collections",
-                 # the folder's name before the nine-folder standard (Dec 2026): settings
-                 # that still say it keep meaning the same folder
-                 "project & technical": "Business & Project"}
+SECTION_NAMES = {"kyc": "Company KYC & Corporate Documents", "prom": "Promoters & Management",
+                 "ops": "Business & Operations", "fin": "Financial Statements & Tax",
+                 "bank": "Banking & Existing Borrowings", "proj": "Projects, Assets & Security",
+                 "deal": "Funding Requests & Transactions", "work": "Analyst Workings",
+                 "cam": "Credit Appraisal & Approvals", "sanc_disb": "Sanctions, Agreements & Disbursements",
+                 "monitor": "Monitoring & Collections", "corr": "General Correspondence & Clarifications",
+                 "meet": "Meetings & Meeting Records",
+                 # Kannan's thirteen folders were adopted on 4 Dec 2026: settings and old rows
+                 # that still use an earlier folder's name keep meaning the same folder
+                 "kyc & constitutional": "Company KYC & Corporate Documents",
+                 "financials": "Financial Statements & Tax",
+                 "banking & debt": "Banking & Existing Borrowings",
+                 "project & technical": "Projects, Assets & Security",
+                 "business & project": "Projects, Assets & Security",
+                 "deal documents": "Funding Requests & Transactions",
+                 "sanction, agreements & disbursement": "Sanctions, Agreements & Disbursements",
+                 "comp": "Financial Statements & Tax",
+                 "compliance & bureau": "Financial Statements & Tax"}
 
 
 # PULSE says GOOD / BAD / UGLY / POLICY; the rubric's news lines use the radar's colours.
@@ -233,9 +243,11 @@ _KIND_OF_TEXT = (("bank statement", r"prism ledger summary|statement of account|
                                                  r"|registration)|udyam|registration certificate"),
                  ("legal / litigation report", r"litigation|court cases?|ecourts"),
                  ("KYC", r"permanent account number|income tax department|aadhaa?r"))
-# Only where a section holds ONE kind: "Banking & Debt" holds statements AND sanction
-# letters, and calling a letter a statement would vouch for bank data that is not there.
-_SECTION_KIND = {"kyc": "KYC", "prom": "KYC", "fin": "financial statements"}
+# Only where a section holds ONE kind: "Banking & Existing Borrowings" holds statements
+# AND sanction letters, and calling a letter a statement would vouch for bank data that is
+# not there. "Financial Statements & Tax" now holds GST returns and ITRs too (Kannan's
+# folders, Dec 2026), so it no longer vouches for financial statements on its own.
+_SECTION_KIND = {"kyc": "KYC", "prom": "KYC"}
 
 
 def kind_of(name: str, section: str = "", text: str = "") -> str | None:

@@ -81,8 +81,8 @@ def test_our_fee_invoices_and_prism_draft_cams_are_not_filed_but_the_customers_i
     ("scan.pdf", ["05 Banking & Existing Borrowings"], "bank"),
     ("Evam sanction letter.pdf", ["10 Sanctions, Agreements & Disbursements"], "sanc_disb"),
     ("Promoter PAN.pdf", ["02 Promoters & Management"], "prom"),
-    ("bank statement.pdf", ["12 General Correspondence & Clarifications"], "bank"),
-    ("notes.pdf", ["13 Meetings & Meeting Records"], None),
+    ("bank statement.pdf", ["12 General Correspondence & Clarifications"], "corr"),
+    ("notes.pdf", ["13 Meetings & Meeting Records"], "meet"),
 ])
 def test_kannans_thirteen_folders_map_to_the_data_registers_folders(name, folders, want):
     assert section_for(name, folders) == want
@@ -514,9 +514,9 @@ async def test_a_drive_laid_out_by_kind_of_document_is_read_company_by_company(t
         "Oxyzo NDA signed.pdf": ("e-oxyzo", "deal"),        # NDA's / Oxyzo
         "signed copy.pdf": ("e-axel", "deal"),              # NDA's / Axel Renewables 60MW NDA
         "Mandate.pdf": ("e-oxyzo", "deal"),                 # Mandate letters / Oxyzo
-        "MFT.docx": ("e-mft", "deal"),                      # Credit Notes / …, named by company code
-        "Hyworth.docx": ("e-hyworth", "deal"),              # … named by company name
-        "Oxyzo kickoff MOM.pdf": ("e-oxyzo", None),         # MOM, company in the file name
+        "MFT.docx": ("e-mft", "cam"),                       # Credit Notes / …, named by company code
+        "Hyworth.docx": ("e-hyworth", "cam"),               # … named by company name
+        "Oxyzo kickoff MOM.pdf": ("e-oxyzo", "meet"),       # MOM, company in the file name
         "Term sheet v2.pdf": ("e-wog", "deal"),             # Progressed Deals / Syndication / WOG
     }, got
     waiting = {e["name"]: e for e in dr.queue("EVAM")}
@@ -541,7 +541,7 @@ async def test_a_drive_laid_out_by_kind_of_document_is_read_company_by_company(t
     ("scan.pdf", ["01 KYC & Constitutional"], "kyc"),
     ("scan.pdf", ["02 Financials", "FY25"], "fin"),
     ("scan.pdf", ["03 Banking & Debt"], "bank"),
-    ("scan.pdf", ["04 Compliance & Bureau"], "comp"),
+    ("scan.pdf", ["04 Compliance & Bureau"], "fin"),
     ("scan.pdf", ["05 Project & Technical"], "proj"),
     ("scan.pdf", ["06 Deal Documents"], "deal"),
     ("notes.pdf", ["07 Other"], None),

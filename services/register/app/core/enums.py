@@ -264,10 +264,20 @@ class DocumentSection(StrEnum):
     COMPLIANCE_BUREAU = "Compliance & Bureau"
     PROJECT_TECHNICAL = "Project & Technical"   # renamed "Business & Project" (Dec 2026)
     DEAL_DOCUMENTS = "Deal Documents"
+    # Kannan's thirteen folders (adopted 4 Dec 2026)
+    COMPANY_KYC = "Company KYC & Corporate Documents"
     PROMOTERS_MANAGEMENT = "Promoters & Management"
-    BUSINESS_PROJECT = "Business & Project"
-    SANCTION_DISBURSEMENT = "Sanction, Agreements & Disbursement"
+    BUSINESS_OPERATIONS = "Business & Operations"
+    FINANCIAL_STATEMENTS_TAX = "Financial Statements & Tax"
+    BANKING_BORROWINGS = "Banking & Existing Borrowings"
+    PROJECTS_ASSETS_SECURITY = "Projects, Assets & Security"
+    FUNDING_REQUESTS = "Funding Requests & Transactions"
+    ANALYST_WORKINGS = "Analyst Workings"
+    CREDIT_APPRAISAL = "Credit Appraisal & Approvals"
+    SANCTIONS_DISBURSEMENTS = "Sanctions, Agreements & Disbursements"
     MONITORING_COLLECTIONS = "Monitoring & Collections"
+    GENERAL_CORRESPONDENCE = "General Correspondence & Clarifications"
+    MEETINGS = "Meetings & Meeting Records"
 
 
 class DocumentStatus(StrEnum):

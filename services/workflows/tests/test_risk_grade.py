@@ -163,8 +163,8 @@ async def test_the_grade_reads_the_data_register_the_cam_way(monkeypatch):
     assert len(sent["panorama"]["interactions"]) == 30
     fates = {d["name"]: d for d in g["inputs"]["documents"]}
     assert all(f["used"] for f in fates.values()) and len(fates) == 4
-    assert fates["Macwin_CMA Axis - Company.xls"]["section"] == "Financials"
-    assert sent["documents"][0]["section"] == "Financials"
+    assert fates["Macwin_CMA Axis - Company.xls"]["section"] == "Financial Statements & Tax"
+    assert sent["documents"][0]["section"] == "Financial Statements & Tax"
 
     again = await _call(app, "POST", "/v1/panorama/risk-grade", json=BODY)
     assert again.json()["cached"] is True and len(ai.grades) == 1

@@ -107,10 +107,13 @@ def review_state(d: dict[str, Any]) -> str:
 
 OUTCOME = {"new": "Filed (new)", "duplicate": "Already on file - linked as a source",
            "version": "Filed as a newer version", "seen": "Already filed earlier"}
-SECTION = {"kyc": "KYC & Constitutional", "fin": "Financials", "bank": "Banking & Debt",
-           "comp": "Compliance & Bureau", "proj": "Business & Project", "deal": "Deal Documents",
-           "prom": "Promoters & Management", "sanc_disb": "Sanction, Agreements & Disbursement",
-           "monitor": "Monitoring & Collections"}
+SECTION = {"kyc": "Company KYC & Corporate Documents", "prom": "Promoters & Management",
+           "ops": "Business & Operations", "fin": "Financial Statements & Tax",
+           "bank": "Banking & Existing Borrowings", "proj": "Projects, Assets & Security",
+           "deal": "Funding Requests & Transactions", "work": "Analyst Workings",
+           "cam": "Credit Appraisal & Approvals", "sanc_disb": "Sanctions, Agreements & Disbursements",
+           "monitor": "Monitoring & Collections", "corr": "General Correspondence & Clarifications",
+           "meet": "Meetings & Meeting Records", "comp": "Compliance & Bureau (retired)"}
 
 
 def ts(v: Any) -> str:

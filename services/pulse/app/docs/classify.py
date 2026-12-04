@@ -1,8 +1,9 @@
 """Which Data Register folder a found file belongs in, and which files are worth keeping.
 
 Shared by the mailbox reader (attachments) and the Drive reader (customer folders).
-The folder keys are the Data Register's own sections — the nine folders (Dec 2026):
-kyc, prom, fin, bank, comp, proj, deal, sanc_disb, monitor. A Drive subfolder's name speaks first ("Financials/FY25/…" → fin), then the
+The folder keys are the Data Register's own sections — Kannan's thirteen folders
+(adopted 4 Dec 2026): kyc, prom, ops, fin, bank, proj, deal, work, cam, sanc_disb,
+monitor, corr, meet. A Drive subfolder's name speaks first ("Financials/FY25/…" → fin), then the
 file name ("HDFC statement Apr-Sep.pdf" → bank). Nothing recognisable → ``None``,
 and the register files it under "From email" / "From Drive" for a person to sort.
 Every file arrives as *Needs review*: this only chooses the folder, never a checklist
@@ -14,73 +15,97 @@ from __future__ import annotations
 import re
 
 # Order matters: the first rule that matches wins, so the narrower phrases come first
-# ("bank statement" before "statement", "gst return" before "gst"). The nine Data
-# Register folders (Dec 2026): kyc, prom, fin, bank, comp, proj, deal, sanc_disb, monitor.
+# ("bank statement analysis" before "bank statement", "promoter CIBIL" before "CIBIL").
+# Kannan's thirteen folders per company (brief v2, 28 Nov 2026; adopted 4 Dec 2026):
+#   01 kyc  Company KYC & Corporate Documents   08 work  Analyst Workings
+#   02 prom Promoters & Management              09 cam   Credit Appraisal & Approvals
+#   03 ops  Business & Operations               10 sanc_disb Sanctions, Agreements & Disbursements
+#   04 fin  Financial Statements & Tax          11 monitor Monitoring & Collections
+#   05 bank Banking & Existing Borrowings       12 corr  General Correspondence & Clarifications
+#   06 proj Projects, Assets & Security         13 meet  Meetings & Meeting Records
+#   07 deal Funding Requests & Transactions
 _RULES: list[tuple[str, str]] = [
-    ("comp", r"gst ?returns?|gstr|crif|bureau|experian|equifax|company cibil|commercial cibil|"
-             r"statutory|compliance(?! certificate)|epf|esic|tds return|\btds\b|roc filing|tax ?documents?|"
-             r"pas ?filing|\bmca\b ?filings?|\bcibil\b"),
-    # after sanction: our facility's agreements, conditions and disbursement
+    # 10 — our facility, from sanction to money out
     ("sanc_disb", r"disburs|drawdown|draw ?down|facility agreement|loan agreement|hypothecation|"
                   r"deed of guarantee|guarantee deed|conditions? precedent|\bcps?\b|\bcs\b ?compliance|"
                   r"pre.?disbursement|post.?disbursement|security creation|charge creation|\bchg.?1\b|"
                   r"sanction letter.{0,20}evam|evam.{0,20}sanction|executed (agreement|documents?)|"
                   r"signed (agreement|sanction)|\bnach\b|\bpdc\b|lien marking"),
-    # while the loan runs: stock, covenants, collections
+    # 11 — while the loan runs
     ("monitor", r"stock ?statements?|stock_statement|drawing power|\bdp\b ?(statement|working)?|"
                 r"covenants?|compliance certificate|\bqis\b|\bmsod\b|monitoring|collections?|"
-                r"end ?use certificate|unhedged|insurance (policy|renewal)|\bfiu\b"),
-    ("bank", r"bank ?statement|statement of account|"
-             r"\b(hdfc|icici|sbi|axis|kotak|idfc|indusind|federal|canara|pnb|rbl|yes|bob|"
-             r"union|indian|boi|uco|idbi)\b.{0,30}\bstatements?\b|\bsoa\b|bank|sanction letter|sanction|"
-             r"loan ?(statement|outstanding)|repayment|emi|overdraft|\bod\b|\bcc limit|"
-             r"cash credit|debt|borrowing|lender|\bnoc\b|\blien\b"),
-    # the people behind the company: promoters', directors', guarantors' own papers
+                r"repayment schedule|end ?use certificate|unhedged|insurance (policy|renewal)|\bfiu\b"),
+    # 02 — the people behind the company
     ("prom", r"promoters?|directors?'? ?(kyc|pan|aadhaa?r|itr|net ?worth|cibil|profile|resume|cv)|"
              r"\bdin\b|guarantors?|personal (itr|net ?worth|cibil|kyc|balance sheet)|"
              r"net ?worth|networth|\bnw\b|aadhaa?r|passport|voter|driving licen|"
              r"management (profile|team)|key managerial"),
+    # 13 — meetings
+    ("meet", r"meeting notes|minutes of (the )?meeting|\bmom\b|meeting minutes|call notes|"
+             r"notes by gemini|read ai|otter|discussion notes"),
+    # 09 — Evam's credit appraisal and approvals
+    ("cam", r"\bcam\b|credit appraisal|credit memo|credit notes?|credit quer(y|ies)|"
+            r"approval note|credit committee|\bic\b ?(note|approval)|approvals?\b"),
+    # 08 — Evam's own analysis of the customer's documents
+    ("work", r"analyst workings?|workings?|spreads?\b|financial model|\bmodel\b|"
+             r"bank statement analysis|\bbsa\b|gst analysis|ratio analysis|analysis"),
+    # 05 — existing banking, borrowings and the company's bureau
+    ("bank", r"bank ?statement|statement of account|"
+             r"\b(hdfc|icici|sbi|axis|kotak|idfc|indusind|federal|canara|pnb|rbl|yes|bob|"
+             r"union|indian|boi|uco|idbi)\b.{0,30}\bstatements?\b|\bsoa\b|bank|sanction letter|sanction|"
+             r"loan ?(statement|outstanding)|repayment|emi|overdraft|\bod\b|\bcc limit|"
+             r"cash credit|debt|borrowing|lender|\bnoc\b|\blien\b|cibil|crif|bureau|experian|equifax"),
+    # 04 — the company's numbers and taxes
     ("fin", r"financial|audited|audit report|balance ?sheet|\bbs\b|p ?& ?l|p ?and ?l|pnl|"
             r"profit|provisional|\bitr\b|income tax|26 ?as|cma|projection|forecast|"
-            r"\bmis\b|ledger|trial balance|valuation|revenue|cash ?flows?|"
-            r"form 3c[abd]|tax audit|computation"),
+            r"\bmis\b|ledger|trial balance|revenue|cash ?flows?|form 3c[abd]|tax audit|computation|"
+            r"gst ?returns?|gstr|\btds\b|tds return|tax ?documents?|statutory|epf|esic|\btax\b"),
+    # 01 — the company's identity and corporate records
     ("kyc", r"kyc|\bpan\b|certificate of incorporation|"
             r"\bcoi\b|incorporation|\bmoa\b|\baoa\b|memorandum|articles of association|"
             r"gst ?(certificate|registration|reg)|udyam|msme|shareholding|share ?holding|"
             r"cap ?table|director|board resolution|constitution|partnership deed|"
-            r"llp agreement|\blei\b|legal entity identifier"),
-    # what the business does and the project being financed
-    ("proj", r"\bdpr\b|project report|project|technical|ppa|offtake|land|lease deed|"
-             r"environment|clearance|epc|engineering|site|capex|quotation|feasibility|\bsld\b|"
-             r"single line diagram|\bga\b ?layout|layout|pvsyst|approval letters?|property papers?|"
-             r"title deed|lease (deed|agreement)|land lease|\bie\b ?report|work ?orders?|\bloa\b|letter of award|purchase orders?|\bpo\b|"
-             r"order book|business details|company (profile|overview)|customer list|top (ten|10) customers|"
-             r"process"),
-    ("deal", r"term ?sheet|mandate|\bim\b|information memorandum|teaser|pitch|deck|\bnda|"
-             r"credit notes?|credit appraisal|credit memo|\bcam\b|analyst workings?|"
+            r"llp agreement|\blei\b|legal entity identifier|roc filing|\bmca\b|pas ?filing|\bpas.?3\b"),
+    # 03 — what the business does
+    ("ops", r"company (profile|overview|brochure)|corporate (profile|brochure|presentation)|"
+            r"\bdeck\b|presentation|brochure|order ?book|work ?orders?|\bloa\b|letter of award|"
+            r"purchase orders?|\bpo\b|customer list|top (ten|10) customers|customers|business details|"
+            r"operat|capacity|production|process"),
+    # 06 — the project, the assets and the security
+    ("proj", r"\bdpr\b|project report|project|technical|ppa|offtake|land|lease (deed|agreement)|"
+             r"land lease|lease deed|environment|clearance|epc|engineering|site|capex|quotation|"
+             r"feasibility|\bsld\b|single line diagram|\bga\b ?layout|layout|pvsyst|approval letters?|"
+             r"property papers?|title deed|\bie\b ?report|valuation|security documents?|mortgage|asset"),
+    # 07 — the funding request and the transaction
+    ("deal", r"term ?sheet|mandate|\bim\b|information memorandum|teaser|pitch|\bnda|"
              r"non.?disclosure|engagement letter|loi|letter of intent|agreement|proposal|"
-             r"funding request|loan application|\bipo\b|queries|query"),
+             r"funding request|loan application|requirement|\bipo\b|lender discussion"),
+    # 12 — what fits nowhere else
+    ("corr", r"correspondence|clarifications?|quer(y|ies)|response to"),
     # a person's paper, known only by the honorific in its name ("ITR Shri X", "Vijay sir")
     ("prom", r"\b(mr|mrs|ms|shri|smt)\b\.? |\bsir\b"),
 ]
 _COMPILED = [(k, re.compile(rx, re.I)) for k, rx in _RULES]
 
-# Drive subfolder names that are a filing scheme of their own — the nine-folder
-# standard ("02 Promoters & Management", "08 Sanction, Agreements & Disbursement"…) and
-# Kannan's 13 (brief v2, 28 Nov 2026). Read before the generic words: "10 Sanctions,
-# Agreements & Disbursements" is Evam's facility, not an existing lender's sanction.
+# Drive subfolder names that are a filing scheme of their own — Kannan's 13 folders
+# (and the six- and nine-folder names used before, so folders laid out either way read
+# right). Read before the generic words: "10 Sanctions, Agreements & Disbursements" is
+# Evam's facility, not an existing lender's sanction.
 _FOLDER_RULES: list[tuple[str | None, re.Pattern[str]]] = [(k, re.compile(rx, re.I)) for k, rx in [
     ("prom", r"promoters?\s*(and|&)?\s*(management|directors?)?|directors?\s*kyc|guarantors?"),
     ("kyc", r"company kyc|corporate documents|kyc\s*(and|&)\s*constitutional"),
     ("sanc_disb", r"sanctions?,?\s*(agreements?|and|&)|disbursements?|post.?sanction|executed documents?"),
     ("monitor", r"monitoring|collections?|stock statements?"),
-    ("deal", r"deal documents?|funding requests?|credit appraisal|analyst workings?|\bcam\b"),
-    ("fin", r"financial statements"),
-    ("bank", r"banking\s*(and|&)\s*(existing|debt)"),
-    ("comp", r"compliance\s*(and|&)\s*bureau"),
-    ("proj", r"projects?,?\s*assets|business\s*(and|&)\s*(operations|project)"),
-    (None, r"general correspondence|meetings?\s*(and|&)?\s*meeting records|^\s*\d*\s*meetings?\b|"
-           r"^\s*\d*\s*others?\s*$"),
+    ("work", r"analyst workings?|workings?"),
+    ("cam", r"credit appraisal|approvals?|\bcam\b"),
+    ("deal", r"funding requests?|deal documents?|transactions?"),
+    ("ops", r"business\s*(and|&)\s*operations"),
+    ("fin", r"financial statements|financials?\s*(and|&)\s*tax|compliance\s*(and|&)\s*bureau"),
+    ("bank", r"banking\s*(and|&)\s*(existing|debt)|existing borrowings"),
+    ("proj", r"projects?,?\s*assets|business\s*(and|&)\s*project|project\s*(and|&)\s*technical"),
+    ("corr", r"general correspondence|clarifications?"),
+    ("meet", r"meetings?\s*(and|&)?\s*meeting records|^\s*\d*\s*meetings?\b|minutes"),
+    (None, r"^\s*\d*\s*others?\s*$"),
 ]]
 
 

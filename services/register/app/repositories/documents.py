@@ -122,11 +122,14 @@ def _object_key(
     return f"{tenant_id}/{subject_type}/{subject_id}/{uuid.uuid4().hex}-{safe}"
 
 
-_SECTION_TITLES = {"kyc": "KYC & Constitutional", "prom": "Promoters & Management",
-                   "fin": "Financials", "bank": "Banking & Debt",
-                   "comp": "Compliance & Bureau", "proj": "Business & Project",
-                   "deal": "Deal Documents", "sanc_disb": "Sanction, Agreements & Disbursement",
-                   "monitor": "Monitoring & Collections"}
+# Kannan's thirteen folders (adopted 4 Dec 2026), by the Data Register's short codes.
+_SECTION_TITLES = {"kyc": "Company KYC & Corporate Documents", "prom": "Promoters & Management",
+                   "ops": "Business & Operations", "fin": "Financial Statements & Tax",
+                   "bank": "Banking & Existing Borrowings", "proj": "Projects, Assets & Security",
+                   "deal": "Funding Requests & Transactions", "work": "Analyst Workings",
+                   "cam": "Credit Appraisal & Approvals", "sanc_disb": "Sanctions, Agreements & Disbursements",
+                   "monitor": "Monitoring & Collections", "corr": "General Correspondence & Clarifications",
+                   "meet": "Meetings & Meeting Records"}
 
 
 async def _refuse_duplicate(session: AsyncSession, tenant_id: uuid.UUID, subject_type: str,

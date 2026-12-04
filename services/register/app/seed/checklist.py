@@ -1,7 +1,7 @@
 """Default Data Register checklist template (Evam's standard document requirements).
 
 Seeded per-tenant into ``document_checklist`` so a fresh Register renders the same
-checklist ATLAS shows: 9 sections (Dec 2026), 35 slots, 17 of them required. Configurable afterwards
+checklist ATLAS shows: Kannan's 13 folders (Dec 2026; 11 with checklist rows), 44 slots, 17 required. Configurable afterwards
 via ``/v1/document-checklist``. Idempotent: upserts on (tenant, applies_to, slot_key).
 """
 
@@ -16,50 +16,62 @@ from app.models import DocumentChecklistItem
 
 # (section, section_order, slot_key, label, is_required)
 DOCUMENT_CHECKLIST: list[tuple[str, int, str, str, bool]] = [
-    # 1 — KYC & Constitutional
-    ("KYC & Constitutional", 1, "coi", "Certificate of Incorporation", True),
-    ("KYC & Constitutional", 1, "moa_aoa", "MOA & AOA", True),
-    ("KYC & Constitutional", 1, "company_pan", "Company PAN", True),
-    ("KYC & Constitutional", 1, "gst_registration", "GST Registration", True),
-    ("KYC & Constitutional", 1, "shareholding_pattern", "Shareholding pattern", True),
-    # 2 — Promoters & Management
+    # 01 — Company KYC & Corporate Documents
+    ("Company KYC & Corporate Documents", 1, "coi", "Certificate of Incorporation", True),
+    ("Company KYC & Corporate Documents", 1, "moa_aoa", "MOA & AOA", True),
+    ("Company KYC & Corporate Documents", 1, "company_pan", "Company PAN", True),
+    ("Company KYC & Corporate Documents", 1, "gst_registration", "GST Registration", True),
+    ("Company KYC & Corporate Documents", 1, "shareholding_pattern", "Shareholding pattern", True),
+    # 02 — Promoters & Management
     ("Promoters & Management", 2, "promoter_director_kyc", "Promoter / Director KYC", True),
     ("Promoters & Management", 2, "promoter_net_worth", "Promoter net worth statements", False),
     ("Promoters & Management", 2, "promoter_itr", "Promoter ITRs", False),
     ("Promoters & Management", 2, "promoter_cibil", "Promoter CIBIL / bureau", False),
-    # 3 — Financials
-    ("Financials", 3, "audited_financials", "Audited financials — last 3 FYs", True),
-    ("Financials", 3, "provisional_financials", "Provisional financials — current FY", True),
-    ("Financials", 3, "itr_acknowledgements", "ITR acknowledgements — 3 years", True),
-    ("Financials", 3, "projections_cma", "Projections / CMA data", True),
-    # 4 — Banking & Debt
-    ("Banking & Debt", 4, "bank_statements", "Bank statements — 12 months", True),
-    ("Banking & Debt", 4, "loan_sanction_letters", "Existing loan sanction letters", True),
-    ("Banking & Debt", 4, "loan_outstanding_soa", "Loan outstanding / SOA", True),
-    ("Banking & Debt", 4, "repayment_track_record", "Repayment track record", False),
-    # 5 — Compliance & Bureau
-    ("Compliance & Bureau", 5, "gst_returns", "GST returns — 12 months", True),
-    ("Compliance & Bureau", 5, "cibil_consent", "CIBIL consent letter", True),
-    ("Compliance & Bureau", 5, "statutory_dues", "Statutory dues confirmation", False),
-    # 6 — Business & Project
-    ("Business & Project", 6, "project_report_dpr", "Project report / DPR", True),
-    ("Business & Project", 6, "ppa_offtake", "PPA / offtake agreement", False),
-    ("Business & Project", 6, "land_documents", "Land documents", False),
-    ("Business & Project", 6, "environmental_clearances", "Environmental clearances", False),
-    ("Business & Project", 6, "work_orders", "Work orders / LOAs / POs", False),
-    # 7 — Deal Documents
-    ("Deal Documents", 7, "mandate_letter", "Mandate letter", True),
-    ("Deal Documents", 7, "information_memorandum", "Information Memorandum", False),
-    ("Deal Documents", 7, "term_sheet", "Term sheet", False),
-    # 8 — Sanction, Agreements & Disbursement
-    ("Sanction, Agreements & Disbursement", 8, "facility_sanction_letter", "Sanction letter (this facility)", False),
-    ("Sanction, Agreements & Disbursement", 8, "facility_agreements", "Signed facility agreements", False),
-    ("Sanction, Agreements & Disbursement", 8, "cp_cs_compliance", "CP / CS compliance", False),
-    ("Sanction, Agreements & Disbursement", 8, "disbursement_proofs", "Disbursement proofs", False),
-    # 9 — Monitoring & Collections
-    ("Monitoring & Collections", 9, "stock_statements", "Stock statements", False),
-    ("Monitoring & Collections", 9, "covenant_certificates", "Covenant / compliance certificates", False),
-    ("Monitoring & Collections", 9, "collection_records", "Repayment / collection records", False),
+    # 03 — Business & Operations
+    ("Business & Operations", 3, "company_profile", "Company profile / deck", False),
+    ("Business & Operations", 3, "top_customers", "Customers and order book", False),
+    ("Business & Operations", 3, "work_orders", "Work orders / LOAs / POs", False),
+    # 04 — Financial Statements & Tax
+    ("Financial Statements & Tax", 4, "audited_financials", "Audited financials — last 3 FYs", True),
+    ("Financial Statements & Tax", 4, "provisional_financials", "Provisional financials — current FY", True),
+    ("Financial Statements & Tax", 4, "itr_acknowledgements", "ITR acknowledgements — 3 years", True),
+    ("Financial Statements & Tax", 4, "projections_cma", "Projections / CMA data", True),
+    ("Financial Statements & Tax", 4, "gst_returns", "GST returns — 12 months", True),
+    ("Financial Statements & Tax", 4, "statutory_dues", "Statutory dues confirmation", False),
+    # 05 — Banking & Existing Borrowings
+    ("Banking & Existing Borrowings", 5, "bank_statements", "Bank statements — 12 months", True),
+    ("Banking & Existing Borrowings", 5, "loan_sanction_letters", "Existing loan sanction letters", True),
+    ("Banking & Existing Borrowings", 5, "loan_outstanding_soa", "Loan outstanding / SOA", True),
+    ("Banking & Existing Borrowings", 5, "cibil_consent", "CIBIL consent letter", True),
+    ("Banking & Existing Borrowings", 5, "repayment_track_record", "Repayment track record", False),
+    # 06 — Projects, Assets & Security
+    ("Projects, Assets & Security", 6, "project_report_dpr", "Project report / DPR", True),
+    ("Projects, Assets & Security", 6, "ppa_offtake", "PPA / offtake agreement", False),
+    ("Projects, Assets & Security", 6, "land_documents", "Land documents", False),
+    ("Projects, Assets & Security", 6, "environmental_clearances", "Environmental clearances", False),
+    ("Projects, Assets & Security", 6, "security_documents", "Security documents / valuations", False),
+    # 07 — Funding Requests & Transactions
+    ("Funding Requests & Transactions", 7, "mandate_letter", "Mandate letter", True),
+    ("Funding Requests & Transactions", 7, "information_memorandum", "Information Memorandum", False),
+    ("Funding Requests & Transactions", 7, "term_sheet", "Term sheet", False),
+    # 08 — Analyst Workings
+    ("Analyst Workings", 8, "financial_spreads", "Spreads / financial model", False),
+    ("Analyst Workings", 8, "bank_statement_analysis", "Bank statement analysis", False),
+    ("Analyst Workings", 8, "gst_analysis", "GST analysis", False),
+    # 09 — Credit Appraisal & Approvals
+    ("Credit Appraisal & Approvals", 9, "cam_document", "CAM", False),
+    ("Credit Appraisal & Approvals", 9, "credit_queries", "Credit queries and responses", False),
+    ("Credit Appraisal & Approvals", 9, "credit_approvals", "Credit approvals", False),
+    # 10 — Sanctions, Agreements & Disbursements
+    ("Sanctions, Agreements & Disbursements", 10, "facility_sanction_letter", "Sanction letter (this facility)", False),
+    ("Sanctions, Agreements & Disbursements", 10, "facility_agreements", "Signed facility agreements", False),
+    ("Sanctions, Agreements & Disbursements", 10, "cp_cs_compliance", "CP / CS compliance", False),
+    ("Sanctions, Agreements & Disbursements", 10, "disbursement_proofs", "Disbursement proofs", False),
+    # 11 — Monitoring & Collections
+    ("Monitoring & Collections", 11, "stock_statements", "Stock statements", False),
+    ("Monitoring & Collections", 11, "covenant_certificates", "Covenant / compliance certificates", False),
+    ("Monitoring & Collections", 11, "collection_records", "Repayment / collection records", False),
+    # 12 — General Correspondence & Clarifications, 13 — Meetings & Meeting Records: no checklist rows
 ]
 
 

@@ -1,7 +1,7 @@
 """Sort again, once, every document the readers filed — when the folders change.
 
-The nine Data Register folders (Dec 2026) added Promoters, Sanction & Disbursement and
-Monitoring, and taught the reader more folder names. Documents filed before were sorted
+The Data Register's folders changed (Dec 2026: the nine folders, then Kannan's thirteen),
+and the reader learnt more folder names. Documents filed before were sorted
 by the rules of their day, and many sit in "From email" / "From Drive". This goes over
 every document a READER filed (its own ``x_…`` slot — never a file a person put on a
 checklist row), works out its folder by today's rules from its file name and the Drive
@@ -22,7 +22,7 @@ from app.docs.classify import section_for
 
 log = logging.getLogger("pulse.docs")
 
-RESORT_VERSION = 384      # bump when the folders or the rules change enough to sort again
+RESORT_VERSION = 385      # bump when the folders or the rules change enough to sort again (385: Kannan's 13)
 
 FoundFn = Callable[[str, str | None], Awaitable[dict[str, Any]]]     # (tenant, after) -> page
 MoveFn = Callable[[str, list[dict[str, str]]], Awaitable[dict[str, Any]]]

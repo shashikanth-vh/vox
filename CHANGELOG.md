@@ -6,6 +6,17 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Kannan's thirteen Data Register folders** replace the nine (adopted 4 Dec 2026):
+  Company KYC & Corporate Documents, Promoters & Management, Business & Operations,
+  Financial Statements & Tax, Banking & Existing Borrowings, Projects, Assets &
+  Security, Funding Requests & Transactions, Analyst Workings, Credit Appraisal &
+  Approvals, Sanctions, Agreements & Disbursements, Monitoring & Collections, General
+  Correspondence & Clarifications, Meetings & Meeting Records. Migration 0035 (by slot,
+  reversible) moves rows and their files — Compliance & Bureau is retired: GST/TDS to
+  Financial Statements & Tax, CIBIL to Banking & Existing Borrowings, ROC/PAS to Company
+  KYC; work orders to Business & Operations. Same 17 required items. The reader files
+  into the thirteen and sorts its earlier filings once more. Grading accepts the old names.
+
 - **Nine Data Register folders.** KYC & Constitutional, Promoters & Management,
   Financials, Banking & Debt, Compliance & Bureau, Business & Project (was Project &
   Technical), Deal Documents, Sanction, Agreements & Disbursement, Monitoring &

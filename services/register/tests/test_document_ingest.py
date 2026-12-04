@@ -210,23 +210,34 @@ async def test_found_documents_are_listed_and_only_readers_files_move(client: As
     assert (await client.get("/v1/documents/found", headers=rm)).status_code == 403
 
 
-async def test_the_nine_folders_migration_moves_the_promoters_kyc_with_its_files(client: AsyncClient):
+async def test_the_folder_migrations_move_every_file_with_its_row(client: AsyncClient):
+    """0034 (nine folders) then 0035 (Kannan's thirteen), from the six-folder state:
+    every file follows its checklist row, and nothing is left in a retired folder."""
     import os
     import subprocess
 
     eid = await _entity(client)
-    up = await client.post(f"/v1/entities/{eid}/documents/upload", headers=ADMIN,
-                           files={"file": ("dir kyc.pdf", b"%PDF director kyc", "application/pdf")},
-                           data={"section": "kyc", "slot_key": "dirkyc", "title": "Promoter / Director KYC"})
-    assert up.status_code == 201, up.text
-    up2 = await client.post(f"/v1/entities/{eid}/documents/upload", headers=ADMIN,
-                            files={"file": ("dir kyc 2.pdf", b"%PDF director kyc two", "application/pdf")},
-                            data={"section": "kyc", "slot_key": "dirkyc~2", "title": "Promoter / Director KYC"})
-    assert up2.status_code == 201, up2.text
+
+    async def up(name: str, section: str, slot: str) -> str:
+        r = await client.post(f"/v1/entities/{eid}/documents/upload", headers=ADMIN,
+                              files={"file": (name, f"%PDF {name}".encode(), "application/pdf")},
+                              data={"section": section, "slot_key": slot, "title": name})
+        assert r.status_code == 201, r.text
+        return r.json()["id"]
+
+    ids = {"dir": await up("dir kyc.pdf", "kyc", "dirkyc"), "dir2": await up("dir kyc 2.pdf", "kyc", "dirkyc~2"),
+           "gstr": await up("GSTR3B.pdf", "comp", "gstr"), "cibc": await up("CIBIL consent.pdf", "comp", "cibc"),
+           "bureau": await up("Company CIBIL report.pdf", "comp", "a_bureau"),
+           "roc": await up("ROC filing.pdf", "comp", "a_roc"), "tds": await up("TDS paid.pdf", "comp", "a_tds"),
+           "coi": await up("coi.pdf", "kyc", "coi")}
     for body in ({"section": "KYC & Constitutional", "section_order": 1, "slot_key": "promoter_director_kyc",
                   "label": "Promoter / Director KYC", "is_required": True},
                  {"section": "Project & Technical", "section_order": 5, "slot_key": "project_report_dpr",
-                  "label": "Project report / DPR", "is_required": True}):
+                  "label": "Project report / DPR", "is_required": True},
+                 {"section": "Compliance & Bureau", "section_order": 4, "slot_key": "gst_returns",
+                  "label": "GST returns — 12 months", "is_required": True},
+                 {"section": "Compliance & Bureau", "section_order": 4, "slot_key": "cibil_consent",
+                  "label": "CIBIL consent letter", "is_required": True}):
         r = await client.post("/v1/document-checklist", headers=ADMIN, json=body)
         assert r.status_code == 201, r.text
     root = os.path.dirname(os.path.dirname(__file__))
@@ -235,12 +246,27 @@ async def test_the_nine_folders_migration_moves_the_promoters_kyc_with_its_files
         assert res.returncode == 0, res.stderr.decode()[-1500:]
     docs = (await client.get(f"/v1/entities/{eid}/documents", headers=ADMIN, params={"limit": 100})).json()
     docs = docs if isinstance(docs, list) else docs["items"]
-    assert {d["slot_key"]: d["section"] for d in docs} == {"dirkyc": "prom", "dirkyc~2": "prom"}
+    where = {d["id"]: d["section"] for d in docs}
+    assert {k: where[v] for k, v in ids.items()} == {
+        "dir": "prom", "dir2": "prom", "gstr": "fin", "cibc": "bank", "bureau": "bank",
+        "roc": "kyc", "tds": "fin", "coi": "kyc"}
+    assert "comp" not in where.values(), "nothing is left in the retired folder"
     items = (await client.get("/v1/document-checklist", headers=ADMIN, params={"limit": 200})).json()
     items = items if isinstance(items, list) else items["items"]
     by = {i["slot_key"]: i for i in items}
-    assert by["promoter_director_kyc"]["section"] == "Promoters & Management"
-    assert by["promoter_director_kyc"]["is_required"] is True
-    assert by["project_report_dpr"]["section"] == "Business & Project"
-    assert by["stock_statements"]["section"] == "Monitoring & Collections" and not by["stock_statements"]["is_required"]
-    assert by["facility_agreements"]["section_order"] == 8
+    assert by["promoter_director_kyc"]["section"] == "Promoters & Management" and by["promoter_director_kyc"]["is_required"]
+    assert by["project_report_dpr"]["section"] == "Projects, Assets & Security"
+    assert by["gst_returns"]["section"] == "Financial Statements & Tax" and by["gst_returns"]["is_required"]
+    assert by["cibil_consent"]["section"] == "Banking & Existing Borrowings" and by["cibil_consent"]["is_required"]
+    assert by["cam_document"]["section"] == "Credit Appraisal & Approvals" and not by["cam_document"]["is_required"]
+    assert by["facility_agreements"]["section"] == "Sanctions, Agreements & Disbursements"
+    assert by["facility_agreements"]["section_order"] == 10
+    # and back: 0035 down returns the nine folders, with the files
+    res = subprocess.run(["alembic", "downgrade", "0034"], env={**os.environ}, capture_output=True, cwd=root)
+    assert res.returncode == 0, res.stderr.decode()[-1500:]
+    docs = (await client.get(f"/v1/entities/{eid}/documents", headers=ADMIN, params={"limit": 100})).json()
+    docs = docs if isinstance(docs, list) else docs["items"]
+    where = {d["id"]: d["section"] for d in docs}
+    assert where[ids["gstr"]] == "comp" and where[ids["cibc"]] == "comp"
+    res = subprocess.run(["alembic", "upgrade", "head"], env={**os.environ}, capture_output=True, cwd=root)
+    assert res.returncode == 0, res.stderr.decode()[-1500:]

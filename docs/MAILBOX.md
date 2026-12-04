@@ -72,35 +72,40 @@ An interaction dated before a lead's last touch adds history only: the lead's
 last-interaction date and next action are updated by an interaction at or after the
 last touch, never rewound by a backfill.
 
-## The nine Data Register folders (release 384)
+## Kannan's thirteen Data Register folders (release 385)
 
-The team's decision (Dec 2026): nine folders per company, plus Other —
+The team's decision (4 Dec 2026): Kannan's thirteen folders per company (brief v2,
+28 Nov 2026). Release 384's nine folders were never deployed; 385 runs both
+migrations in order and ends on the thirteen.
 
 | # | Folder | Code | What goes in it |
 |---|---|---|---|
-| 01 | KYC & Constitutional | kyc | COI, MOA/AOA, company PAN, GST, shareholding, LEI |
-| 02 | Promoters & Management | prom | promoters'/directors' KYC, net worth, ITRs, CIBIL; guarantors |
-| 03 | Financials | fin | audited/provisional accounts, ITR, CMA, projections, MIS |
-| 04 | Banking & Debt | bank | bank statements, existing lenders' sanctions, SOA, debt schedule |
-| 05 | Compliance & Bureau | comp | GST returns, TDS, ROC/PAS filings, company CIBIL/CRIF |
-| 06 | Business & Project | proj | work orders, LOAs, POs, order book, DPR, land, SLD, PPA, company profile |
-| 07 | Deal Documents | deal | mandate, NDA, IM, term sheet, CAM, credit appraisal, analyst workings |
-| 08 | Sanction, Agreements & Disbursement | sanc_disb | our facility's sanction, agreements, hypothecation, CP/CS, NACH, disbursement |
-| 09 | Monitoring & Collections | monitor | stock statements, DP, covenant/compliance certificates, collections |
+| 01 | Company KYC & Corporate Documents | kyc | COI, MOA/AOA, PAN, GST registration, shareholding, board resolutions, ROC/MCA/PAS filings, LEI |
+| 02 | Promoters & Management | prom | promoter/director KYC, profiles, net worth, personal ITRs and CIBIL, guarantors |
+| 03 | Business & Operations | ops | company profiles, decks, order book, work orders, LOAs, POs, customers, operating data |
+| 04 | Financial Statements & Tax | fin | audited/provisional financials, projections, ITRs, GST returns, TDS, statutory dues |
+| 05 | Banking & Existing Borrowings | bank | bank statements, existing sanctions, debt schedules, SOA, CIBIL consent and company bureau |
+| 06 | Projects, Assets & Security | proj | DPRs, contracts, land records, clearances, valuations, security documents |
+| 07 | Funding Requests & Transactions | deal | requirements, mandate, NDA, term sheets, lender discussions, IM |
+| 08 | Analyst Workings | work | spreads, models, bank statement and GST analysis |
+| 09 | Credit Appraisal & Approvals | cam | CAMs, credit notes, credit queries, approvals |
+| 10 | Sanctions, Agreements & Disbursements | sanc_disb | our facility's sanction, agreements, hypothecation, CP/CS, NACH, disbursement |
+| 11 | Monitoring & Collections | monitor | stock statements, covenants, repayment schedules, collections |
+| 12 | General Correspondence & Clarifications | corr | anything that fits nowhere else |
+| 13 | Meetings & Meeting Records | meet | minutes, MOMs, meeting notes (Gemini notes themselves are logged as meetings on the timeline) |
 
-**Nothing from the past moves out of sight.** The six existing codes keep their meaning;
-"Project & Technical" is now called "Business & Project" (same folder). Migration 0034
-moves the *Promoter / Director KYC* checklist row to Promoters — with its files — and
-adds the new rows as optional, so the 17 required items are unchanged. After 384 starts,
-PRISM goes once over every document the readers filed (never a file a person put on a
-checklist row) and moves those today's rules place better — passports and Aadhaar to
-Promoters, stock statements to Monitoring, work orders to Business & Project, facility
-agreements to Sanction & Disbursement, and much of what sat in *From email* / *From
-Drive*. On Prateek's 3,908 documents: about 730 move; the file, its status and its
-history are unchanged (each move is audited).
+**Nothing from the past is lost.** Codes that keep their meaning keep their code.
+"Compliance & Bureau" (comp) is retired — Kannan has no such folder — and its files move
+with their rows: GST returns, TDS and statutory dues to Financial Statements & Tax, the
+CIBIL consent and company bureau reports to Banking & Existing Borrowings, ROC/MCA/PAS
+filings to Company KYC. The promoters' KYC row moves to Promoters with its files, work
+orders to Business & Operations. Migration 0035 works by checklist slot, from whatever
+0033 or 0034 left; it is reversible. The 17 required items are the same 17; every new
+item is optional. After 385 starts, PRISM sorts its own earlier filings once more under
+these rules (never a file a person put on a checklist row; each move audited).
 
-Drive folders named for the standard ("02 Promoters & Management", "08 Sanction,
-Agreements & Disbursement", "09 Monitoring & Collections"…) and Kannan's 13 are both read.
+Drive folders named in Kannan's scheme, the nine-folder or the old six-folder names are
+all read.
 
 ## Review in three views, and the reading schedule (release 383)
 

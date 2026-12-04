@@ -1207,10 +1207,10 @@ async def ingest_entity_document(
             "document": s.DocumentRead.model_validate(out["document"]).model_dump(mode="json")}
 
 
-# The Data Register's folder codes (the nine folders, Dec 2026) a reader may file into,
+# The Data Register's folder codes (Kannan's thirteen folders, Dec 2026) a reader may file into,
 # plus its two "not sorted yet" folders.
-READER_SECTIONS = {"kyc", "prom", "fin", "bank", "comp", "proj", "deal", "sanc_disb", "monitor",
-                   "From email", "From Drive"}
+READER_SECTIONS = {"kyc", "prom", "ops", "fin", "bank", "proj", "deal", "work", "cam", "sanc_disb",
+                   "monitor", "corr", "meet", "From email", "From Drive"}
 
 
 def _reader_or_overseer(ctx: RequestContext) -> None:

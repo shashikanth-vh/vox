@@ -35,7 +35,7 @@ BETA = Firm(id="e-beta", name="Beta Power", legal_name="Beta Power Limited")
 @pytest.mark.parametrize("name,folders,want", [
     ("FY25 Audited Financials.pdf", [], "fin"),
     ("HDFC bank statement Apr-Sep.pdf", [], "bank"),
-    ("GSTR-3B Mar26.pdf", [], "comp"),
+    ("GSTR-3B Mar26.pdf", [], "fin"),
     ("GST registration certificate.pdf", [], "kyc"),
     ("Director PAN - Ravi.jpg", [], "prom"),
     ("DPR 50MW Jodhpur.pdf", [], "proj"),

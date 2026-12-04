@@ -140,10 +140,10 @@ async def test_the_queue_is_read_again_once_under_the_new_rules(tmp_path):
 
 @pytest.mark.parametrize("name,folders,want", [
     ("Stock_AsOf_20251231.xlsx", ["Stock Statement"], "monitor"),
-    ("0927_Aadhya_LOA.pdf", ["LOA"], "proj"),
-    ("scan1.pdf", ["Work Orders"], "proj"),
-    ("TDS paid.xlsx", ["TDS Paid"], "comp"),
-    ("PAS3_receipt.pdf", ["Pas Filing"], "comp"),
+    ("0927_Aadhya_LOA.pdf", ["LOA"], "ops"),
+    ("scan1.pdf", ["Work Orders"], "ops"),
+    ("TDS paid.xlsx", ["TDS Paid"], "fin"),
+    ("PAS3_receipt.pdf", ["Pas Filing"], "kyc"),
     ("Bhunaksha Kh-379.pdf", ["Land", "Property paper"], "proj"),
     ("drawing.pdf", ["SLD"], "proj"),
     ("Networth Certificate_Self.pdf", [], "prom"),
