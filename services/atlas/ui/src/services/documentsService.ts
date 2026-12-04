@@ -20,8 +20,11 @@ export interface DocEntry {
    * further source of the same bytes here instead of filing a copy.
    */
   sources?: DocSource[];
-  /** "team-drive": filed from the team's own Drive folder — on file, not waiting for review. */
+  /** "team-drive": filed from the team's own Drive folder; "placed": PRISM placed it by its
+   *  name and folders or by reading it — both on file, not waiting for review. */
   review?: string;
+  /** How PRISM placed a found document ("its name and folders", "read the document (0.86)"). */
+  placedBy?: string;
   /** A zip PRISM could not open (password-protected, damaged…): why it stays as one file. */
   keptAsZip?: string;
   /** Mock mode only: a data: URI kept in the session. */
@@ -105,6 +108,7 @@ function toEntry(r: any): DocEntry {
     sources: Array.isArray(r.meta?.sources) ? r.meta.sources : undefined,
     review: typeof r.meta?.review === 'string' ? r.meta.review : undefined,
     keptAsZip: typeof r.meta?.kept_as_zip === 'string' ? r.meta.kept_as_zip : undefined,
+    placedBy: typeof r.meta?.placed_by === 'string' ? r.meta.placed_by : undefined,
   };
 }
 
@@ -326,4 +330,4 @@ export const documentsService = {
 /** Waiting for a person: on file but neither accepted nor rejected, and not the team's
  *  own Drive filing (which is on file without review). */
 export const needsReview = (e?: DocEntry): boolean =>
-  !!e?.id && e.status !== 'Verified' && e.status !== 'Rejected' && e.review !== 'team-drive';
+  !!e?.id && e.status !== 'Verified' && e.status !== 'Rejected' && e.review !== 'team-drive' && e.review !== 'placed';

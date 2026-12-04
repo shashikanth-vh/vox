@@ -27,9 +27,11 @@ async def _entity(client: AsyncClient) -> str:
 
 async def _ingest(client: AsyncClient, eid: str, body: bytes, name: str, *, kind: str,
                   ref: str, item: str | None = None, account: str = "ravi@evamfinance.com",
-                  section: str | None = None, meta: dict | None = None) -> dict:
+                  section: str | None = None, meta: dict | None = None, row: str | None = None) -> dict:
     data = {"kind": kind, "source_ref": ref, "account": account,
             "meta": json.dumps(meta or {})}
+    if row:
+        data["row"] = row
     if item:
         data["item_key"] = item
     if section:
@@ -304,3 +306,58 @@ async def test_an_old_zip_is_read_back_and_superseded_by_its_documents(client: A
     who = {"X-User-Email": "a@evamfinance.com", "X-User-Roles": "Analyst"}
     assert (await client.post("/v1/documents/unpacked", headers=who,
                               json={"items": [{"id": z["id"], "kept": "x"}]})).status_code == 403
+
+
+async def test_found_documents_go_on_their_row_placed_ones_on_file_unplaced_for_review(client: AsyncClient):
+    for slot, label, order in (("coi", "Certificate of Incorporation", 0), ("pan", "Company PAN", 1)):
+        r = await client.post("/v1/document-checklist", headers=ADMIN, json={
+            "section": "Company KYC & Corporate Documents", "section_order": 1, "slot_key": slot,
+            "label": label, "is_required": True, "sort_order": order})
+        assert r.status_code == 201, r.text
+    eid = await _entity(client)
+    # placed by its name, on the COI row: on file, counts for the row
+    coi = (await _ingest(client, eid, b"%PDF coi found", "Certificate of Incorporation.pdf", kind="email",
+                         ref="email:c:1", section="kyc", row="coi",
+                         meta={"placed": "name", "placed_by": "its name and folders"}))["document"]
+    assert coi["slot_key"].startswith("coi~x_") and coi["meta"]["review"] == "placed"
+    assert coi["meta"]["placed_by"] == "its name and folders"
+    # a row from another folder is not used: loose in the folder
+    odd = (await _ingest(client, eid, b"%PDF odd", "odd.pdf", kind="email", ref="email:c:2",
+                         section="bank", row="coi"))["document"]
+    assert odd["slot_key"].startswith("x_")
+    # not placed (no folder, nothing read): waits for review
+    unk = (await _ingest(client, eid, b"%PDF unknown", "scan_0001.pdf", kind="email", ref="email:c:3"))["document"]
+    assert unk["section"] == "From email" and "review" not in (unk["meta"] or {})
+    # a found document that NOBODY placed on a required row does not complete it
+    pan = (await _ingest(client, eid, b"%PDF pan found", "pan.pdf", kind="email", ref="email:c:4",
+                         section="kyc", row="pan"))["document"]
+    assert pan["slot_key"].startswith("pan~x_") and "review" not in (pan["meta"] or {})
+    reg = (await client.get(f"/v1/entities/{eid}/data-register", headers=ADMIN)).json()
+    items = {i["slot_key"]: i for sec in reg["sections"] for i in sec["items"]}
+    assert items["coi"]["on_file"] is True and items["coi"]["count"] == 1
+    assert items["pan"]["count"] == 1 and items["pan"]["on_file"] is False, \
+        "found papers nobody placed or accepted never complete a required row"
+
+    # the found list shows the row and the review mark; a move can add a row and mark it placed
+    found = {i["id"]: i for i in (await client.get("/v1/documents/found", headers=ADMIN,
+                                                   params={"limit": 2000})).json()["items"]}
+    assert found[coi["id"]]["row"] == "coi" and found[coi["id"]]["review"] == "placed"
+    assert found[odd["id"]]["row"] is None
+    r = (await client.post("/v1/documents/resection", headers=ADMIN, json={"moves": [
+        {"id": unk["id"], "section": "bank", "row": "bs12", "placed": "read the document (0.86)"},
+        {"id": pan["id"], "section": "kyc", "row": "pan", "placed": "its name and folders"},
+        {"id": odd["id"], "section": "bank"}]})).json()
+    assert r["moved"] == 2, r
+    live = {d["id"]: d for d in await _live(client, eid)}
+    assert live[unk["id"]]["slot_key"].startswith("bs12~x_") and live[unk["id"]]["section"] == "bank"
+    assert live[unk["id"]]["meta"]["review"] == "placed"
+    assert live[pan["id"]]["meta"]["placed_by"] == "its name and folders"
+    reg = (await client.get(f"/v1/entities/{eid}/data-register", headers=ADMIN)).json()
+    assert {i["slot_key"]: i["on_file"] for sec in reg["sections"] for i in sec["items"]}["pan"] is True
+    bad = await client.post("/v1/documents/resection", headers=ADMIN, json={"moves": [
+        {"id": unk["id"], "section": "bank", "row": "stock"}]})
+    assert bad.status_code == 422
+    # back to loose in the folder: the row comes off
+    await client.post("/v1/documents/resection", headers=ADMIN, json={"moves": [{"id": unk["id"], "section": "bank"}]})
+    live = {d["id"]: d for d in await _live(client, eid)}
+    assert live[unk["id"]]["slot_key"].startswith("x_")

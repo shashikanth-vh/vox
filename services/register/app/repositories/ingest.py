@@ -38,6 +38,36 @@ SOURCES_KEPT = 20                      # meta.sources entries kept per document
 DEAD = ("Superseded", "Removed", "Rejected")
 
 
+# The checklist rows a reader may put a found document on, per folder — the screen's own
+# row keys (ATLAS REQ_DOCS; Pulse's classify.ROWS). A reader's document on a row is
+# filed as "<row>~x_<hash>": the row counts it, and it never replaces a person's file.
+READER_ROWS: dict[str, set[str]] = {
+    "kyc": {"coi", "moa", "pan", "gst", "shp"},
+    "prom": {"dirkyc", "pnw", "pitr", "pcibil"},
+    "ops": {"profile", "cust", "orders"},
+    "fin": {"af3", "prov", "itr", "cma", "gstr", "stat"},
+    "bank": {"bs12", "sanc", "soa", "cibc", "rtr"},
+    "proj": {"dpr", "ppa", "land", "env", "security"},
+    "deal": {"mand", "im", "ts"},
+    "work": {"spreads", "bsa", "gsta"},
+    "cam": {"camdoc", "cquery", "capprove"},
+    "sanc_disb": {"fsanc", "agmt", "cpcs", "disb"},
+    "monitor": {"stock", "cov", "collect"},
+}
+
+
+def reader_slot(base: str, section: str | None, row: str | None) -> str:
+    """The slot for a reader's document: on ``row`` when that row is in ``section``."""
+    base = base.split("~")[-1]
+    if row and section and row in READER_ROWS.get(section, set()):
+        return f"{row}~{base}"
+    return base
+
+
+def is_reader_slot(slot: str | None) -> bool:
+    return bool(slot) and (slot.startswith("x_") or "~x_" in slot)
+
+
 def _stem(name: str | None) -> str:
     return re.sub(r"\.[A-Za-z0-9]{1,6}$", "", (name or "").strip()) or "document"
 
@@ -87,6 +117,7 @@ async def ingest_document(
     section: str | None = None,
     title: str | None = None,
     meta: dict[str, Any] | None = None,
+    row: str | None = None,
 ) -> dict[str, Any]:
     if kind not in KINDS:
         raise ValidationAppError(f"kind must be one of {', '.join(KINDS)}.")
@@ -124,11 +155,16 @@ async def ingest_document(
                              outcome=outcome, meta=meta or None)
         session.add(src)
         await _note_source(doc, kind, account, filename, meta, actor)
-        if kind == "drive" and meta.get("team_folder") and doc.status in ("On File", "Pending"):
-            # A file in the team's own customer folder is the team's filing: on file,
-            # not waiting for review (it can still be accepted or rejected).
+        if doc.status in ("On File", "Pending") and (
+                (kind == "drive" and meta.get("team_folder")) or meta.get("placed")):
+            # A file in the team's own customer folder is the team's filing, and a file
+            # the reader could place (by its name and folders, or by reading it) is on
+            # file too: not waiting for review — it can still be accepted, moved or
+            # rejected. Only what could not be placed waits for a person (release 390).
             m = dict(doc.meta or {})
-            m.setdefault("review", "team-drive")
+            m.setdefault("review", "team-drive" if kind == "drive" and meta.get("team_folder") else "placed")
+            if meta.get("placed"):
+                m.setdefault("placed_by", meta.get("placed_by") or meta.get("placed"))
             doc.meta = m
         await session.flush()
         await session.refresh(doc)          # server-side updated_at / version, for the answer
@@ -161,7 +197,8 @@ async def ingest_document(
         return await _link(doc, "version")
 
     # 4. new: a loose paper in the folder the reader suggested
-    slot = "x_" + hashlib.sha256(f"{kind}:{source_ref}".encode()).hexdigest()[:12]
+    slot = reader_slot("x_" + hashlib.sha256(f"{kind}:{source_ref}".encode()).hexdigest()[:12],
+                       section, row)
     doc = await store_and_register(
         session, tenant_id, actor, subject_type="Entity", subject_id=entity_id, data=data,
         filename=filename, content_type=content_type, slot_key=slot,

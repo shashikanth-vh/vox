@@ -1182,6 +1182,7 @@ async def ingest_entity_document(
     section: str | None = Form(default=None),
     title: str | None = Form(default=None),
     meta: str | None = Form(default=None),
+    row: str | None = Form(default=None),
     ctx: RequestContext = Depends(get_context),
 ) -> Any:
     """The mailbox and Drive readers' door. Answers ``{"outcome": "new" | "duplicate" |
@@ -1202,9 +1203,14 @@ async def ingest_entity_document(
         ctx.session, ctx.tenant_id, ctx.actor, entity_id=entity_id, data=await file.read(),
         filename=file.filename, content_type=file.content_type, kind=kind.strip().lower(),
         source_ref=source_ref, item_key=item_key, account=account, section=section,
-        title=title, meta=meta_d if isinstance(meta_d, dict) else {})
+        title=title, meta=meta_d if isinstance(meta_d, dict) else {}, row=(row or "").strip() or None)
     return {"outcome": out["outcome"], "source_id": str(out["source_id"]),
             "document": s.DocumentRead.model_validate(out["document"]).model_dump(mode="json")}
+
+
+def _READER_SLOT() -> Any:  # noqa: N802 - reads as the condition it is
+    """A reader's own slot: loose in a folder ("x_…") or on a checklist row ("<row>~x_…")."""
+    return or_(Document.slot_key.like("x\\_%"), Document.slot_key.like("%~x\\_%"))
 
 
 # The Data Register's folder codes (Kannan's thirteen folders, Dec 2026) a reader may file into,
@@ -1235,7 +1241,7 @@ async def found_documents(ctx: RequestContext = Depends(get_context),
     q = (select(Document, Entity.display_name, Entity.legal_name)
          .join(Entity, Entity.id == Document.entity_id, isouter=True)
          .where(Document.tenant_id == ctx.tenant_id, Document.deleted_at.is_(None),
-                Document.status != "Superseded", Document.slot_key.like("x\\_%"))
+                Document.status != "Superseded", _READER_SLOT())
          .order_by(Document.id).limit(limit))
     if after is not None:
         q = q.where(Document.id > after)
@@ -1256,7 +1262,9 @@ async def found_documents(ctx: RequestContext = Depends(get_context),
                       "company": [x for x in (dn, ln) if x], "section": d.section,
                       "name": (src.name if src else None) or d.original_filename or d.title,
                       "kind": src.kind if src else None, "path": meta.get("path"),
-                      "via": meta.get("via"), "status": d.status})
+                      "via": meta.get("via"), "status": d.status,
+                      "row": d.slot_key.split("~", 1)[0] if "~x_" in (d.slot_key or "") else None,
+                      "review": (d.meta or {}).get("review")})
     return {"items": items, "next": str(ids[-1]) if len(ids) == limit else None}
 
 
@@ -1269,6 +1277,8 @@ def _request_id() -> str | None:
 class _Move(BaseModel):
     id: uuid.UUID
     section: str
+    row: str | None = None      # a checklist row in that folder; None = loose in the folder
+    placed: str | None = Field(default=None, max_length=80)   # how the reader placed it: on file, not in review
 
 
 class _ResectionIn(BaseModel):
@@ -1284,20 +1294,36 @@ async def resection_documents(payload: _ResectionIn, ctx: RequestContext = Depen
     bad = sorted({m.section for m in payload.moves if m.section not in READER_SECTIONS})
     if bad:
         raise ValidationAppError(f"Unknown folder(s): {', '.join(bad)}.")
-    want = {m.id: m.section for m in payload.moves}
+    from app.repositories.ingest import READER_ROWS, reader_slot
+
+    bad_rows = sorted({f"{m.section}/{m.row}" for m in payload.moves
+                       if m.row and m.row not in READER_ROWS.get(m.section, set())})
+    if bad_rows:
+        raise ValidationAppError(f"Unknown checklist row(s): {', '.join(bad_rows)}.")
+    want = {m.id: m for m in payload.moves}
     rows = (await ctx.session.execute(select(Document).where(
         Document.tenant_id == ctx.tenant_id, Document.id.in_(list(want)),
-        Document.deleted_at.is_(None), Document.slot_key.like("x\\_%")))).scalars().all()
+        Document.deleted_at.is_(None), _READER_SLOT()))).scalars().all()
     moved = 0
     for d in rows:
-        to = want[d.id]
-        if d.section == to:
+        m = want[d.id]
+        to = m.section
+        slot = reader_slot(d.slot_key or "", to, m.row)
+        meta = dict(d.meta or {})
+        mark = bool(m.placed) and d.status in ("On File", "Pending") and not meta.get("review")
+        if mark:
+            meta.update({"review": "placed", "placed_by": m.placed})
+            d.meta = meta
+        if d.section == to and d.slot_key == slot:
+            moved += int(mark)
             continue
         ctx.session.add(AuditLog(
             tenant_id=ctx.tenant_id, actor=ctx.actor, action="document.resection",
             resource_type="documents", resource_id=str(d.id), request_id=_request_id(),
-            changes={"section": {"from": d.section, "to": to}}))
+            changes={"section": {"from": d.section, "to": to},
+                     **({"slot_key": {"from": d.slot_key, "to": slot}} if slot != d.slot_key else {})}))
         d.section = to
+        d.slot_key = slot
         d.updated_by = ctx.actor
         moved += 1
     await ctx.session.flush()
@@ -1312,7 +1338,7 @@ async def found_document_content(doc_id: uuid.UUID, ctx: RequestContext = Depend
     _reader_or_overseer(ctx)
     d = (await ctx.session.execute(select(Document).where(
         Document.tenant_id == ctx.tenant_id, Document.id == doc_id,
-        Document.deleted_at.is_(None), Document.slot_key.like("x\\_%")))).scalar_one_or_none()
+        Document.deleted_at.is_(None), _READER_SLOT()))).scalar_one_or_none()
     if d is None:
         raise NotFoundError(f"document '{doc_id}' is not a reader's document.")
     blob: bytes | None = d.inline_content
@@ -1349,7 +1375,7 @@ async def unpacked_documents(payload: _UnpackedIn, ctx: RequestContext = Depends
     want = {i.id: i for i in payload.items}
     rows = (await ctx.session.execute(select(Document).where(
         Document.tenant_id == ctx.tenant_id, Document.id.in_(list(want)),
-        Document.deleted_at.is_(None), Document.slot_key.like("x\\_%")))).scalars().all()
+        Document.deleted_at.is_(None), _READER_SLOT()))).scalars().all()
     done = kept = 0
     for d in rows:
         it = want[d.id]

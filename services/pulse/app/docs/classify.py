@@ -6,8 +6,11 @@ The folder keys are the Data Register's own sections — Kannan's thirteen folde
 monitor, corr, meet. A Drive subfolder's name speaks first ("Financials/FY25/…" → fin), then the
 file name ("HDFC statement Apr-Sep.pdf" → bank). Nothing recognisable → ``None``,
 and the register files it under "From email" / "From Drive" for a person to sort.
-Every file arrives as *Needs review*: this only chooses the folder, never a checklist
-row, so nothing fills a required document without a person checking it.
+Within the folder, ``row_for`` picks the checklist row the file is ("Stock statements",
+"Bank statements — 12 months"): the file is shown ON that row (release 390) — still
+*Needs review*, and the screen counts a required row as on file only once a person
+accepts it (or the team filed it in its own Drive), so nothing completes the checklist
+without a person checking it.
 """
 
 from __future__ import annotations
@@ -139,6 +142,87 @@ def _match(text: str) -> str | None:
         if rx.search(text):
             return key
     return None
+
+
+# --------------------------------------------------------------------------- #
+# Which checklist row, within the folder
+# --------------------------------------------------------------------------- #
+# The row keys are the screen's own (ATLAS documentsService REQ_DOCS — the keys people's
+# uploads carry): kept identical there, in the Register (READER_ROWS) and here; a test
+# reads the screen's file and checks. Folders 12 and 13 have no rows. First match wins.
+ROWS: dict[str, list[tuple[str, str]]] = {
+    "kyc": [("coi", r"certificate of incorporation|incorporation|\bcoi\b|\bcin\b"),
+            ("moa", r"\bmoa\b|\baoa\b|memorandum|articles of association"),
+            ("shp", r"shareholding|share ?holding|\bshp\b|cap ?table|\bben ?\d|beneficial owner"),
+            ("gst", r"\bgst\b|\breg.?06\b|gstin"),
+            ("pan", r"\bpan\b|permanent account number")],
+    "prom": [("pcibil", r"cibil|crif|bureau|experian|equifax|credit (report|score)"),
+             ("pnw", r"net ?worth|networth|\bnw\b|personal balance sheet|asset.?liabilit"),
+             ("pitr", r"\bitr\b|income tax return|computation|26 ?as"),
+             ("dirkyc", r"kyc|\bpan\b|aadhaa?r|passport|voter|driving licen|\bdin\b|director|promoter|"
+                        r"photo|address proof|identity")],
+    "ops": [("orders", r"work ?orders?|\bloa\b|letter of award|purchase orders?|\bpo\b|\bwo\b"),
+            ("cust", r"customers?|order ?book|debtors?|clientele|receivables? ageing|sales ledger"),
+            ("profile", r"profile|deck|presentation|pitch|brochure|overview|about us")],
+    "fin": [("gstr", r"gstr|gst ?returns?|\b3b\b|\br1\b"),
+            ("itr", r"\bitr\b|income tax return|computation|26 ?as|form 3c[abd]|tax audit"),
+            ("cma", r"\bcma\b|projections?|forecast|projected"),
+            ("prov", r"provisional|unaudited|\bmis\b|management accounts|trial balance|\bytd\b"),
+            ("stat", r"statutory|\btds\b|\bepf\b|\bpf\b|\besic?\b|professional tax|challan"),
+            ("af3", r"audited|audit report|annual report|financial statements?|balance ?sheet|\bafs\b|"
+                    r"p ?& ?l|profit|financials?")],
+    "bank": [("cibc", r"consent"),
+             ("soa", r"\bsoa\b|loan ?(statement|outstanding|account statement)|outstanding|"
+                     r"repayment schedule|amorti[sz]ation"),
+             ("rtr", r"track record|\brtr\b|repayment (track|history)"),
+             ("sanc", r"sanction"),
+             ("bs12", r"bank ?statements?|statement of account|account statement|\bstatements?\b")],
+    "proj": [("dpr", r"\bdpr\b|project report|feasibility|techno.?economic"),
+             ("ppa", r"\bppa\b|power purchase|offtake|off.?take"),
+             ("env", r"environment|clearance|\bcte\b|\bcto\b|pollution|consent to (establish|operate)"),
+             ("security", r"valuation|security|hypothecation|mortgage|charge|insurance|\bie\b ?report"),
+             ("land", r"land|lease|khata|patta|title deed|sale deed|bhunaksha|7.?12|encumbrance|"
+                      r"property|registry|mutation")],
+    "deal": [("mand", r"mandate|engagement letter"),
+             ("im", r"information memorandum|\bim\b|teaser"),
+             ("ts", r"term ?sheet|heads? of terms|\bhot\b|indicative terms")],
+    "work": [("bsa", r"bank statement analysis|\bbsa\b|perfios|banking analysis"),
+             ("gsta", r"gst analysis"),
+             ("spreads", r"spreads?|model|workings?|ratio")],
+    "cam": [("cquery", r"quer(y|ies)|clarifications?|responses?"),
+            ("capprove", r"approvals?|committee|\bic\b|minutes"),
+            ("camdoc", r"\bcam\b|credit appraisal|credit memo|credit note")],
+    "sanc_disb": [("disb", r"disburs|drawdown|draw ?down|\butr\b|transfer advice|release"),
+                  ("cpcs", r"conditions? (precedent|subsequent)|\bcps?\b|\bcs\b|compliance|pre.?disbursement"),
+                  ("agmt", r"agreement|deed|executed|signed|hypothecation|guarantee|\bnach\b|\bpdc\b"),
+                  ("fsanc", r"sanction")],
+    "monitor": [("stock", r"stock|inventory|drawing power|\bdp\b|\bqis\b|\bmsod\b"),
+                ("cov", r"covenant|compliance cert|end ?use|unhedged|insurance"),
+                ("collect", r"collection|repayment|\bemi\b|receipt|nach|installment|instalment")],
+}
+_ROWS_RX = {sec: [(row, re.compile(rx, re.I)) for row, rx in rows] for sec, rows in ROWS.items()}
+
+
+def row_for(section: str | None, filename: str, folders: list[str] | None = None) -> str | None:
+    """The checklist row within ``section`` the file is, or None (it stays in the folder,
+    not on a row). The file's own name speaks first, then its folders, innermost first."""
+    rows = _ROWS_RX.get(section or "")
+    if not rows:
+        return None
+    stem = _clean(re.sub(r"\.[a-z0-9]{1,6}$", "", filename or "", flags=re.I))
+    for text in [stem, *(_clean(f) for f in reversed(folders or []))]:
+        if not text.strip():
+            continue
+        for row, rx in rows:
+            if rx.search(text):
+                return row
+    return None
+
+
+def placement(filename: str, folders: list[str] | None = None) -> tuple[str | None, str | None]:
+    """(folder, row) from the name and the folders; either may be None."""
+    sec = section_for(filename, folders)
+    return sec, row_for(sec, filename, folders)
 
 
 # --------------------------------------------------------------------------- #

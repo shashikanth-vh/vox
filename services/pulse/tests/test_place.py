@@ -1,0 +1,211 @@
+"""Release 390: found documents go onto their checklist rows, and a document whose name
+says nothing is placed by what it says."""
+
+from __future__ import annotations
+
+import io
+import pathlib
+import re
+import zipfile
+from typing import Any
+
+import pytest
+
+from app.docs.classify import ROWS, placement
+from app.docs.content import place_by_content, text_of
+from app.docs.place import place_fields, place_found
+
+ROOT = pathlib.Path(__file__).resolve().parents[3]
+
+
+def test_the_row_keys_are_the_screens_and_the_registers():
+    ts = (ROOT / "services/atlas/ui/src/services/documentsService.ts").read_text()
+    block = ts[ts.index("export const REQ_DOCS"):ts.index("];", ts.index("export const REQ_DOCS"))]
+    screen = {}
+    for sec, body in re.findall(r"\{ k: '([a-z_]+)', t: '[^']*', d: \[(.*?)\] \}", block, flags=re.S):
+        screen[sec] = set(re.findall(r"k: '([a-z0-9_]+)'", body))
+    screen = {k: v for k, v in screen.items() if v}
+    mine = {sec: {r for r, _ in rows} for sec, rows in ROWS.items()}
+    assert mine == screen
+    reg = (ROOT / "services/register/app/repositories/ingest.py").read_text()
+    regrows = dict(re.findall(r'"([a-z_]+)": \{([^}]*)\}', reg[reg.index("READER_ROWS"):reg.index("def reader_slot")]))
+    assert {k: set(re.findall(r'"([a-z0-9_]+)"', v)) for k, v in regrows.items()} == screen
+
+
+@pytest.mark.parametrize("name,folders,want", [
+    ("Stock_AsOf_20251231.xlsx", ["Stock Statement"], ("monitor", "stock")),
+    ("Mar-25.pdf", ["Stock Statements"], ("monitor", "stock")),
+    ("HDFC statement Apr-Sep.pdf", [], ("bank", "bs12")),
+    ("Sanction letter SBI.pdf", [], ("bank", "sanc")),
+    ("Evam sanction letter.pdf", [], ("sanc_disb", "fsanc")),
+    ("Audited FY25.pdf", [], ("fin", "af3")),
+    ("GSTR-3B Mar.pdf", [], ("fin", "gstr")),
+    ("CMA data FY26.xlsx", [], ("fin", "cma")),
+    ("GST certificate.pdf", [], ("kyc", "gst")),
+    ("PAN card.pdf", ["KYC"], ("kyc", "pan")),
+    ("Director KYC Aadhaar.pdf", [], ("prom", "dirkyc")),
+    ("Networth Certificate_Self.pdf", [], ("prom", "pnw")),
+    ("0927_Aadhya_LOA.pdf", ["LOA"], ("ops", "orders")),
+    ("Bhunaksha Kh-379.pdf", ["Land", "Property paper"], ("proj", "land")),
+    ("PPA signed.pdf", [], ("proj", "ppa")),
+    ("Mandate letter.pdf", [], ("deal", "mand")),
+    ("Term sheet v3.docx", [], ("deal", "ts")),
+    ("Disbursement request.pdf", [], ("sanc_disb", "disb")),
+    ("Minutes of meeting 3 Dec.pdf", [], ("meet", None)),
+    ("scan_0001.pdf", [], (None, None)),
+])
+def test_the_name_and_folders_choose_the_folder_and_row(name, folders, want):
+    assert placement(name, folders) == want
+
+
+def _docx(text: str) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("word/document.xml", f'<w:document><w:body><w:p><w:r><w:t>{text}</w:t></w:r></w:p>'
+                                        f'<w:p><w:r><w:t>Dear Sir</w:t></w:r></w:p></w:body></w:document>')
+    return buf.getvalue()
+
+
+def _xlsx(sheets: list[str], cells: list[str]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("xl/workbook.xml", "<workbook><sheets>" + "".join(
+            f'<sheet name="{s}" sheetId="{i}"/>' for i, s in enumerate(sheets, 1)) + "</sheets></workbook>")
+        z.writestr("xl/sharedStrings.xml", "<sst>" + "".join(f"<si><t>{c}</t></si>" for c in cells) + "</sst>")
+    return buf.getvalue()
+
+
+def _pdf(lines: list[str]) -> bytes:
+    """A one-page PDF with real text (Helvetica), built by hand."""
+    ops = "BT /F1 12 Tf 72 720 Td " + " ".join(f"({ln}) Tj 0 -16 Td" for ln in lines) + " ET"
+    objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
+            "/Resources << /Font << /F1 5 0 R >> >> >>",
+            f"<< /Length {len(ops)} >>\nstream\n{ops}\nendstream",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    out = b"%PDF-1.4\n"
+    offs = []
+    for i, o in enumerate(objs, 1):
+        offs.append(len(out))
+        out += f"{i} 0 obj\n{o}\nendobj\n".encode()
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode()
+    out += "".join(f"{o:010d} 00000 n \n" for o in offs).encode()
+    out += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF".encode()
+    return out
+
+
+def test_the_text_of_pdf_word_and_excel_files():
+    assert "STATEMENT OF ACCOUNT" in text_of(_pdf(["STATEMENT OF ACCOUNT", "HDFC Bank Ltd"]), "scan_0001.pdf")
+    assert text_of(_docx("SANCTION LETTER"), "Document (3).docx").startswith("SANCTION LETTER")
+    t = text_of(_xlsx(["Stock", "DP working"], ["Raw material", "Finished goods"]), "Book1.xlsx")
+    assert "Sheets: Stock, DP working" in t and "Finished goods" in t
+    assert text_of(b"\xff\xd8 not text", "IMG_2231.jpg") == ""
+    assert text_of(b"%PDF-1.4 broken", "x.pdf") == ""
+
+
+class FakeModel:
+    provider = "sarvam"
+
+    def __init__(self, answer: dict[str, Any] | Exception) -> None:
+        self.answer = answer
+        self.asked: list[str] = []
+
+    async def ask_json(self, system: str, content: str, *, key: str, max_tokens: int = 1024) -> dict[str, Any]:
+        self.asked.append(content)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+@pytest.mark.asyncio
+async def test_the_model_places_by_content_only_from_the_lists_and_above_the_bar():
+    text = "STATEMENT OF ACCOUNT\nHDFC Bank Ltd\nAccount 5010…"
+    got = await place_by_content(FakeModel({"section": "bank", "row": "bs12", "confidence": 0.9,
+                                            "what": "HDFC bank statement"}), "scan_0001.pdf", [], text)
+    assert got["section"] == "bank" and got["row"] == "bs12" and got["how"].startswith("read the document")
+    # a row from another folder is dropped; an unknown folder or low confidence is no answer
+    got = await place_by_content(FakeModel({"section": "bank", "row": "stock", "confidence": 0.9}), "x.pdf", [], text)
+    assert got["row"] is None
+    assert await place_by_content(FakeModel({"section": "misc", "confidence": 0.99}), "x.pdf", [], text) is None
+    assert await place_by_content(FakeModel({"section": "bank", "confidence": 0.4}), "x.pdf", [], text) is None
+    assert await place_by_content(FakeModel({"section": "bank", "confidence": 0.9}), "x.pdf", [], "") is None
+
+
+@pytest.mark.asyncio
+async def test_without_a_model_only_the_documents_title_is_read():
+    from app.mail.extract import EngineUnavailableError
+
+    got = await place_by_content(FakeModel(EngineUnavailableError("no key")), "scan.pdf", [],
+                                 "SANCTION LETTER\nRef 123\nWe are pleased to sanction a stock statement facility")
+    assert got == {"section": "bank", "row": "sanc", "how": "the document's title", "what": "sanction letter"}
+
+    class Stub:
+        provider = "stub"
+    assert await place_by_content(Stub(), "scan.pdf", [], "Dear Sir, please find enclosed") is None
+
+
+@pytest.mark.asyncio
+async def test_new_documents_get_their_row_and_the_unnamed_ones_are_read():
+    model = FakeModel({"section": "monitor", "row": "stock", "confidence": 0.85, "what": "stock statement"})
+    f = await place_fields({"kind": "email", "section": "bank", "meta": {}}, b"", "HDFC statement.pdf", "", model)
+    assert f["row"] == "bs12" and not model.asked, "the name decides: the model is not asked"
+    assert f["meta"]["placed"] == "name", "placed: on file, not in review"
+    f = await place_fields({"kind": "drive", "section": None, "meta": {"path": "PD/Own Book/Pulze/Misc",
+                                                                        "team_folder": True}},
+                           _pdf(["Stock statement as on 31 Mar 2026"]), "scan_0001.pdf", "application/pdf", model)
+    assert (f["section"], f["row"]) == ("monitor", "stock")
+    assert f["meta"]["placed_by"].startswith("read the document") and f["meta"]["placed"] == "content"
+    # a scan with no text: nothing places it — it waits for a person, even from the team's Drive
+    f = await place_fields({"kind": "drive", "section": None, "meta": {"team_folder": True}},
+                           b"\xff\xd8", "IMG_1.jpg", "image/jpeg", model)
+    assert f.get("section") is None and "placed" not in f["meta"] and f["meta"]["team_folder"] is False
+    # inside a zip: the zip's name speaks for a file whose name says nothing
+    f = await place_fields({"kind": "email", "section": "monitor",
+                            "meta": {"from_zip": "Stock Statements.zip", "path_in_zip": "Mar-25.pdf"}},
+                           b"", "Mar-25.pdf", "", model)
+    assert f["row"] == "stock"
+
+
+@pytest.mark.asyncio
+async def test_documents_filed_before_go_onto_rows_and_the_unsorted_are_read_once():
+    items = [
+        {"id": "d1", "name": "HDFC statement Apr-Sep.pdf", "section": "bank", "row": None, "kind": "email",
+         "company": ["Pulze Batteries"]},
+        {"id": "d2", "name": "scan_0001.pdf", "section": "From email", "row": None, "kind": "email",
+         "company": ["Pulze Batteries"]},
+        {"id": "d3", "name": "Stock statement Mar.pdf", "section": "monitor", "row": "stock", "kind": "drive",
+         "path": "PD/Own Book/Pulze/Stock", "company": ["Pulze Batteries"]},
+        {"id": "d4", "name": "IMG_2231.jpg", "section": "From email", "row": None, "kind": "email", "company": []},
+        {"id": "d5", "name": "Audited FY25.pdf", "section": "kyc", "row": None, "kind": "email", "company": []},
+        {"id": "p1", "name": "Bank statement.pdf", "section": "bank", "row": None, "kind": None, "company": []},
+    ]
+    files = {"d2": _pdf(["SANCTION LETTER", "Ref SBI/2026"]), "d4": b"\xff\xd8"}
+    moved: list[dict[str, Any]] = []
+
+    async def found(tenant, after):
+        return {"items": items, "next": None}
+
+    async def content(tenant, doc_id):
+        return files[doc_id]
+
+    async def move(tenant, moves):
+        moved.extend(moves)
+        return {"moved": len(moves)}
+
+    model = FakeModel({"section": "bank", "row": "sanc", "confidence": 0.8})
+    memo: dict[str, Any] = {}
+    stats = await place_found("EVAM", found, content, move, model, memo=memo)
+    got = {m["id"]: (m["section"], m["row"], m["placed"]) for m in moved}
+    assert got == {"d1": ("bank", "bs12", "its name and folders"),    # onto its row, on file
+                   "d2": ("bank", "sanc", "read the document"),       # read: a sanction letter
+                   "d3": ("monitor", "stock", "its name and folders"),  # already on its row: now on file
+                   # a folder a person (or the re-sort) chose is not overruled by the name
+                   "d5": ("kyc", None, "its name and folders")}
+    assert "p1" not in got, "a person's upload is never moved"
+    assert "d4" not in got, "a scan nothing places stays for review"
+    assert stats["read"] == 2 and len(model.asked) == 1
+    assert memo == {"d2": ["bank", "sanc"], "d4": None}
+    moved.clear()
+    again = await place_found("EVAM", found, content, move, model, memo=memo)
+    assert again["read"] == 0 and len(model.asked) == 1, "each document is read once"

@@ -23,7 +23,10 @@ const fmtKB = (b: number) => (b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : 
 // checklist rollup reads the part before "~" as the slot, so they all count for it.
 const SEP = '~';
 const baseKey = (k: string) => k.split(SEP)[0];
-const keyNo = (k: string) => (k.includes(SEP) ? Number(k.split(SEP)[1]) || 0 : 1);
+// A person's extras are "~2", "~3"…; a reader's are "~x_…" and list after them.
+const keyNo = (k: string) => (k.includes(SEP) ? Number(k.split(SEP)[1]) || 1000 : 1);
+/** A document PRISM found and put on this row (mail / Drive), not a person's upload. */
+const isFound = (k: string) => k.includes(`${SEP}x_`);
 
 // Small file-type badge, coloured the way people recognise them.
 function FileBadge({ name, missing }: { name: string; missing?: boolean }) {
@@ -49,12 +52,17 @@ function ReviewPill({ e, req }: { e?: DocEntry; req: boolean }) {
       : e.status === 'Verified' ? ['Accepted', tokens.ok, tokens.okBg]
         : e.status === 'Rejected' ? ['Rejected', tokens.bad, tokens.badBg]
           : e.review === 'team-drive' ? ['On file · team Drive', tokens.ink, tokens.paper]
+            : e.review === 'placed' ? ['On file · placed by PRISM', tokens.ink, tokens.paper]
             : ['Needs review', '#8A5D0F', '#FBEFD5'];
   const why = e?.keptAsZip && e.status !== 'Verified' && e.status !== 'Rejected'
     ? `PRISM could not open this zip (${e.keptAsZip}). Open it yourself and upload what is inside, or accept it as it is.`
     : undefined;
+  const how = e?.review === 'placed'
+    ? `PRISM put this here by ${e.placedBy || 'its name and folders'}. Move it or reject it if it is wrong.`
+    : !why && e && needsReview(e) && !e.keptAsZip
+      ? 'Neither its name nor what it says told PRISM where it belongs: choose its place.' : undefined;
   return (
-    <Box component="span" title={why} sx={{ display: 'inline-block', px: 1.1, py: 0.3, borderRadius: 1.2, fontSize: 11.5, fontWeight: 600,
+    <Box component="span" title={why || how} sx={{ display: 'inline-block', px: 1.1, py: 0.3, borderRadius: 1.2, fontSize: 11.5, fontWeight: 600,
       color: fg, bgcolor: bg, whiteSpace: 'nowrap' }}>{why ? `${label} · zip not opened` : label}</Box>
   );
 }
@@ -288,7 +296,10 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
 
   const reqCount = (f: { k: string; d: Row[] }) => {
     const n = f.d.filter((d) => d.req).length;
-    return { n, got: f.d.filter((d) => d.req && filesOf(f.k, d.k).length > 0).length };
+    // Found papers alone never complete the checklist: a row counts once a person's own
+    // file is on it, or a found one was accepted (or the team filed it in its own Drive).
+    return { n, got: f.d.filter((d) => d.req && filesOf(f.k, d.k)
+      .some((x) => !isFound(x.key) || !needsReview(x.e))).length };
   };
   // The whole checklist, for the line under the title.
   let totReq = 0, gotReq = 0;

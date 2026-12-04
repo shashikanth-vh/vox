@@ -6,6 +6,21 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Found documents go on their checklist rows, and only what cannot be placed waits for
+  review.** Each document a reader files is placed in its folder AND on its row ("Stock
+  statements", "Bank statements — 12 months", "Audited financials"…) — from its name and
+  folders first; when they say nothing ("scan_0012.pdf", "Document (3).pdf"), from what
+  it says: PDF text, Word / PowerPoint words, Excel sheet names and cells, read by Sarvam
+  against the fixed list of folders and rows (≥ 0.6 confidence), or, with no model, from
+  the document's own heading when it names a row. What is placed is **on file — placed by
+  PRISM** (hover says how; it can be moved or rejected); only what neither places waits
+  for review — including from the team's Drive. Scans with no text layer still wait.
+  A found document on a REQUIRED row counts only once placed or accepted. At start-up,
+  once, the same is done for everything the readers filed before (people's uploads are
+  never touched; each document is read by the model at most once; up to 600 per start).
+  Register: ingest takes `row`; resection takes `row` and `placed`; found lists `row` and
+  `review`. Pulse adds pypdf.
+
 - **Zips filed before zips were opened are opened now — once.** At start-up PRISM goes
   over every zip the readers filed earlier ("Stock Statements.zip", needing review), files
   each document inside in its folder (its name, its folders in the zip, the Drive

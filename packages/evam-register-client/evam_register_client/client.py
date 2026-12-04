@@ -152,7 +152,8 @@ class AsyncRegisterClient:
                               content_type: str | None, kind: str, source_ref: str,
                               item_key: str | None = None, account: str | None = None,
                               section: str | None = None, title: str | None = None,
-                              meta: dict | None = None, request_id: str | None = None) -> dict:
+                              meta: dict | None = None, row: str | None = None,
+                              request_id: str | None = None) -> dict:
         """Hand a found file to the Register's ingest door (one copy per company).
         Answers ``{"outcome": "new" | "duplicate" | "version" | "seen", "document": …}``.
         Safe to retry: the Register recognises the same ``source_ref`` and answers 'seen'."""
@@ -160,7 +161,7 @@ class AsyncRegisterClient:
 
         form = {"kind": kind, "source_ref": source_ref}
         for k, v in (("item_key", item_key), ("account", account), ("section", section),
-                     ("title", title)):
+                     ("title", title), ("row", row)):
             if v:
                 form[k] = v
         if meta:
@@ -182,8 +183,9 @@ class AsyncRegisterClient:
                                       request_id=request_id))
 
     async def resection_documents(self, moves: list[dict], *, request_id: str | None = None) -> dict:
-        """Move reader-filed documents to another Data Register folder:
-        ``[{"id": …, "section": "prom"}, …]``. Safe to repeat."""
+        """Move reader-filed documents to another Data Register folder, and onto one of
+        its checklist rows if given: ``[{"id": …, "section": "monitor", "row": "stock"}, …]``.
+        Safe to repeat."""
         return await self._send(_Plan("POST", "/v1/documents/resection", json={"moves": moves},
                                       request_id=request_id, retry_safe=True))
 

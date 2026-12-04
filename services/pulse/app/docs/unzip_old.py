@@ -63,6 +63,7 @@ async def unzip_found(tenant: str, found: FoundFn, content: ContentFn, ingest: I
         page = await found(tenant, after)
         zips += [it for it in page.get("items") or []
                  if str(it.get("name") or "").lower().endswith(".zip") and it.get("entity_id")
+                 and it.get("kind")                  # found by a reader, not a person's upload
                  and it.get("status") != "Superseded"]
         after = page.get("next")
         if not after:

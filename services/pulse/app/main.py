@@ -283,6 +283,31 @@ def create_app() -> FastAPI:
                     t["unzip_version"] = UNZIP_VERSION
                 with contextlib.suppress(Exception):
                     app.state.mail_store.save()
+            # Found documents onto their checklist rows; the unsorted sorted by what they
+            # say (once; a run that could not read everything continues at the next start).
+            from app.docs.place import PLACE_VERSION, place_found
+
+            for tenant in settings.mail_tenant_list():
+                t = app.state.mail_store.tenant(tenant)
+                if int(t.get("place_version") or 0) >= PLACE_VERSION:
+                    continue
+                try:
+                    stats = await place_found(
+                        tenant,
+                        lambda tn, after: _tenant_client(app, tn).found_documents(after=after),
+                        lambda tn, doc_id: _tenant_client(app, tn).found_content(doc_id),
+                        lambda tn, moves: _tenant_client(app, tn).resection_documents(moves),
+                        getattr(app.state, "mail_extractor", None),
+                        memo=t.setdefault("place_memo", {}))
+                except Exception as exc:  # noqa: BLE001 - tried again at the next start
+                    log.warning("pulse_place_found_failed",
+                                extra={"tenant": tenant, "error": f"{type(exc).__name__}: {exc}"[:300]})
+                    continue
+                t["place_last"] = stats
+                if not stats.get("errors") and not stats.get("unread"):
+                    t["place_version"] = PLACE_VERSION
+                with contextlib.suppress(Exception):
+                    app.state.mail_store.save()
 
         app.state.resort_task = (asyncio.create_task(_resort_found())
                                  if settings.mail_enabled or settings.drive_enabled else None)
@@ -1056,7 +1081,16 @@ def create_app() -> FastAPI:
     async def _ingest_document(tenant: str, entity_id: str, content: bytes, filename: str,
                                mime: str, fields: dict[str, Any]) -> dict[str, Any]:
         """Both readers' door into the Register: one copy per company (linked, versioned
-        or new — the Register decides)."""
+        or new — the Register decides). The folder AND checklist row are chosen here —
+        by the document's own words when its name and folders say nothing."""
+        from app.docs.place import place_fields
+
+        try:
+            fields = await place_fields(fields, content, filename, mime,
+                                        getattr(app.state, "mail_extractor", None))
+        except Exception as exc:  # noqa: BLE001 - placing never stops a filing
+            log.warning("pulse_place_failed", extra={"file": filename[:120],
+                                                      "error": f"{type(exc).__name__}: {exc}"[:300]})
         return await _tenant_client(app, tenant).ingest_document(
             entity_id, content, filename, content_type=mime, **fields)
 

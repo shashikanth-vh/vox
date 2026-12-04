@@ -397,7 +397,12 @@ async def data_register(
             sections.append(sec)
 
         slot_docs = docs_by_slot.get(it.slot_key, [])
-        on_file = len(slot_docs) > 0
+        # A document a reader put on the row counts once a person accepted it (or the team
+        # filed it in its own Drive): found papers alone never complete the checklist.
+        from app.repositories.ingest import is_reader_slot
+
+        on_file = any(not is_reader_slot(x.slot_key) or x.status == "Verified"
+                      or (x.meta or {}).get("review") in ("team-drive", "placed") for x in slot_docs)
         if it.is_required:
             req_total += 1
             sec["required_total"] += 1

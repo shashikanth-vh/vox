@@ -72,6 +72,33 @@ An interaction dated before a lead's last touch adds history only: the lead's
 last-interaction date and next action are updated by an interaction at or after the
 last touch, never rewound by a backfill.
 
+## Placing documents — folder, row, and when a person reviews (release 390)
+
+For every document PRISM finds (mail attachment, Drive file, link in a mail, file in a zip):
+
+1. **Its name and folders** choose the folder (Kannan's 13) and, within it, the checklist
+   row: "HDFC statement Apr-Sep.pdf" → Banking / Bank statements; "Stock Statements.zip /
+   Mar-25.pdf" → Monitoring / Stock statements; "Evam sanction letter" → Sanctions /
+   Sanction letter (this facility), another lender's → Banking / Existing loan sanction letters.
+2. **When they say nothing**, PRISM reads the document — a PDF's first pages, a Word or
+   PowerPoint file's words, an Excel file's sheet names and cells — and Sarvam chooses one
+   folder and row from the fixed list (answers outside the list, or below 0.6 confidence,
+   are not used). With no model, only a heading that names a row is trusted
+   ("STATEMENT OF ACCOUNT", "SANCTION LETTER").
+3. **Neither works** (a scan with no text, an unclear letter): it goes to *From email* /
+   *From Drive* and **waits for review** — even from the team's Drive.
+
+Placed documents are **on file · placed by PRISM** (hover: "by its name and folders" /
+"read the document (0.86)"), not in review; move or reject one that is wrong. On a
+REQUIRED row a found document counts once it was placed or accepted — never an unplaced one.
+A person's own uploads are never moved. Row keys are the screen's (`stock`, `bs12`, `af3`…);
+a found document's slot is `<row>~x_<id>`, so it never replaces a person's file.
+
+At start-up after deploying 390, once: everything the readers filed before is placed the
+same way (`place_last` in Pulse's store says what it did); documents in *From email* /
+*From Drive* are read (each at most once, up to 600 per start, continuing at the next
+start).
+
 ## Zips (release 389)
 
 | A zip… | What happens |

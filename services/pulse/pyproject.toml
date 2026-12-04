@@ -20,6 +20,8 @@ dependencies = [
     "tzdata==2024.2",
     # The mailbox reader keeps each person's Google token encrypted at rest.
     "cryptography>=42,<51",
+    # Reading what a found document is when its name says nothing (release 390).
+    "pypdf==5.1.0",
 ]
 
 [project.optional-dependencies]

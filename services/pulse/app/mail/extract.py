@@ -101,7 +101,7 @@ def _conversation(t: Thread, company: str | None, *, meeting: bool = False) -> s
     return head + "\n" + t.text()
 
 
-def _answer_text(message: dict[str, Any]) -> str:
+def _answer_text(message: dict[str, Any], key: str = "summary") -> str:
     """The answer in a chat reply: ``content`` without any <think> block; when the
     model left its answer inside ``reasoning_content`` instead, the JSON object in it."""
     content = re.sub(r"<think>.*?</think>", "", str(message.get("content") or ""), flags=re.S).strip()
@@ -117,13 +117,17 @@ def _answer_text(message: dict[str, Any]) -> str:
         except ValueError:
             i = j + 1
             continue
-        if isinstance(obj, dict) and "summary" in obj:
+        if isinstance(obj, dict) and key in obj:
             best = reasoning[j:j + end]
         i = j + end
     return best
 
 
 def _parse(raw: str) -> dict[str, Any]:
+    return normalise_note(_raw_json(raw))
+
+
+def _raw_json(raw: str) -> dict[str, Any]:
     text = raw.strip()
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.S)
     start, end = text.find("{"), text.rfind("}")
@@ -135,7 +139,7 @@ def _parse(raw: str) -> dict[str, Any]:
         raise ExtractError(f"the model's JSON did not parse: {exc}") from exc
     if not isinstance(obj, dict):
         raise ExtractError("the model's answer is not an object")
-    return normalise_note(obj)
+    return obj
 
 
 def normalise_note(obj: dict[str, Any]) -> dict[str, Any]:
@@ -216,7 +220,21 @@ class Extractor:
             return await self._sarvam(convo)
         raise ExtractError(f"unknown engine '{self.engine}'")
 
-    async def _anthropic(self, convo: str) -> dict[str, Any]:
+    async def ask_json(self, system: str, content: str, *, key: str, max_tokens: int = 1024) -> dict[str, Any]:
+        """Any one-shot question answered with a JSON object holding ``key`` (the
+        document placer's). Raises EngineUnavailableError / ExtractError like ``note``."""
+        if self.provider == "stub":
+            raise EngineUnavailableError("no model engine (stub)")
+        self.calls += 1
+        if self.provider == "anthropic":
+            return await self._anthropic(content, system=system, parse=_raw_json, max_tokens=max_tokens)
+        if self.provider == "sarvam":
+            return await self._sarvam(content, system=system, parse=_raw_json, key=key,
+                                      max_tokens=max_tokens)
+        raise ExtractError(f"unknown engine '{self.engine}'")
+
+    async def _anthropic(self, convo: str, *, system: str = "", parse: Any = None,
+                         max_tokens: int = 1200) -> dict[str, Any]:
         if not self.anthropic_key:
             raise EngineUnavailableError("ANTHROPIC key is not set for the mail engine")
         r = await self._http.post(
@@ -225,8 +243,8 @@ class Extractor:
                      "content-type": "application/json"},
             # No temperature: the current Claude models refuse the parameter outright
             # ("`temperature` is deprecated for this model", HTTP 400, staging 3 Nov).
-            json={"model": self.model, "max_tokens": 1200,
-                  "system": PROMPT, "messages": [{"role": "user", "content": convo}]})
+            json={"model": self.model, "max_tokens": max_tokens,
+                  "system": system or PROMPT, "messages": [{"role": "user", "content": convo}]})
         body = _json(r)
         if r.status_code != 200:
             err = (body.get("error") or {}).get("message") or r.text[:200]
@@ -237,9 +255,10 @@ class Extractor:
         self.tokens_out += int(usage.get("output_tokens") or 0)
         text = "".join(str(c.get("text") or "") for c in body.get("content") or []
                        if c.get("type") == "text")
-        return _parse(text)
+        return (parse or _parse)(text)
 
-    async def _sarvam(self, convo: str) -> dict[str, Any]:
+    async def _sarvam(self, convo: str, *, system: str = "", parse: Any = None, key: str = "summary",
+                      max_tokens: int | None = None) -> dict[str, Any]:
         """Sarvam's chat endpoint, with what VOCX learned in the field: one auth header
         at a time (both at once can itself be refused), NO reasoning_effort field (its
         presence switches sarvam-105b into thinking mode), the answer salvaged from
@@ -249,8 +268,8 @@ class Extractor:
             raise EngineUnavailableError("SARVAM_API_KEY is not set for the mail engine")
         body: dict[str, Any] = {
             "model": self.model or SARVAM_DEFAULT_MODEL, "temperature": 0,
-            "max_tokens": self.sarvam_max_tokens,
-            "messages": [{"role": "system", "content": PROMPT}, {"role": "user", "content": convo}]}
+            "max_tokens": max(max_tokens or 0, self.sarvam_max_tokens),
+            "messages": [{"role": "system", "content": system or PROMPT}, {"role": "user", "content": convo}]}
         styles = [{"api-subscription-key": self.sarvam_key},
                   {"Authorization": f"Bearer {self.sarvam_key}"}]
         style = 0
@@ -285,7 +304,7 @@ class Extractor:
             self.tokens_out += int(usage.get("completion_tokens") or 0)
             choices = payload.get("choices") or []
             choice = choices[0] if choices else {}
-            text = _answer_text(choice.get("message") or {})
+            text = _answer_text(choice.get("message") or {}, key)
             if not text and choice.get("finish_reason") == "length" and body["max_tokens"] < 16384:
                 body["max_tokens"] = min(body["max_tokens"] * 2, 16384)
                 continue
@@ -293,7 +312,7 @@ class Extractor:
                 raise ExtractError("Sarvam answered without content"
                                    + (" (it used the whole token budget)"
                                       if choice.get("finish_reason") == "length" else ""))
-            return _parse(text)
+            return (parse or _parse)(text)
 
 
 def _json(r: httpx.Response) -> dict[str, Any]:
