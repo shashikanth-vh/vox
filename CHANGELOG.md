@@ -6,6 +6,14 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Decide once for a group in the review queues.** The Mail review queue lists the
+  sender domains with two or more conversations waiting: pick the company and **File
+  all on this company** (the domain is remembered, so later mail files itself), or
+  **Ignore all**. The Drive waiting list groups items waiting in the same folder
+  ("Syndication/Ovik Solar": its KYC, Financials, PPA…) with **Place all on this
+  company** / **Ignore all**. Drive folders named "Untitled folder", "New folder" or
+  "Copy of …" are not read as customers.
+
 - **Shorter review lists.** Mail: a sender domain that looks like one company's name
   files the mail and teaches the company its domain; a company's distinctive first word
   in the subject files it; OTPs, vendor feeds and service providers' mail naming no

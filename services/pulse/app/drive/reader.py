@@ -62,7 +62,7 @@ class DriveError(RuntimeError):
 # customers in one sheet), the unidentified pile, archives and templates.
 SKIP_RX = re.compile(r"\bregister\b|processing logs?|prospect lists?|pending identification|"
                      r"\breview\b|\barchives?\b|\btemplates?\b|\bformats?\b|^\s*_|\bold\b|"
-                     r"\btrash\b|\bpersonal\b", re.I)
+                     r"\btrash\b|\bpersonal\b|^\s*(untitled|new) folder\b|^\s*copy of\b", re.I)
 # Folders that HOLD customers rather than being one ("01 Customer Groups",
 # "02 Standalone Companies", "03 Asset Markets Transactions", "Clients", …).
 # Folders named for a KIND of document or a deal STAGE, with the customers inside them

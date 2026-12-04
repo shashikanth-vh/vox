@@ -79,6 +79,24 @@ export default function MailQueue() {
     void qc.invalidateQueries({ queryKey: ['mailbox', 'queue'] });
   };
 
+  // Every conversation from one domain on one company: the first teaches the domain,
+  // the rest follow. One by one, so a refusal names its conversation and the rest land.
+  const fileDomain = async (domain: string, p: Pick) => {
+    const mine = (queue || []).filter((it) => domainOf(it) === domain);
+    if (!mine.length || !window.confirm(`File all ${mine.length} conversation(s) from @${domain} on ${p.label}, `
+      + `and remember @${domain} as ${p.label}'s domain?`)) return;
+    setBusy(`@${domain}`);
+    let ok = 0; let first = true; const bad: string[] = [];
+    for (const it of mine) {
+      const r = await mailboxService.attach(it.key, p.entityId, first);
+      if (r.ok) { ok += 1; first = false; } else bad.push(`${it.subject}: ${r.error}`);
+    }
+    setBusy(null);
+    setToast(bad.length ? { sev: 'error', msg: `${ok} filed; not filed: ${bad.slice(0, 3).join(' | ')}` }
+      : { sev: 'success', msg: `${ok} conversation(s) from @${domain} filed on ${p.label}; the domain is remembered.` });
+    void qc.invalidateQueries({ queryKey: ['mailbox', 'queue'] });
+  };
+
   const items = queue || [];
   // The domains most of the queue comes from: one click clears an office landlord or a
   // data vendor's notices. Personal addresses (gmail.com …) are never offered.
@@ -89,7 +107,7 @@ export default function MailQueue() {
   };
   const topDomains = Object.entries(items.reduce<Record<string, number>>((acc, it) => {
     const d = domainOf(it); if (d) acc[d] = (acc[d] || 0) + 1; return acc;
-  }, {})).filter(([, n]) => n >= 3).sort((a, b) => b[1] - a[1]).slice(0, 8);
+  }, {})).filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1]).slice(0, 15);
   return (
     <Box>
       <DriveFolders companies={companies} byId={byId} oversees={oversees}
@@ -101,18 +119,16 @@ export default function MailQueue() {
         {oversees ? ' You see every mailbox’s queue.' : ' You see your own mailbox’s queue.'}
       </Typography>
       {topDomains.length > 0 && (
-        <Paper variant="outlined" sx={{ p: 1.25, mb: 1.25, borderRadius: 2 }}>
-          <Typography sx={{ fontSize: 12.5, color: tokens.muted, mb: 0.75 }}>
-            Most of the queue comes from these senders. If one is a service provider (office, card, data vendor) rather
-            than a client or lender, ignore it in one click — mail from it that names a company is still filed.
-          </Typography>
-          <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-            {topDomains.map(([d, n]) => (
-              <Chip key={d} size="small" variant="outlined" label={`@${d} · ${n}`} disabled={busy === `@${d}`}
-                onDelete={() => void ignoreDomain(d, n)} deleteIcon={<Tooltip title={`Ignore everything from @${d}`}><span style={{ fontSize: 11, padding: '0 6px' }}>Ignore all</span></Tooltip>} />
-            ))}
-          </Stack>
-        </Paper>
+        <GroupPanel
+          title="Several conversations from one sender's domain"
+          help={'Decide once for the whole domain. File all puts every conversation from it on the company and remembers '
+            + 'the domain, so the next mail files by itself. Ignore all is for service providers (office, cards, data '
+            + 'vendors) — mail from them that names a company is still filed.'}
+          groups={topDomains.map(([d, n]) => ({ key: d, label: `@${d}`, count: n }))}
+          companies={companies} busy={busy}
+          fileLabel="File all on this company"
+          onFile={(g, p) => void fileDomain(g.key, p)}
+          onIgnore={(g) => void ignoreDomain(g.key, g.count)} />
       )}
       {error && <Alert severity="error" sx={{ fontSize: 12.5, mb: 1 }}>{String((error as Error).message)}</Alert>}
       {!isLoading && items.length === 0 && (
@@ -209,9 +225,48 @@ function DriveFolders({ companies, byId, oversees, onToast }: {
     void qc.invalidateQueries({ queryKey: ['drive', 'queue'] });
   };
 
+  // Items waiting from the same Drive folder ("Syndication/Ovik Solar/KYC", "…/Financials",
+  // "…/Audit Report.pdf"): decided once for the folder.
+  const parentOf = (f: DriveFolder) => (f.path || f.name).split('/').slice(0, -1).join('/');
+  const groups = Object.entries(folders.reduce<Record<string, DriveFolder[]>>((acc, f) => {
+    const k = parentOf(f); if (k) (acc[k] = acc[k] || []).push(f); return acc;
+  }, {})).filter(([, fs]) => fs.length >= 2).sort((a, b) => b[1].length - a[1].length);
+  const mapGroup = async (key: string, p: Pick) => {
+    const fs = folders.filter((f) => parentOf(f) === key);
+    if (!window.confirm(`Place all ${fs.length} folder(s) and file(s) waiting in “${key}” on ${p.label}?`)) return;
+    setBusy(`g:${key}`);
+    let ok = 0; const bad: string[] = [];
+    for (const f of fs) {
+      const r = await driveService.map(f.folder_id, p.entityId);
+      if (r.ok) ok += 1; else bad.push(`${f.name}: ${r.error}`);
+    }
+    setBusy(null);
+    onToast(bad.length ? { sev: 'error', msg: `${ok} placed; not placed: ${bad.slice(0, 3).join(' | ')}` }
+      : { sev: 'success', msg: `${ok} item(s) in “${key}” are ${p.label}. Their files are being filed.` });
+    void qc.invalidateQueries({ queryKey: ['drive'] });
+  };
+  const ignoreGroup = async (key: string) => {
+    const fs = folders.filter((f) => parentOf(f) === key);
+    if (!window.confirm(`Never read the ${fs.length} item(s) waiting in “${key}”?`)) return;
+    setBusy(`g:${key}`);
+    for (const f of fs) await driveService.ignore(f.folder_id);
+    setBusy(null);
+    void qc.invalidateQueries({ queryKey: ['drive', 'queue'] });
+  };
+
   return (
     <Box sx={{ mb: 2.5 }}>
       <Typography sx={{ fontSize: 14, fontWeight: 700, mb: 0.5 }}>Drive folders and files waiting</Typography>
+      {groups.length > 0 && (
+        <GroupPanel
+          title="Several items waiting in one Drive folder"
+          help="When everything in a folder belongs to one company (Ovik Solar's KYC, Financials, PPA…), place it all at once."
+          groups={groups.map(([k, fs]) => ({ key: k, label: `📁 ${k}`, count: fs.length }))}
+          companies={companies} busy={busy?.startsWith('g:') ? `@${busy.slice(2)}` : busy}
+          fileLabel="Place all on this company"
+          onFile={(g, p) => void mapGroup(g.key, p)}
+          onIgnore={(g) => void ignoreGroup(g.key)} />
+      )}
       <Typography sx={{ fontSize: 13, color: tokens.muted, mb: 1 }}>
         Customer folders whose company could not be told from the name, and files lying outside any company
         folder whose name names no company. Say which company each one is — once; it is remembered even if it is
@@ -302,5 +357,44 @@ function FetchList({ oversees, onToast }: {
         ))}
       </Stack>
     </Box>
+  );
+}
+
+
+/** One row per group (a sender's domain, a Drive folder): pick the company once and
+ *  apply it to everything in the group, or ignore the group. */
+function GroupPanel({ title, help, groups, companies, busy, fileLabel, onFile, onIgnore }: {
+  title: string; help: string; groups: { key: string; label: string; count: number }[];
+  companies: Pick[]; busy: string | null; fileLabel: string;
+  onFile: (g: { key: string; count: number }, p: Pick) => void;
+  onIgnore: (g: { key: string; count: number }) => void;
+}) {
+  const [picks, setPicks] = useState<Record<string, Pick | null>>({});
+  return (
+    <Paper variant="outlined" sx={{ p: 1.25, mb: 1.25, borderRadius: 2, bgcolor: tokens.paper }}>
+      <Typography sx={{ fontSize: 13, fontWeight: 700 }}>{title}</Typography>
+      <Typography sx={{ fontSize: 12.5, color: tokens.muted, mb: 1 }}>{help}</Typography>
+      <Stack spacing={0.75}>
+        {groups.map((g) => {
+          const p = picks[g.key] ?? null;
+          const on = busy === `@${g.key}`;
+          return (
+            <Stack key={g.key} direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+              <Typography sx={{ fontSize: 13, fontWeight: 600, minWidth: 200, flex: '0 1 320px', overflow: 'hidden',
+                textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={g.label}>{g.label}</Typography>
+              <Chip size="small" label={`${g.count} waiting`} />
+              <Autocomplete size="small" sx={{ minWidth: 240, flex: 1 }} options={companies} value={p}
+                isOptionEqualToValue={(a, b) => a.entityId === b.entityId}
+                onChange={(_, v) => setPicks((s) => ({ ...s, [g.key]: v }))}
+                renderInput={(params) => <TextField {...params} label="Company" />} />
+              <Button size="small" variant="contained" disabled={!p || !!busy} onClick={() => p && onFile(g, p)}>
+                {on ? 'Working…' : fileLabel}
+              </Button>
+              <Button size="small" color="inherit" disabled={!!busy} onClick={() => onIgnore(g)}>Ignore all</Button>
+            </Stack>
+          );
+        })}
+      </Stack>
+    </Paper>
   );
 }

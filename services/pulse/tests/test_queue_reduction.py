@@ -152,3 +152,9 @@ async def test_the_queue_is_read_again_once_under_the_new_rules(tmp_path):
 def test_more_of_the_teams_folder_names_choose_the_data_register_folder(name, folders, want):
     from app.docs.classify import section_for
     assert section_for(name, folders) == want
+
+
+def test_untitled_and_new_folders_are_not_customers():
+    from app.drive.reader import SKIP_RX
+    assert SKIP_RX.search("Untitled folder") and SKIP_RX.search("New folder (2)")
+    assert not SKIP_RX.search("Newgen Solar")
