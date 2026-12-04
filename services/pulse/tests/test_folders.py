@@ -141,3 +141,24 @@ async def test_progressed_deals_reads_as_companies_groups_and_containers(tmp_pat
     assert sanc["under"] == "group" and sanc["suggested"]["name"].startswith("Srichakra")
     filed = {c["filename"]: c["entity_id"] for c in ingest.calls}
     assert filed == {"Audited FY25.pdf": "e-indus", "GST certificate.pdf": "e-src"}, "spacing no longer hides a company"
+    # Own Book = Evam's lending; Syndication = platform deals: every item says which.
+    assert by_path["Syndication/Ovik Solar"]["book"] == "syndication"
+    assert sanc["book"] == "own_book"
+    books = {c["filename"]: c["meta"].get("book") for c in ingest.calls}
+    assert books == {"Audited FY25.pdf": "syndication", "GST certificate.pdf": "own_book"}
+
+    # Connecting again with just Progressed Deals, "only": the other folders stop being read.
+    d.add(None, "ROOTCAM", "CAM", FOLDER)
+    rec = dr.drives("EVAM")[d.owner]
+    rec["roots"].append({"id": "ROOTCAM", "name": "CAM", "drive_id": None, "link": None})
+    await dr.connect("EVAM", d.owner, "c", "https://drive.google.com/drive/folders/ROOTPROGRESSED", only=True)
+    assert [r["id"] for r in dr.drives("EVAM")[d.owner]["roots"]] == ["ROOTPROGRESSED"]
+    await dr.connect("EVAM", d.owner, "c", "")          # a reconnect keeps what is read
+    assert [r["id"] for r in dr.drives("EVAM")[d.owner]["roots"]] == ["ROOTPROGRESSED"]
+
+
+def test_the_book_is_the_nearest_own_book_or_syndication_above():
+    from app.drive.reader import book_of
+    assert book_of(["Progressed Deals", "Own Book", "Sri Chakra"]) == "own_book"
+    assert book_of(["Progressed Deals", "Syndication"]) == "syndication"
+    assert book_of(["Client and related", "CAM"]) is None

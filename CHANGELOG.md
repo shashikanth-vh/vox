@@ -6,6 +6,13 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Drive: Progressed Deals only, and each deal's book.** Connecting (or the admin's
+  Workspace window) can read ONLY the folder given — "Read only this" / "Read only these"
+  — so Credit Notes, CAM and other folders stop being read (what was filed from them
+  stays). Every waiting folder, mapping and filed document carries its book: **Own Book**
+  (Evam lends — a lending deal) or **Syndication** (a platform deal); the review screen
+  shows it, and the "not in PRISM yet" line counts companies per book.
+
 - **Drive waiting list: smarter, and never "one company" for a folder of many.** Folder
   names match through spacing, typos and extra words ("Sri Chakra polyplast",
   "CheckPower", "INDENTIFYPLUS DELIVERY SERVICE", "Epitome Sustaineable", "Rid EV" →

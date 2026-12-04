@@ -72,6 +72,18 @@ An interaction dated before a lead's last touch adds history only: the lead's
 last-interaction date and next action are updated by an interaction at or after the
 last touch, never rewound by a backfill.
 
+## Progressed Deals only, and the book (release 387)
+
+Give PRISM the **Progressed Deals** link when connecting Drive (My mailbox → My Drive →
+Paste a folder link → **Read only this**; or the admin's Mail & Drive reading window with
+**Read only these** ticked). Only that folder is then read; other folders chosen before
+stop being read, and documents already filed from them stay. A reconnect keeps it.
+
+Each company folder inside carries its **book**: *Own Book* — Evam's own lending (a
+lending deal); *Syndication* — a platform deal arranged with other lenders. The book is
+on the waiting list (a chip), on the folder's mapping and on every document filed from
+it (`meta.book` = `own_book` / `syndication`).
+
 ## How Drive folders are read (release 386)
 
 Prateek's main Drive source is **Progressed Deals**, holding **Own Book** (Evam's own

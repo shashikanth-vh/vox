@@ -1506,7 +1506,8 @@ def create_app() -> FastAPI:
         dr: driver.DriveReader = app.state.drive_reader
         try:
             st = await dr.enrol(tenant, who, [str(f) for f in payload.get("folders") or []],
-                                by=by or "", display_name=str(payload.get("name") or ""))
+                                by=by or "", display_name=str(payload.get("name") or ""),
+                                only=bool(payload.get("only")))
         except (GoogleError, driver.DriveError) as exc:
             return _drive_refused(exc)
         if dr.roots_of(st):
@@ -1621,7 +1622,8 @@ def create_app() -> FastAPI:
         try:
             status = await dr.connect(tenant, email, code, str(payload.get("folder") or ""),
                                       display_name=str(payload.get("name") or ""),
-                                      folders=[str(f) for f in (payload.get("folders") or [])][:10])
+                                      folders=[str(f) for f in (payload.get("folders") or [])][:10],
+                                      only=bool(payload.get("only")))
         except (GoogleError, driver.DriveError) as exc:
             return _drive_refused(exc)
         _background(request, dr.run_drive(tenant, email))

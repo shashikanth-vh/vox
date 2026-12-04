@@ -187,6 +187,8 @@ export interface DriveFolder {
   /** "group": inside one group's folder (decide together); "container"/"root": inside a
    *  folder of many companies (Own Book, Syndication) — each is its own company. */
   under?: 'group' | 'container' | 'root';
+  /** Own Book (Evam lends: a lending deal) or Syndication (a platform deal), from the folder above. */
+  book?: 'own_book' | 'syndication' | null;
   name: string;
   owner: string;
   path?: string;
@@ -267,8 +269,8 @@ export const workspaceService = {
     call<{ ok: boolean; results: { email: string; ok: boolean; message?: string; status?: string }[] }>(
       () => ws.post('/mail', { emails, since_months: sinceMonths, names })),
   stopMail: (email: string) => call<{ ok: boolean; stopped: boolean }>(() => ws.post('/mail/remove', { email })),
-  readDrive: (email: string, folders: string[], name: string) =>
-    call<DriveStatus>(() => ws.post('/drive', { email, folders, name })),
+  readDrive: (email: string, folders: string[], name: string, only = false) =>
+    call<DriveStatus>(() => ws.post('/drive', { email, folders, name, only })),
   removeDriveFolder: (email: string, id: string) =>
     call<DriveStatus>(() => ws.post('/drive/remove-folder', { email, id })),
   stopDrive: (email: string) => call<{ ok: boolean; stopped: boolean }>(() => ws.post('/drive/remove', { email })),

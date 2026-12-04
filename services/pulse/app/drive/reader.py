@@ -77,6 +77,24 @@ TYPE_RX = re.compile(r"\b(nda'?s?|non.?disclosure|mandates?|credit|cam|mom|minut
                      r"rejected|dropped|onboarding|proposals?|teasers?|information memorandum|"
                      r"due diligence|valuations?|monitoring|own ?book|our book|book|portfolio|progressed deals?|"
                      r"pipeline deals?|sanctioned|live deals?|closed deals?)\b", re.I)
+# Progressed Deals holds the deals by BOOK: "Own Book" — Evam lends itself (a lending
+# deal); "Syndication" — a platform deal, arranged with other lenders. Every company
+# folder under one carries its book onto the waiting list and its documents.
+BOOKS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b(own ?book|our book|lending)\b", re.I), "own_book"),
+    (re.compile(r"\bsyndicat", re.I), "syndication"),
+)
+
+
+def book_of(trail: list[str]) -> str | None:
+    """The book a folder sits in: the nearest "Own Book" / "Syndication" above it."""
+    for seg in reversed(trail):
+        for rx, book in BOOKS:
+            if rx.search(seg or ""):
+                return book
+    return None
+
+
 CONTAINER_RX = re.compile(r"\b(customer groups?|customers|clients|standalone|companies|groups|"
                           r"asset markets?|transactions|deals|prospects|portfolio|borrowers|"
                           r"live cases|closed cases)\b", re.I)
@@ -240,9 +258,11 @@ class DriveReader:
                 "link": item.get("webViewLink")}
 
     async def connect(self, tenant: str, email: str, code: str, folder: str = "", *,
-                      display_name: str = "", folders: list[str] | None = None) -> dict[str, Any]:
+                      display_name: str = "", folders: list[str] | None = None,
+                      only: bool = False) -> dict[str, Any]:
         """Connect the Drive. Folders may come now (a pasted link, or ids from Google's
-        picker) or right after — until one is chosen, nothing is read."""
+        picker) or right after — until one is chosen, nothing is read. ``only``: the
+        folders given REPLACE the ones read before (e.g. just "Progressed Deals")."""
         email = email.lower().strip()
         held = self.drives(tenant).get(email)
         if held is not None and held.get("auth") == "workspace":
@@ -257,7 +277,7 @@ class DriveReader:
         wanted = [f for f in [folder, *(folders or [])] if str(f or "").strip()]
         before = self.drives(tenant).get(email)
         # A RECONNECT keeps the folders and counts it had; new ones are added.
-        roots: list[dict[str, Any]] = self.roots_of(before) if before else []
+        roots: list[dict[str, Any]] = self.roots_of(before) if before and not (only and wanted) else []
         for f in wanted[:10]:
             r = await self._resolve_root(access, f)
             if all(x["id"] != r["id"] for x in roots) and len(roots) < 10:
@@ -286,7 +306,7 @@ class DriveReader:
                                 workspace=self.workspace, scope=SCOPE)
 
     async def enrol(self, tenant: str, email: str, folders: list[str], *, by: str = "",
-                    display_name: str = "") -> dict[str, Any]:
+                    display_name: str = "", only: bool = False) -> dict[str, Any]:
         """An admin has this person's Drive read through Google Workspace, with the
         folders the admin names (links). A Drive the person connected themselves becomes
         a Workspace one and keeps its folders; the new ones are added."""
@@ -299,8 +319,9 @@ class DriveReader:
         if who != email:
             raise DriveError(f"Google opened the Drive of {who or 'another account'} instead of {email}.")
         rec = self.drives(tenant).get(email)
-        roots = self.roots_of(rec) if rec else []
-        for f in [x for x in folders if str(x or "").strip()][:10]:
+        given = [x for x in folders if str(x or "").strip()]
+        roots = self.roots_of(rec) if rec and not (only and given) else []
+        for f in given[:10]:
             try:
                 r = await self._resolve_root(access, f)
             except DriveError as exc:
@@ -544,7 +565,8 @@ class DriveReader:
                 continue
             if m is not None and m.confidence >= self.config.min_confidence:
                 maps[item["id"]] = {"entity_id": m.firm.id, "entity_name": m.firm.name,
-                                    "name": name, "how": m.how, "by": "auto", "at": time.time()}
+                                    "name": name, "how": m.how, "by": "auto", "at": time.time(),
+                                    "book": book_of(trail)}
                 self._sec(tenant, "drive_queue").pop(item["id"], None)
                 stats["folders"] += 1
                 stats["mapped"] += 1
@@ -611,7 +633,8 @@ class DriveReader:
             m = match_folder(stem, firms)
             if m is not None and m.confidence >= self.config.min_confidence:
                 mapping = {"entity_id": m.firm.id, "entity_name": m.firm.name, "name": name,
-                           "how": m.how.replace("folder name", "file name"), "by": "auto"}
+                           "how": m.how.replace("folder name", "file name"), "by": "auto",
+                           "book": book_of(trail)}
         if mapping is not None:
             self._sec(tenant, "drive_queue").pop(fid, None)
             await self._one_file(tenant, owner, access, root, holder, mapping, item, [], budget, stats)
@@ -628,7 +651,7 @@ class DriveReader:
         fid = item["id"]
         if fid in q and q[fid].get("owner") == owner:
             # seen again this pass: refresh what the reader now thinks
-            q[fid].update({"under": under, "seen_pass": stats.get("pass_id"),
+            q[fid].update({"under": under, "seen_pass": stats.get("pass_id"), "book": book_of(trail),
                            "path": "/".join([*trail, str(item.get("name") or "")]),
                            "suggested": ({"entity_id": m.firm.id, "name": m.firm.name,
                                           "confidence": m.confidence, "how": m.how} if m else None)})
@@ -636,7 +659,7 @@ class DriveReader:
             q[fid] = {"folder_id": fid, "kind": kind, "name": item.get("name") or "", "owner": owner,
                       "path": "/".join([*trail, str(item.get("name") or "")]),
                       "link": item.get("webViewLink"), "queued_at": time.time(),
-                      "under": under, "seen_pass": stats.get("pass_id"),
+                      "under": under, "seen_pass": stats.get("pass_id"), "book": book_of(trail),
                       "suggested": ({"entity_id": m.firm.id, "name": m.firm.name,
                                      "confidence": m.confidence, "how": m.how} if m else None)}
         stats["waiting"] += 1
@@ -706,6 +729,9 @@ class DriveReader:
                 "section": section_for(fname, hints),
                 "meta": {"path": where, "link": item.get("webViewLink"),
                          "date": item.get("modifiedTime"), "drive": owner,
+                         # Own Book (lending) or Syndication (platform deal), from the folder
+                         **({"book": b} if (b := mapping.get("book") or book_of(
+                             [*(folder.get("_trail") or [])])) else {}),
                          # the team's own customer folder: on file without review
                          "team_folder": True}}, folders=hints)
             outcomes = [str(a.get("outcome") or "new") for a in answers]
@@ -742,7 +768,7 @@ class DriveReader:
             raise DriveError("No such company.")
         self._sec(tenant, "drive_folders")[folder_id] = {
             "entity_id": firm.id, "entity_name": firm.name, "name": entry.get("name"),
-            "how": f"mapped by {by}", "by": by, "at": time.time()}
+            "how": f"mapped by {by}", "by": by, "at": time.time(), "book": entry.get("book")}
         self._sec(tenant, "drive_queue").pop(folder_id, None)
         self.store.save()
         return entry

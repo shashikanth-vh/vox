@@ -76,12 +76,14 @@ export default function DriveSection({ open }: { open: boolean }) {
       refresh();
     } catch (e: any) { setErr(e?.message || String(e)); } finally { setBusy(null); }
   };
-  const addPasted = async () => {
+  const addPasted = async (only = false) => {
+    if (only && roots.length && !confirm(`Read only this folder, and stop reading ${roots.map((r) => `“${r.name}”`).join(', ')}? What was filed from them stays.`)) return;
     setErr(null); setBusy('folder');
-    const r = await driveService.addFolder(folder.trim());
+    const r = only ? await driveService.setFolder(folder.trim()) : await driveService.addFolder(folder.trim());
     setBusy(null);
     if (!r.ok) { setErr(r.error || 'That folder could not be used.'); return; }
-    setPasting(false); setFolder(''); setNote('Folder added. Reading it now.'); refresh();
+    setPasting(false); setFolder('');
+    setNote(only ? 'Only this folder is read from now on. Reading it now.' : 'Folder added. Reading it now.'); refresh();
   };
   const removeFolder = async (id: string, name: string) => {
     if (!confirm(`Stop reading “${name}”? What was filed from it stays.`)) return;
@@ -111,7 +113,7 @@ export default function DriveSection({ open }: { open: boolean }) {
     <TextField size="small" fullWidth id="drive-folder" label="Folder link"
       placeholder="https://drive.google.com/drive/folders/…" value={folder}
       onChange={(e) => setFolder(e.target.value)}
-      helperText="Open the folder in Drive and copy the address, or Share → Copy link." />
+      helperText="The folder that holds the deals, e.g. Progressed Deals. Open it in Drive and copy the address." />
   );
 
   return (
@@ -197,9 +199,13 @@ export default function DriveSection({ open }: { open: boolean }) {
           {pasting && (
             <Stack direction="row" spacing={1} alignItems="flex-start">
               {linkField}
-              <Button size="small" variant="contained" onClick={addPasted} disabled={!!busy || !folder.trim()} sx={{ mt: 0.5 }}>
-                {busy === 'folder' ? 'Saving…' : 'Add'}
+              <Button size="small" variant="contained" onClick={() => void addPasted(true)} disabled={!!busy || !folder.trim()}
+                sx={{ mt: 0.5, whiteSpace: 'nowrap' }}>
+                {busy === 'folder' ? 'Saving…' : roots.length ? 'Read only this' : 'Add'}
               </Button>
+              {roots.length > 0 && (
+                <Button size="small" onClick={() => void addPasted(false)} disabled={!!busy || !folder.trim()} sx={{ mt: 0.5 }}>Add</Button>
+              )}
             </Stack>
           )}
           <Stack direction="row" spacing={1} flexWrap="wrap">

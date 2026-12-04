@@ -215,6 +215,9 @@ function NeedsYou() {
  * the folder's name. Saying which company it is is remembered by folder id (renaming
  * the folder later changes nothing) and the folder is read right away.
  */
+/** The book a Progressed Deals folder sits in. */
+const BOOK: Record<string, string> = { own_book: 'Own Book · lending', syndication: 'Syndication · platform deal' };
+
 function DriveFolders({ companies, byId, oversees, onToast }: {
   companies: Pick[]; byId: Map<string, Pick>; oversees: boolean;
   onToast: (t: { sev: 'success' | 'error'; msg: string }) => void;
@@ -267,7 +270,7 @@ function DriveFolders({ companies, byId, oversees, onToast }: {
   };
   // Companies PRISM does not know yet, per deal-stage folder, for the hint line.
   const unknownBy = folders.filter((f) => f.under !== 'group' && f.kind !== 'file' && !f.suggested)
-    .reduce<Record<string, number>>((acc, f) => { const k = parentOf(f) || 'top'; acc[k] = (acc[k] || 0) + 1; return acc; }, {});
+    .reduce<Record<string, number>>((acc, f) => { const k = BOOK[f.book || ''] || parentOf(f) || 'top'; acc[k] = (acc[k] || 0) + 1; return acc; }, {});
   const mapGroup = async (key: string, p: Pick) => {
     const fs = folders.filter((f) => parentOf(f) === key);
     if (!window.confirm(`Place all ${fs.length} folder(s) and file(s) waiting in “${key}” on ${p.label}?`)) return;
@@ -307,7 +310,8 @@ function DriveFolders({ companies, byId, oversees, onToast }: {
       {Object.keys(unknownBy).length > 0 && (
         <Typography sx={{ fontSize: 12.5, color: tokens.muted, mb: 1 }}>
           Companies not in PRISM yet (each its own folder): {Object.entries(unknownBy).map(([k, n]) => `${k} ${n}`).join(' · ')}.
-          Add them under Clients and they file on the next pass; or pick an existing company below, or Ignore.
+          Add them under Clients (an Own Book company is a lending deal, a Syndication one a platform deal) and they
+          file on the next pass; or pick an existing company below, or Ignore.
         </Typography>
       )}
       <Typography sx={{ fontSize: 13, color: tokens.muted, mb: 1 }}>
@@ -322,6 +326,7 @@ function DriveFolders({ companies, byId, oversees, onToast }: {
             <Paper key={f.folder_id} variant="outlined" sx={{ p: 1.5, borderRadius: 2 }}>
               <Stack direction="row" spacing={1} alignItems="baseline" flexWrap="wrap">
                 <Typography sx={{ fontSize: 14, fontWeight: 600 }}>{f.kind === 'file' ? '📄' : '📁'} {f.path || f.name}</Typography>
+                {f.book && <Chip size="small" variant="outlined" color={f.book === 'own_book' ? 'success' : 'info'} label={BOOK[f.book]} />}
                 <Typography sx={{ fontSize: 12, color: tokens.muted }}>
                   {oversees ? `in ${f.owner}'s Drive` : 'in your Drive'}
                   {f.link ? <> · <a href={f.link} target="_blank" rel="noreferrer">open in Drive</a></> : null}

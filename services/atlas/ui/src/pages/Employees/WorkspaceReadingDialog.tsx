@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import {
-  Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, IconButton,
+  Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton,
   Link, MenuItem, Stack, Table, TableBody, TableCell, TableHead, TableRow, TextField, Tooltip, Typography,
 } from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
@@ -34,6 +34,7 @@ export default function WorkspaceReadingDialog({ onClose }: { onClose: () => voi
   const [testWho, setTestWho] = useState('');
   const [folderFor, setFolderFor] = useState<string | null>(null);
   const [links, setLinks] = useState('');
+  const [onlyThese, setOnlyThese] = useState(true);
   const [loadErr, setLoadErr] = useState('');
 
   useEffect(() => {
@@ -85,10 +86,10 @@ export default function WorkspaceReadingDialog({ onClose }: { onClose: () => voi
   const saveFolders = async (email: string, name: string) => {
     const list = links.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
     setBusy(`drive:${email}`); setMsg(null);
-    const r = await workspaceService.readDrive(email, list, name);
+    const r = await workspaceService.readDrive(email, list, name, onlyThese && list.length > 0);
     setBusy(null);
     if (!r.ok) { setMsg({ sev: 'error', text: r.error || 'Could not add the folders.' }); return; }
-    setMsg({ sev: 'success', text: `${email}: Drive is read${list.length ? ` — ${list.length} folder link(s) added` : ''}.` });
+    setMsg({ sev: 'success', text: `${email}: Drive is read${list.length ? (onlyThese ? ` — only ${list.length === 1 ? 'this folder' : `these ${list.length} folders`} from now on` : ` — ${list.length} folder link(s) added`) : ''}.` });
     setFolderFor(null); setLinks('');
     done();
   };
@@ -295,7 +296,10 @@ export default function WorkspaceReadingDialog({ onClose }: { onClose: () => voi
                             <TextField fullWidth size="small" multiline minRows={2} value={links} onChange={(e) => setLinks(e.target.value)}
                               label={`Folder links in ${name}'s Drive (one per line)`}
                               placeholder="https://drive.google.com/drive/folders/…"
-                              helperText="Folders that hold customer folders (e.g. Progressed Deals, Client and related). Leave empty to only open Drive links found in their mail." />
+                              helperText="The folder that holds the deals, e.g. Progressed Deals (Own Book = lending, Syndication = platform deals). Leave empty to only open Drive links found in their mail." />
+                            <FormControlLabel sx={{ mt: 0.25, whiteSpace: 'nowrap' }}
+                              control={<Checkbox size="small" checked={onlyThese} onChange={(e) => setOnlyThese(e.target.checked)} />}
+                              label={<Typography sx={{ fontSize: 12.5 }}>Read only these</Typography>} />
                             <Button variant="contained" size="small" sx={{ mt: 0.5 }} disabled={busy === `drive:${email}`}
                               onClick={() => void saveFolders(email, name)}>
                               {busy === `drive:${email}` ? 'Saving…' : 'Save'}
