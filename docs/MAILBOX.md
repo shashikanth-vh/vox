@@ -72,6 +72,20 @@ An interaction dated before a lead's last touch adds history only: the lead's
 last-interaction date and next action are updated by an interaction at or after the
 last touch, never rewound by a backfill.
 
+## Duplicates — what is filed once (release 388)
+
+| The same… | Filed | How |
+|---|---|---|
+| conversation in several mailboxes (to, cc, copied in later) | one interaction | identity = the conversation's first Message-ID (References header); every message filed is remembered, from every mailbox |
+| conversation, a new reply | one follow-up interaction ("Re: …") | only when a message not filed before appears |
+| Gemini meeting notes (each attendee gets their own) | one meeting interaction | identity = meeting title + day |
+| attachment in several mailboxes | one document | the attachment's identity (Message-ID + position + name + size) → *seen* |
+| file sent again in a later mail, or also in Progressed Deals | one document | same bytes for the same company → *duplicate*, linked to the first |
+| Drive file linked in mail and also read from the Drive folder | one document | same Drive file id and version → *seen* |
+| edited file (new Drive version) | a new version of the same document | the Drive item's key |
+| waiting item | one entry in the review list | keyed by conversation / folder, whoever's mailbox or Drive showed it |
+| two passes at the same moment | once | the Register's Idempotency-Key and its per-company filing lock |
+
 ## Progressed Deals only, and the book (release 387)
 
 Give PRISM the **Progressed Deals** link when connecting Drive (My mailbox → My Drive →

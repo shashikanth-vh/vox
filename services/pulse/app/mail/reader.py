@@ -81,6 +81,14 @@ class MailError(RuntimeError):
     pass
 
 
+RFC_MEMORY = 400      # message identities remembered per conversation
+
+
+def _rfc(m: Any) -> str:
+    """A message's identity across mailboxes (its Message-ID), hashed."""
+    return hashlib.sha256((m.message_id or m.id).strip().lower().encode()).hexdigest()[:16]
+
+
 def _iso(dt: datetime) -> str:
     return dt.astimezone(UTC).isoformat()
 
@@ -425,6 +433,12 @@ class MailReader:
             self._note_left_out(tenant, mailbox, t, why)
             return
         key = t.key
+        if t.legacy_key != key and self.store.conversation(tenant, key) is None and (
+                self.store.conversation(tenant, t.legacy_key) is not None
+                or self.store.queue(tenant).get(t.legacy_key) is not None
+                or self.store.is_ignored(tenant, t.legacy_key)):
+            # filed, queued or ignored before under this copy's own first message
+            t.key_override = key = t.legacy_key
         if self.store.is_ignored(tenant, key):
             self._skip(stats, "ignored")
             return
@@ -437,7 +451,12 @@ class MailReader:
         unchanged = bool(known and (
             (known.get("last_message_id") == t.last.id and known.get("last_message_rfc") == last_rfc)
             # same conversation seen from another mailbox, nothing newer
-            or (known.get("last_message_rfc") and known.get("last_message_rfc") == last_rfc)))
+            or (known.get("last_message_rfc") and known.get("last_message_rfc") == last_rfc)
+            # every message here was filed already — from whichever mailbox: two people's
+            # copies hold different messages, and that is not the conversation growing
+            or (known.get("rfcs") and all(_rfc(m) in set(known["rfcs"]) for m in t.messages))
+            # filed before release 388 (no message list): nothing later than what was filed
+            or (not known.get("rfcs") and known.get("last_at") and _iso(t.last.date) <= known["last_at"])))
         if attachments_only and not (known and known.get("entity_id")):
             self._skip(stats, "not filed")
             return
@@ -562,6 +581,7 @@ class MailReader:
         t = parse_thread(await self.google.thread(access, entry["thread_id"]))
         if t is None:
             raise MailError("The conversation could not be read again from Gmail.")
+        t.key_override = key          # placed under the identity it was left out under
         firms = await self._firms(tenant)
         match = match_thread(t, firms, self.config.internal_domains, skip_domains=self._not_company_domains(tenant))
         q = self._queue_entry(t, entry["mailbox"], match, tenant=tenant)
@@ -1008,7 +1028,10 @@ class MailReader:
             "entity_id": firm.id, "entity_name": firm.name, "subject_type": subject_type,
             "subject_id": subject_id, "last_message_id": last.id,
             "last_message_rfc": last.message_id or "", "messages": len(t.messages),
-            "interaction_ids": [*(known or {}).get("interaction_ids", []), row.get("id")],
+            "interaction_ids": list(dict.fromkeys([*(known or {}).get("interaction_ids", []), row.get("id")])),
+            # every message filed, from every mailbox (hashed): "nothing new" is decided on these
+            "rfcs": list(dict.fromkeys([*((known or {}).get("rfcs") or []),
+                                        *(_rfc(m) for m in t.messages)]))[-RFC_MEMORY:],
             "filed_at": time.time(), "mailboxes": sorted({*((known or {}).get("mailboxes") or []), mailbox}),
             "signal": note.get("signal"), "matched_on": match.how,
             "subject": mask(t.meeting_title if meeting else t.subject)[:200], "last_at": _iso(last.date),
@@ -1050,6 +1073,7 @@ class MailReader:
         t = parse_thread(await self.google.thread(access, entry["thread_id"]))
         if t is None:
             raise MailError("the conversation could not be read again from Gmail")
+        t.key_override = key          # filed under the identity it waited under
         if add_domain and self._add_domain is not None:
             outsiders = (meeting_outsiders(t, self.config.internal_domains) if t.is_meeting_notes
                          else t.outsiders(self.config.internal_domains))

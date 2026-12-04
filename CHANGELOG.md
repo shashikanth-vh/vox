@@ -6,6 +6,14 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Mail: one conversation is one interaction, from every mailbox.** A colleague copied
+  in later holds the thread from a later message — its identity now comes from the
+  References header (the conversation's first Message-ID), so it is the same
+  conversation, not a second one. Each conversation remembers every message filed from
+  every mailbox, so two people's copies holding different messages no longer read as
+  "the conversation grew" on each pass; only a genuinely new message files a follow-up.
+  Conversations filed before are found again under their old identity (no refiling).
+
 - **Drive: Progressed Deals only, and each deal's book.** Connecting (or the admin's
   Workspace window) can read ONLY the folder given — "Read only this" / "Read only these"
   — so Credit Notes, CAM and other folders stop being read (what was filed from them

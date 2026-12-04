@@ -105,12 +105,14 @@ class Message:
     attachments: list[Attachment] = field(default_factory=list)
     links: list[DocLink] = field(default_factory=list)   # Drive / SharePoint / … shares
     meeting_notes: bool = False      # Gemini's notes of a Google Meet meeting
+    root_ref: str = ""               # the conversation's FIRST Message-ID, from References / In-Reply-To
 
 
 @dataclass
 class Thread:
     thread_id: str
     messages: list[Message]
+    key_override: str = ""      # the key this conversation was filed under before (see reader)
 
     @property
     def subject(self) -> str:
@@ -155,10 +157,23 @@ class Thread:
         mailbox; the Message-ID header is the one thing they share.
         Gemini sends each attendee their OWN notes mail (a different Message-ID), so a
         meeting's identity is its title and day instead."""
+        if self.key_override:
+            return self.key_override
         if self.is_meeting_notes:
             root = f"meeting:{re.sub(r'[^a-z0-9]+', ' ', self.meeting_title.lower()).strip()}:" \
                    f"{self.first.date.strftime('%Y-%m-%d')}"
             return hashlib.sha256(root.encode()).hexdigest()[:32]
+        # Someone copied in later holds the thread from a LATER message: its References
+        # header still names the first one, so every copy has the same identity.
+        root = self.first.root_ref or self.first.message_id or f"{self.thread_id}:{self.first.id}"
+        return hashlib.sha256(root.strip().lower().encode()).hexdigest()[:32]
+
+    @property
+    def legacy_key(self) -> str:
+        """The identity before release 388 (this copy's first message): what was filed
+        under it is found again, never filed twice."""
+        if self.is_meeting_notes:
+            return Thread(self.thread_id, self.messages).key
         root = self.first.message_id or f"{self.thread_id}:{self.first.id}"
         return hashlib.sha256(root.strip().lower().encode()).hexdigest()[:32]
 
@@ -336,6 +351,19 @@ def is_automated(sender: Party, headers: dict[str, str]) -> bool:
     return headers.get("precedence", "").lower() in ("bulk", "list", "junk")
 
 
+_MSGID_RX = re.compile(r"<[^<>\s]+>")
+
+
+def _root_ref(h: dict[str, str]) -> str:
+    """The first Message-ID of the conversation: the first in References, else the
+    one In-Reply-To names. Empty for a message that starts a conversation."""
+    for name in ("references", "in-reply-to"):
+        ids = _MSGID_RX.findall(h.get(name, "") or "")
+        if ids:
+            return ids[0]
+    return ""
+
+
 def parse_thread(raw: dict[str, Any]) -> Thread | None:
     """``users.threads.get?format=full`` → Thread, messages in date order. None when
     the thread has no readable message."""
@@ -360,7 +388,7 @@ def parse_thread(raw: dict[str, Any]) -> Thread | None:
             # The notes' own links are the notes document and the recording: not
             # customer documents.
             links=[] if notes else doc_links(_raw_bodies(payload)),
-            meeting_notes=notes))
+            meeting_notes=notes, root_ref=_root_ref(h)))
     messages = [m for m in messages if m.sender.email]
     if not messages:
         return None
