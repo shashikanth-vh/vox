@@ -70,6 +70,9 @@ BACKUPS="$ROOT/backups"                  # dumps + secret snapshots (never insid
 PROFILES="${PRISM_PROFILES:-sso backup}" # compose profiles this deployment runs with
 KEEP_RELEASES="${PRISM_KEEP_RELEASES:-3}"
 KEEP_BACKUPS="${PRISM_KEEP_BACKUPS:-10}"
+# The document store's archives are big (7.2 GB on staging, 4 Dec 2026): ten of them
+# would fill the disk, and a full disk stops Postgres and MinIO. Fewer are kept.
+KEEP_FILE_BACKUPS="${PRISM_KEEP_FILE_BACKUPS:-3}"
 HEALTH_TIMEOUT="${PRISM_HEALTH_TIMEOUT:-180}"   # seconds to become healthy after a swap
 MIN_FREE_GB="${PRISM_MIN_FREE_GB:-8}"
 
@@ -288,9 +291,20 @@ backup_files() {
     warn "no ${PROJECT}_miniodata volume — document store not captured (inline storage?)"
     return 0
   fi
-  step "Backing up the document store ($vol) → $tarball"
+  # Room first: the archive is about the store's size (PDFs and images barely compress).
+  # Refuse BEFORE writing — a backup that fills the disk takes the database down with it.
+  local need_kb free_kb
+  need_kb="$(docker run --rm -v "$vol":/data:ro alpine du -sk /data 2>>"$LOG" | cut -f1 || echo 0)"
+  free_kb="$(df -Pk "$BACKUPS" | awk 'NR==2{print $4}')"
+  if [[ -n "$need_kb" && -n "$free_kb" ]] && (( need_kb + 2097152 > free_kb )); then
+    die "not enough disk for the document-store backup: it needs ~$((need_kb / 1048576 + 1)) GB plus 2 GB to spare, $((free_kb / 1048576)) GB is free in $BACKUPS. Remove old minio-*.tar.gz there (keep the newest), then run again."
+  fi
+  step "Backing up the document store ($vol, ~$((need_kb / 1048576)) GB) → $tarball"
+  say "  this takes a few minutes per GB; nothing live is touched until it is done"
+  # gzip -1: PDFs and images are already compressed — the default level only costs time.
   docker run --rm -v "$vol":/data:ro -v "$BACKUPS":/out alpine \
-    tar -czf "/out/$(basename "$tarball")" -C /data . 2>>"$LOG" || die "document-store backup failed"
+    sh -c 'set -o pipefail 2>/dev/null; tar -cf - -C /data . | gzip -1 > "/out/$1"' sh "$(basename "$tarball")" \
+    2>>"$LOG" || die "document-store backup failed"
   gzip -t "$tarball" 2>>"$LOG" || die "the document archive is corrupt (gzip -t failed): $tarball"
   local bytes; bytes="$(stat -c%s "$tarball")"
   (( bytes > 500 )) || warn "the document archive is only ${bytes} bytes — is the store empty?"
@@ -505,7 +519,7 @@ prune_old() {
   # module) aborted the whole run AFTER it had succeeded — production hit this
   # on docrag-* the first time 298 ran. Pruning nothing is a no-op, not a fault.
   ls -1t "$BACKUPS"/db-*.sql.gz 2>/dev/null | tail -n "+$((KEEP_BACKUPS + 1))" | xargs -r rm -f || true
-  ls -1t "$BACKUPS"/minio-*.tar.gz 2>/dev/null | tail -n "+$((KEEP_BACKUPS + 1))" | xargs -r rm -f || true
+  ls -1t "$BACKUPS"/minio-*.tar.gz 2>/dev/null | tail -n "+$((KEEP_FILE_BACKUPS + 1))" | xargs -r rm -f || true
   ls -1t "$BACKUPS"/vocx-*.tar.gz 2>/dev/null | tail -n "+$((KEEP_BACKUPS + 1))" | xargs -r rm -f || true
   ls -1t "$BACKUPS"/pulse-*.tar.gz 2>/dev/null | tail -n "+$((KEEP_BACKUPS + 1))" | xargs -r rm -f || true
   ls -1t "$BACKUPS"/docrag-*.tar.gz 2>/dev/null | tail -n "+$((KEEP_BACKUPS + 1))" | xargs -r rm -f || true
@@ -525,8 +539,11 @@ prune_old() {
   if [[ -n "$keep_stamp" ]] && docker images "prism-rollback/*" --format '{{.Tag}}' \
       2>/dev/null | grep -qx "$keep_stamp"; then
     local trimmed
+    # `|| true` inside: with ONLY the kept stamp left, grep -v prints nothing and exits 1,
+    # pipefail makes the substitution fail and set -e aborted a FINISHED upgrade here
+    # ("aborted at line 520", staging 4 Dec 2026).
     trimmed=$(docker images "prism-rollback/*" --format '{{.Repository}}:{{.Tag}}' \
-      | grep -v ":${keep_stamp}\$" | tee -a "$LOG" | wc -l)
+      | { grep -v ":${keep_stamp}\$" || true; } | tee -a "$LOG" | wc -l)
     docker images "prism-rollback/*" --format '{{.Repository}}:{{.Tag}}' \
       | grep -v ":${keep_stamp}\$" | xargs -r docker rmi >>"$LOG" 2>&1 || true
     # An if, not `(( … )) && say`: with nothing trimmed that line would be the function's

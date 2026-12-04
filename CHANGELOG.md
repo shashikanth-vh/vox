@@ -6,6 +6,14 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Deploy script: no false abort at the end, no full disk.** `upgrade` no longer aborts
+  "at line 520" after a healthy upgrade when there is no old rollback image to trim.
+  The document-store backup (7.2 GB on staging) is checked for disk space first, uses
+  gzip's fastest level (PDFs barely compress), and only the last 3 are kept
+  (`PRISM_KEEP_FILE_BACKUPS`; database dumps still 10). Copy the new
+  `deploy/prism-deploy.sh` next to the releases folder once — the script does not
+  update itself.
+
 - **Workspace key: PRISM can read it.** PRISM runs as its own user inside the container,
   so a key file `chmod 600` by the server's login user was unreadable ("could not be
   read"). The setup now gives the file to that user (one `chown` that looks the user up),
