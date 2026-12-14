@@ -390,3 +390,42 @@ async def test_the_placed_list_and_periods(client: AsyncClient):
     await client.post("/v1/documents/validate-bulk", headers=reviewer, json={"ids": [a["id"]]})
     placed = (await client.get("/v1/documents/placed", headers=ADMIN, params={"limit": 2000})).json()["items"]
     assert a["id"] not in {i["id"] for i in placed}
+
+
+async def test_the_documents_explorer_lists_companies_and_searches_files(client: AsyncClient):
+    a = await _entity(client)
+    b = await _entity(client)
+    await _ingest(client, a, b"%PDF stock mar", "Stock statement Mar-26.pdf", kind="email", ref="email:x:1",
+                  section="monitor", row="stock", meta={"placed": "name"})
+    await _ingest(client, a, b"%PDF unknown x", "scan_0001.pdf", kind="email", ref="email:x:2")
+    await _ingest(client, b, b"%PDF audited b", "Audited FY25.pdf", kind="drive", ref="drive:x:3",
+                  section="fin", meta={"path": "PD/Own Book/B", "team_folder": True})
+    comps = (await client.get("/v1/documents/explorer/companies", headers=ADMIN)).json()["items"]
+    mine = {c["entity_id"]: c for c in comps if c["entity_id"] in (a, b)}
+    assert mine[a]["documents"] == 2 and mine[a]["needs_review"] == 1, "the placed one is on file"
+    assert mine[a]["folders"] == {"monitor": 1, "From email": 1}
+    assert mine[b]["documents"] == 1 and mine[b]["needs_review"] == 0 and mine[b]["folders"] == {"fin": 1}
+    assert mine[a]["code"].startswith("ING-") and mine[a]["last_at"]
+
+    hits = (await client.get("/v1/documents/explorer/search", headers=ADMIN, params={"q": "stock mar"})).json()
+    names = {(h["original_filename"], h["company_code"]) for h in hits["items"]}
+    assert ("Stock statement Mar-26.pdf", mine[a]["code"]) in names and hits["complete"] is True
+    review = (await client.get("/v1/documents/explorer/search", headers=ADMIN,
+                               params={"needs_review": "true"})).json()["items"]
+    assert "scan_0001.pdf" in {h["original_filename"] for h in review}
+    assert "Stock statement Mar-26.pdf" not in {h["original_filename"] for h in review}
+    # wildcards are literal
+    none = (await client.get("/v1/documents/explorer/search", headers=ADMIN, params={"q": "%_%"})).json()
+    assert none["items"] == []
+    # the same rule as a company's own documents: a scoped desk (BDRM) sees only its own
+    # companies; a role with no company access is refused; Deal Analyst reads all (READ)
+    scoped = {"X-User-Email": "someone@evamfinance.com", "X-User-Roles": "BDRM"}
+    r = await client.get("/v1/documents/explorer/companies", headers=scoped)
+    assert r.status_code == 200 and not {c["entity_id"] for c in r.json()["items"]} & {a, b}
+    r = await client.get("/v1/documents/explorer/search", headers=scoped, params={"q": "stock"})
+    assert not {h["entity_id"] for h in r.json()["items"]} & {a, b}
+    nobody = {"X-User-Email": "x@evamfinance.com", "X-User-Roles": "Analyst"}
+    assert (await client.get("/v1/documents/explorer/companies", headers=nobody)).status_code == 403
+    reader = {"X-User-Email": "da@evamfinance.com", "X-User-Roles": "Deal Analyst"}
+    r = await client.get("/v1/documents/explorer/companies", headers=reader)
+    assert {a, b} <= {c["entity_id"] for c in r.json()["items"]}

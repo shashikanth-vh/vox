@@ -396,3 +396,74 @@ export function coverageOf(row: string, periods: ({ from: string; to: string } |
     window: `${fyName(fys[0])} – ${fyName(fys[2])}` };
 }
 export { numYm };
+
+/* ------------------------------------------------------------------ documents explorer
+ * Masters → Documents: every company's Data Register as folders and files. The register
+ * decides what each person may see (the clients view: all, or only their own companies). */
+export interface ExplorerCompany {
+  entity_id: string; code: string; name: string; legal_name?: string;
+  documents: number; needs_review: number; last_at?: string | null; folders: Record<string, number>;
+}
+
+export interface ExplorerFile {
+  id: string; entityId: string; company?: string; companyCode?: string;
+  section: string; slot: string; row?: string; entry: DocEntry; uploadedAt: string; meta: any;
+}
+
+const DEAD_STATUS = new Set(['Superseded', 'Removed', 'Rejected']);
+
+function toFile(r: any): ExplorerFile {
+  const slot = String(r.slot_key || '');
+  const base = slot.split('~')[0];
+  const row = base && !base.startsWith('x_') ? base : undefined;
+  return { id: r.id, entityId: String(r.entity_id || ''), company: r.company, companyCode: r.company_code,
+    section: String(r.section || 'other'), slot, row, entry: toEntry(r),
+    uploadedAt: String(r.uploaded_at || r.created_at || ''), meta: r.meta || {} };
+}
+
+export interface Preview { url: string; mime: string; text?: string; kind: 'pdf' | 'image' | 'text' | 'none' }
+
+export const explorerService = {
+  async companies(): Promise<{ ok: boolean; items: ExplorerCompany[]; error?: string }> {
+    try {
+      const r: any = await api.get('/documents/explorer/companies');
+      return { ok: true, items: r?.items || [] };
+    } catch (e: any) {
+      return { ok: false, items: [], error: errText(e?.response?.data) || `Could not load companies (HTTP ${e?.response?.status ?? '?'}).` };
+    }
+  },
+  async search(q: string, needsReview: boolean): Promise<{ ok: boolean; items: ExplorerFile[]; complete: boolean; error?: string }> {
+    try {
+      const r: any = await api.get('/documents/explorer/search', { q, needs_review: needsReview || undefined });
+      return { ok: true, items: (r?.items || []).map(toFile), complete: r?.complete !== false };
+    } catch (e: any) {
+      return { ok: false, items: [], complete: true, error: errText(e?.response?.data) || `Search failed (HTTP ${e?.response?.status ?? '?'}).` };
+    }
+  },
+  async files(entityId: string): Promise<{ ok: boolean; items: ExplorerFile[]; error?: string }> {
+    try {
+      const rows = await listAll(`/entities/${entityId}/documents`, { key: 'documents' });
+      return { ok: true, items: rows.filter((r: any) => !DEAD_STATUS.has(String(r.status))).map(toFile) };
+    } catch (e: any) {
+      return { ok: false, items: [], error: errText(e?.response?.data) || `Could not load the files (HTTP ${e?.response?.status ?? '?'}).` };
+    }
+  },
+  /** The file's bytes as a page-local URL, for an inline preview (revoke it when done). */
+  async preview(file: ExplorerFile): Promise<{ ok: boolean; preview?: Preview; error?: string }> {
+    try {
+      const { default: axiosClient } = await import('../api/axiosClient');
+      const res = await axiosClient.get(`/documents/${file.id}/content`, { responseType: 'blob', timeout: 120_000 });
+      const blob = res.data as Blob;
+      const ext = (file.entry.name.split('.').pop() || '').toLowerCase();
+      const mime = blob.type || file.entry.type || '';
+      const kind: Preview['kind'] = mime.includes('pdf') || ext === 'pdf' ? 'pdf'
+        : mime.startsWith('image/') || ['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext) ? 'image'
+          : mime.startsWith('text/') || ['txt', 'csv', 'json', 'md'].includes(ext) ? 'text' : 'none';
+      const typed = kind === 'pdf' && !mime.includes('pdf') ? new Blob([blob], { type: 'application/pdf' }) : blob;
+      const text = kind === 'text' && blob.size < 2_000_000 ? await blob.text() : undefined;
+      return { ok: true, preview: { url: URL.createObjectURL(typed), mime, text, kind } };
+    } catch (e: any) {
+      return { ok: false, error: errText(e?.response?.data) || `The file could not be opened (HTTP ${e?.response?.status ?? 'no response'}).` };
+    }
+  },
+};

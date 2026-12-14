@@ -1341,6 +1341,103 @@ async def resection_documents(payload: _ResectionIn, ctx: RequestContext = Depen
     return {"moved": moved, "unchanged": len(rows) - moved, "not_movable": len(want) - len(rows)}
 
 
+# ------------------------------------------------------------------ the documents explorer
+_EXPLORER_DEAD = ("Superseded", "Removed", "Rejected")
+
+
+async def _explorer_scope(ctx: RequestContext) -> Any:
+    """The same rule as a company's own documents: the clients view decides — NONE is
+    refused, SCOPED sees its connected companies (and what the user filed), the rest all."""
+    from app.authz import scope as scope_mod
+    from app.authz.engine import enforce_service_read, view_access
+    from app.authz.matrix import Access
+
+    enforce_service_read("company:composite", ctx.user)
+    if ctx.user is None:
+        return None
+    granted = view_access(ctx.user, "clients")
+    if granted is Access.NONE:
+        raise ForbiddenError(f"Role(s) {sorted(ctx.user.roles)} have no access to company records.")
+    if granted is not Access.SCOPED:
+        return None
+    return scope_mod.company_scoped_condition(await scope_mod.build_scope(ctx, ctx.user), Document)
+
+
+def _needs_review() -> Any:
+    from sqlalchemy import and_
+    rv = Document.meta["review"].astext
+    return and_(Document.status.notin_(("Verified", "Rejected")),
+                or_(rv.is_(None), rv.notin_(("team-drive", "placed"))))
+
+
+@router.get("/v1/documents/explorer/companies", tags=["Documents"],
+            summary="Documents explorer: every company with documents on file, with counts per folder")
+async def explorer_companies(ctx: RequestContext = Depends(get_context)) -> Any:
+    """One row per company the caller may see that holds live documents: how many, how
+    many wait for review, per folder, and when the latest arrived. Newest first."""
+    from sqlalchemy import case
+
+    clause = await _explorer_scope(ctx)
+    base = [Document.tenant_id == ctx.tenant_id, Document.deleted_at.is_(None),
+            Document.entity_id.is_not(None), Document.status.notin_(_EXPLORER_DEAD)]
+    if clause is not None:
+        base.append(clause)
+    latest = func.max(func.coalesce(Document.uploaded_at, Document.created_at))
+    rows = (await ctx.session.execute(
+        select(Document.entity_id, func.count(), func.sum(case((_needs_review(), 1), else_=0)), latest)
+        .where(*base).group_by(Document.entity_id))).all()
+    folders: dict[uuid.UUID, dict[str, int]] = {}
+    for eid, sec, n in (await ctx.session.execute(
+            select(Document.entity_id, Document.section, func.count()).where(*base)
+            .group_by(Document.entity_id, Document.section))).all():
+        folders.setdefault(eid, {})[sec or "other"] = int(n)
+    ids = [r[0] for r in rows]
+    ents = {e.id: e for e in (await ctx.session.execute(select(Entity).where(
+        Entity.tenant_id == ctx.tenant_id, Entity.id.in_(ids)))).scalars()} if ids else {}
+    items = []
+    for eid, n, review, last in rows:
+        e = ents.get(eid)
+        if e is None or e.deleted_at is not None:
+            continue
+        items.append({"entity_id": str(eid), "code": e.code, "name": e.display_name or e.legal_name,
+                      "legal_name": e.legal_name, "documents": int(n), "needs_review": int(review or 0),
+                      "last_at": last.isoformat() if last else None, "folders": folders.get(eid, {})})
+    items.sort(key=lambda i: i["last_at"] or "", reverse=True)
+    return {"items": items, "total": len(items)}
+
+
+@router.get("/v1/documents/explorer/search", tags=["Documents"],
+            summary="Documents explorer: search every company's files by name (and company)")
+async def explorer_search(ctx: RequestContext = Depends(get_context),
+                          q: str = Query(default="", max_length=200),
+                          needs_review: bool = Query(default=False),
+                          limit: int = Query(default=300, ge=1, le=1000)) -> Any:
+    """Every word must appear in the file's name or title, or the company's name or code.
+    ``needs_review`` keeps only what waits for a person. Newest first."""
+    clause = await _explorer_scope(ctx)
+    words = [w for w in re.split(r"\s+", q.strip()) if w][:8]
+    if not words and not needs_review:
+        return {"items": [], "total": 0}
+    conds = [Document.tenant_id == ctx.tenant_id, Document.deleted_at.is_(None),
+             Document.entity_id.is_not(None), Document.status.notin_(_EXPLORER_DEAD)]
+    if clause is not None:
+        conds.append(clause)
+    if needs_review:
+        conds.append(_needs_review())
+    for w in words:
+        pat = "%" + w.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        conds.append(or_(Document.original_filename.ilike(pat), Document.title.ilike(pat),
+                         Entity.display_name.ilike(pat), Entity.legal_name.ilike(pat), Entity.code.ilike(pat)))
+    when = func.coalesce(Document.uploaded_at, Document.created_at)
+    rows = (await ctx.session.execute(
+        select(Document, Entity.code, Entity.display_name, Entity.legal_name)
+        .join(Entity, Entity.id == Document.entity_id).where(*conds)
+        .order_by(when.desc()).limit(limit))).all()
+    items = [{**s.DocumentRead.model_validate(d).model_dump(mode="json"),
+              "company_code": code, "company": dn or ln} for d, code, dn, ln in rows]
+    return {"items": items, "total": len(items), "complete": len(items) < limit}
+
+
 @router.get("/v1/documents/placed", tags=["Documents"],
             summary="Reader: documents PRISM placed on file without a person's review, newest first")
 async def placed_documents(ctx: RequestContext = Depends(get_context),

@@ -6,6 +6,19 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Masters → Documents: every company's files in one explorer.** Left, the companies
+  that hold documents (latest activity, most to review, most files or A–Z; filter by
+  name or code; "N to review" badges). Middle, a company's 13 folders as tiles with
+  counts (empty ones greyed, the unsorted "from e-mail / from Drive" piles shown when
+  they hold anything) and its latest files; a folder lists its files with checklist
+  row, period, source, status and date, sortable and filterable. Right, a preview: PDFs,
+  images and text open in place (or in a new tab), other files download; the details
+  say how PRISM placed it and where it came from, with a link to the Data Register.
+  One search box looks through every company's files (name or company), with "Needs
+  review only". Download one file, or a whole company as a zip. What each person sees
+  is the register's rule for company records (all, or only their own companies).
+  Register: `GET /v1/documents/explorer/companies`, `GET /v1/documents/explorer/search`.
+
 - **Every interaction can be seen.** A company's (and a lead's) Interactions showed only
   the latest 8, whatever the count said ("Interactions (68)"). Now: the latest 8, then
   **Show all 68**; past 8, a search box looks through all of them (who, lender, type,

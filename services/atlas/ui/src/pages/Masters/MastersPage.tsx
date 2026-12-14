@@ -9,6 +9,7 @@ import FIMasterPage from '../FIMaster/FIMasterPage';
 import EmployeesPage from '../Employees/EmployeesPage';
 import ProspectsPage from '../Prospects/ProspectsPage';
 import ReconciliationPage from './ReconciliationPage';
+import DocumentsExplorer from './DocumentsExplorer';
 import { useAuth } from '../../auth/AuthContext';
 import { canSee } from '../../auth/rbac';
 
@@ -25,6 +26,9 @@ const SUBS: (SubTab & { tab: string })[] = [
   // rather than inventing a view row a role could be granted independently — a tab that
   // offers only refusals is worse than no tab.
   { id: 'recon', label: 'Reconciliation', icon: '🧾', tab: 'recon' },
+  // Every company's Data Register as a file explorer. Whoever may see companies (the
+  // clients view) may browse their documents; the register applies the same scope.
+  { id: 'docs', label: 'Documents', icon: '📁', tab: 'clients' },
 ];
 
 export default function MastersPage() {
@@ -56,6 +60,7 @@ export default function MastersPage() {
       {active === 'emp' && <EmployeesPage mode={mode} onModeChange={setMode} />}
       {active === 'prospects' && <ProspectsPage />}
       {active === 'recon' && <ReconciliationPage />}
+      {active === 'docs' && <DocumentsExplorer />}
     </>
   );
 }
