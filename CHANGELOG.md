@@ -6,6 +6,11 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Every interaction can be seen.** A company's (and a lead's) Interactions showed only
+  the latest 8, whatever the count said ("Interactions (68)"). Now: the latest 8, then
+  **Show all 68**; past 8, a search box looks through all of them (who, lender, type,
+  what was said, next step, date).
+
 - **Deploy script: no false abort at the end, no full disk.** `upgrade` no longer aborts
   "at line 520" after a healthy upgrade when there is no old rollback image to trim.
   The document-store backup (7.2 GB on staging) is checked for disk space first, uses

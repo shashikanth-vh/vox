@@ -11,7 +11,7 @@ import LogInteractionDialog from '../Deals/LogInteractionDialog';
 import { useAuth } from '../../auth/AuthContext';
 import { can } from '../../auth/rbac';
 import { employeesService } from '../../services/employeesService';
-import InteractionRow from '../../components/common/InteractionRow';
+import InteractionList from '../../components/common/InteractionList';
 import Company360Dialog, { Company360Chip } from '../../components/panorama/Company360Dialog';
 import { tokens } from '../../theme';
 import type { Lead } from './lead.types';
@@ -179,11 +179,8 @@ export default function LeadDrawer({ lead, onClose, onChanged, onPush }: {
 
         <DrawerSection title={`Interactions (${ints.length})`}
           action={canInteract ? <Button size="small" variant="contained" startIcon={<AddIcon />} onClick={() => setLogOpen(true)}>Log interaction</Button> : undefined}>
-          <Box sx={{ borderLeft: `2px solid ${tokens.line}`, pl: 1.5 }}>
-            {ints.length ? ints.slice(0, 8).map((i) => (
-              <InteractionRow key={i.interactionId} i={i} leadBadge={false} />
-            )) : <Typography sx={{ fontSize: 12, color: tokens.muted }}>No interactions logged yet. Click <b>Log interaction</b> to add one.</Typography>}
-          </Box>
+          <InteractionList ints={ints} leadBadge={false}
+            empty={<Typography sx={{ fontSize: 12, color: tokens.muted }}>No interactions logged yet. Click <b>Log interaction</b> to add one.</Typography>} />
         </DrawerSection>
       </Box>
       <Divider />

@@ -14,6 +14,7 @@ import { assetMonService, amStatusOptions } from '../../services/assetMonService
 import { interactionService } from '../../services/interactionService';
 import { notesService } from '../../services/notesService';
 import LogInteractionDialog from './LogInteractionDialog';
+import InteractionList from '../../components/common/InteractionList';
 import DataRegisterDialog from './DataRegisterDialog';
 import StageChangeDialog from './StageChangeDialog';
 import CloseDealDialog from './CloseDealDialog';
@@ -23,7 +24,6 @@ import { USE_REAL_API, isRegisterId } from '../../api/http';
 import { db } from '../../api/atlasStore';
 import ActionsPanel from '../../components/workflow/ActionsPanel';
 import { can } from '../../auth/rbac';
-import InteractionRow from '../../components/common/InteractionRow';
 import { tokens } from '../../theme';
 
 const LIFE_STAGES = ['Prospect', 'Onboarded', 'Active', 'Serviced', 'Vistaar — Expansion', 'Dormant'];
@@ -321,11 +321,8 @@ export default function CompanyDrawer({ code, onClose, onChanged, onAddProduct }
 
         <DrawerSection title={`Interactions (${ints.length})`}
           action={canInteract ? <Button size="small" variant="contained" startIcon={<AddIcon />} onClick={() => setLogOpen(true)}>Log interaction</Button> : undefined}>
-          <Box sx={{ borderLeft: `2px solid ${tokens.line}`, pl: 1.5 }}>
-            {ints.length ? ints.slice(0, 8).map((i) => (
-              <InteractionRow key={i.interactionId} i={i} />
-            )) : <Typography sx={{ fontSize: 12, color: tokens.muted }}>No interactions logged yet. Click <b>Log interaction</b> to add one.</Typography>}
-          </Box>
+          <InteractionList ints={ints}
+            empty={<Typography sx={{ fontSize: 12, color: tokens.muted }}>No interactions logged yet. Click <b>Log interaction</b> to add one.</Typography>} />
         </DrawerSection>
       </Box>
 
