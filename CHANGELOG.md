@@ -6,6 +6,12 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Documents explorer: every company in the list.** Not only those with documents —
+  "Companies · 544 (107 with documents)"; a company with nothing on file shows 0, greyed,
+  and opening it says where its documents can come from. **With documents only** narrows
+  the list back. Register: `explorer/companies?all=true` (the default) adds the companies
+  with nothing on file, under the clients view's own list scope.
+
 - **The company panel production users know is back in the code.** Production's 369 was
   built with a newer Deals company panel than the one committed here (the only file in
   369 never committed; every other 369 file is an older version of what is here). It is

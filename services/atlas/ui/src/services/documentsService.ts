@@ -426,7 +426,7 @@ export interface Preview { url: string; mime: string; text?: string; kind: 'pdf'
 export const explorerService = {
   async companies(): Promise<{ ok: boolean; items: ExplorerCompany[]; error?: string }> {
     try {
-      const r: any = await api.get('/documents/explorer/companies');
+      const r: any = await api.get('/documents/explorer/companies', { all: true });
       return { ok: true, items: r?.items || [] };
     } catch (e: any) {
       return { ok: false, items: [], error: errText(e?.response?.data) || `Could not load companies (HTTP ${e?.response?.status ?? '?'}).` };

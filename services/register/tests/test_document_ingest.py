@@ -406,6 +406,15 @@ async def test_the_documents_explorer_lists_companies_and_searches_files(client:
     assert mine[a]["folders"] == {"monitor": 1, "From email": 1}
     assert mine[b]["documents"] == 1 and mine[b]["needs_review"] == 0 and mine[b]["folders"] == {"fin": 1}
     assert mine[a]["code"].startswith("ING-") and mine[a]["last_at"]
+    # every company is listed (a company with nothing on file shows zero); ?all=false
+    # keeps only those holding documents
+    empty = await _entity(client)
+    body = (await client.get("/v1/documents/explorer/companies", headers=ADMIN)).json()
+    row = next(c for c in body["items"] if c["entity_id"] == empty)
+    assert row["documents"] == 0 and row["folders"] == {} and body["with_documents"] >= 2
+    assert body["items"][-1]["documents"] == 0 or all(c["documents"] for c in body["items"])
+    only = (await client.get("/v1/documents/explorer/companies", headers=ADMIN, params={"all": "false"})).json()
+    assert empty not in {c["entity_id"] for c in only["items"]}
 
     hits = (await client.get("/v1/documents/explorer/search", headers=ADMIN, params={"q": "stock mar"})).json()
     names = {(h["original_filename"], h["company_code"]) for h in hits["items"]}

@@ -249,6 +249,7 @@ function PreviewDrawer({ file, onClose, onDownload, onOpenRegister }: {
 export default function DocumentsExplorer() {
   const [compQ, setCompQ] = useState('');
   const [order, setOrder] = useState<'recent' | 'name' | 'files' | 'review'>('recent');
+  const [withDocsOnly, setWithDocsOnly] = useState(false);
   const [company, setCompany] = useState<ExplorerCompany | null>(null);
   const [folder, setFolder] = useState<string | null>(null);
   const [inFolderQ, setInFolderQ] = useState('');
@@ -281,13 +282,15 @@ export default function DocumentsExplorer() {
 
   const list = useMemo(() => {
     const words = compQ.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    const all = (comps.data || []).filter((c) => words.every((w) => `${c.name} ${c.legal_name || ''} ${c.code}`.toLowerCase().includes(w)));
+    const all = (comps.data || []).filter((c) => (!withDocsOnly || c.documents > 0)
+      && words.every((w) => `${c.name} ${c.legal_name || ''} ${c.code}`.toLowerCase().includes(w)));
     return all.sort((a, b) => order === 'name' ? a.name.localeCompare(b.name)
       : order === 'files' ? b.documents - a.documents
         : order === 'review' ? b.needs_review - a.needs_review || b.documents - a.documents
           : (b.last_at || '').localeCompare(a.last_at || ''));
-  }, [comps.data, compQ, order]);
-  const totals = useMemo(() => (comps.data || []).reduce((t, c) => ({ docs: t.docs + c.documents, review: t.review + c.needs_review }), { docs: 0, review: 0 }), [comps.data]);
+  }, [comps.data, compQ, order, withDocsOnly]);
+  const totals = useMemo(() => (comps.data || []).reduce((t, c) => ({ docs: t.docs + c.documents, review: t.review + c.needs_review,
+    withDocs: t.withDocs + (c.documents > 0 ? 1 : 0) }), { docs: 0, review: 0, withDocs: 0 }), [comps.data]);
 
   const folderFiles = useMemo(() => {
     const words = inFolderQ.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -332,9 +335,14 @@ export default function DocumentsExplorer() {
       <Paper variant="outlined" sx={{ borderRadius: 2, overflow: 'hidden', position: { md: 'sticky' }, top: { md: 12 },
         display: { xs: company || searching ? 'none' : 'block', md: 'block' } }}>
         <Box sx={{ p: 1.5, borderBottom: `1px solid ${tokens.line}` }}>
-          <Typography sx={{ fontSize: 13, fontWeight: 700, mb: 0.75 }}>
-            Companies{comps.data ? ` · ${comps.data.length}` : ''}
-          </Typography>
+          <Stack direction="row" alignItems="baseline" spacing={0.75} sx={{ mb: 0.75 }}>
+            <Typography sx={{ fontSize: 13, fontWeight: 700 }}>
+              Companies{comps.data ? ` · ${(withDocsOnly ? totals.withDocs : comps.data.length).toLocaleString('en-IN')}` : ''}
+            </Typography>
+            {comps.data && !withDocsOnly && (
+              <Typography sx={{ fontSize: 11.5, color: tokens.muted }}>({totals.withDocs.toLocaleString('en-IN')} with documents)</Typography>
+            )}
+          </Stack>
           <TextField size="small" fullWidth placeholder="Filter by name or code" value={compQ}
             onChange={(e) => setCompQ(e.target.value)} inputProps={{ 'aria-label': 'Filter companies' }} />
           <TextField select size="small" fullWidth value={order} onChange={(e) => setOrder(e.target.value as typeof order)}
@@ -344,6 +352,9 @@ export default function DocumentsExplorer() {
             <MenuItem value="files">Most files first</MenuItem>
             <MenuItem value="name">A–Z</MenuItem>
           </TextField>
+          <FormControlLabel sx={{ mt: 0.5, ml: 0 }}
+            control={<Switch size="small" checked={withDocsOnly} onChange={(e) => setWithDocsOnly(e.target.checked)} />}
+            label={<Typography sx={{ fontSize: 12.5 }}>With documents only</Typography>} />
         </Box>
         <Box sx={{ maxHeight: { md: 'calc(100vh - 330px)' }, overflow: 'auto' }}>
           {comps.isLoading && <Typography sx={{ p: 1.5, fontSize: 13, color: tokens.muted }}>Loading…</Typography>}
@@ -360,11 +371,12 @@ export default function DocumentsExplorer() {
                   bgcolor: on ? '#E3F2EE' : 'transparent', '&:hover, &:focus-visible': { bgcolor: on ? '#E3F2EE' : tokens.paper, outline: 'none' } }}>
                 <Stack direction="row" spacing={1} alignItems="center">
                   <Box sx={{ minWidth: 0, flex: 1 }}>
-                    <Typography noWrap sx={{ fontSize: 13, fontWeight: 600 }} title={c.name}>{c.name}</Typography>
+                    <Typography noWrap sx={{ fontSize: 13, fontWeight: 600, color: c.documents ? tokens.ink : tokens.muted }} title={c.name}>{c.name}</Typography>
                     <Typography noWrap sx={{ fontSize: 11, color: tokens.muted, fontFamily: 'ui-monospace, monospace' }}>{c.code}</Typography>
                   </Box>
                   <Stack alignItems="flex-end" spacing={0.25}>
-                    <Typography sx={{ fontSize: 12, fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>{c.documents}</Typography>
+                    <Typography sx={{ fontSize: 12, fontWeight: 700, fontVariantNumeric: 'tabular-nums',
+                      color: c.documents ? tokens.ink : tokens.muted }}>{c.documents}</Typography>
                     {c.needs_review > 0 && (
                       <Typography sx={{ fontSize: 10.5, fontWeight: 700, color: '#8A5D0F', bgcolor: '#FBEFD5', px: 0.6, borderRadius: 1 }}>
                         {c.needs_review} to review
@@ -432,6 +444,12 @@ export default function DocumentsExplorer() {
             {files.error && <Alert severity="error" sx={{ fontSize: 12.5, mb: 1 }}>{String((files.error as Error).message)}</Alert>}
             {files.isLoading && <Typography sx={{ fontSize: 13, color: tokens.muted }}>Opening the company's folders…</Typography>}
 
+            {!folder && files.data && files.data.length === 0 && (
+              <Alert severity="info" sx={{ fontSize: 12.5, mb: 1.25 }}>
+                Nothing on file for {company.name} yet. Upload in its <b>Data Register</b>, or connect the mailbox
+                or Drive folder its documents come from.
+              </Alert>
+            )}
             {!folder && files.data && (
               <>
                 <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: 1.25 }}>

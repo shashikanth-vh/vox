@@ -1372,10 +1372,16 @@ def _needs_review() -> Any:
 
 @router.get("/v1/documents/explorer/companies", tags=["Documents"],
             summary="Documents explorer: every company with documents on file, with counts per folder")
-async def explorer_companies(ctx: RequestContext = Depends(get_context)) -> Any:
-    """One row per company the caller may see that holds live documents: how many, how
-    many wait for review, per folder, and when the latest arrived. Newest first."""
+async def explorer_companies(ctx: RequestContext = Depends(get_context),
+                             all: bool = Query(default=True, description="Every company, also those with no documents")) -> Any:  # noqa: A002
+    """One row per company the caller may see: how many live documents, how many wait for
+    review, per folder, and when the latest arrived. Newest first; with ``all`` (the
+    default) companies with nothing on file follow, with zero counts."""
     from sqlalchemy import case
+
+    from app.authz import scope as scope_mod
+    from app.authz.engine import view_access
+    from app.authz.matrix import Access
 
     clause = await _explorer_scope(ctx)
     base = [Document.tenant_id == ctx.tenant_id, Document.deleted_at.is_(None),
@@ -1402,8 +1408,21 @@ async def explorer_companies(ctx: RequestContext = Depends(get_context)) -> Any:
         items.append({"entity_id": str(eid), "code": e.code, "name": e.display_name or e.legal_name,
                       "legal_name": e.legal_name, "documents": int(n), "needs_review": int(review or 0),
                       "last_at": last.isoformat() if last else None, "folders": folders.get(eid, {})})
+    if all:
+        # The companies with nothing on file yet — under the clients view's own list rule.
+        conds = [Entity.tenant_id == ctx.tenant_id, Entity.deleted_at.is_(None)]
+        if ctx.user is not None and view_access(ctx.user, "clients") is Access.SCOPED:
+            conds.append(scope_mod.entity_list_condition(await scope_mod.build_scope(ctx, ctx.user), Entity))
+        have = {i["entity_id"] for i in items}
+        for e in (await ctx.session.execute(select(Entity).where(*conds))).scalars():
+            if str(e.id) in have:
+                continue
+            items.append({"entity_id": str(e.id), "code": e.code, "name": e.display_name or e.legal_name,
+                          "legal_name": e.legal_name, "documents": 0, "needs_review": 0,
+                          "last_at": None, "folders": {}})
     items.sort(key=lambda i: i["last_at"] or "", reverse=True)
-    return {"items": items, "total": len(items)}
+    return {"items": items, "total": len(items),
+            "with_documents": sum(1 for i in items if i["documents"])}
 
 
 @router.get("/v1/documents/explorer/search", tags=["Documents"],
