@@ -333,8 +333,12 @@ export const documentsService = {
 
 /** Waiting for a person: on file but neither accepted nor rejected, and not the team's
  *  own Drive filing (which is on file without review). */
+/** Waits for a person only where PRISM was unsure (Dec 2026): a document PRISM FOUND (mail,
+ *  Drive) that nobody accepted or rejected, that PRISM could not place, and that is not the
+ *  team's own Drive filing. A person's own upload is on file. Same rule as the register's. */
 export const needsReview = (e?: DocEntry): boolean =>
-  !!e?.id && e.status !== 'Verified' && e.status !== 'Rejected' && e.review !== 'team-drive' && e.review !== 'placed';
+  !!e?.id && e.status !== 'Verified' && e.status !== 'Rejected' && e.review !== 'team-drive' && e.review !== 'placed'
+  && (e.sources || []).some((x) => x.kind === 'email' || x.kind === 'drive');
 
 /* ------------------------------------------------------------------ period coverage
  * "Bank statements — 12 months", "Audited financials — last 3 FYs": complete only when

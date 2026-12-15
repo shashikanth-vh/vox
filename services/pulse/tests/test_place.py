@@ -156,10 +156,13 @@ async def test_new_documents_get_their_row_and_the_unnamed_ones_are_read():
                            _pdf(["Stock statement as on 31 Mar 2026"]), "scan_0001.pdf", "application/pdf", model)
     assert (f["section"], f["row"]) == ("monitor", "stock")
     assert f["meta"]["placed_by"].startswith("read the document") and f["meta"]["placed"] == "content"
-    # a scan with no text: nothing places it — it waits for a person, even from the team's Drive
+    # a scan with no text: nothing places it. From the team's own Drive it is still on file
+    # (lands in "From Drive"); from mail it waits for a person
     f = await place_fields({"kind": "drive", "section": None, "meta": {"team_folder": True}},
                            b"\xff\xd8", "IMG_1.jpg", "image/jpeg", model)
-    assert f.get("section") is None and "placed" not in f["meta"] and f["meta"]["team_folder"] is False
+    assert f.get("section") is None and "placed" not in f["meta"] and f["meta"]["team_folder"] is True
+    f = await place_fields({"kind": "email", "section": None, "meta": {}}, b"\xff\xd8", "IMG_1.jpg", "image/jpeg", model)
+    assert f.get("section") is None and "placed" not in f["meta"] and not f["meta"].get("team_folder")
     # inside a zip: the zip's name speaks for a file whose name says nothing
     f = await place_fields({"kind": "email", "section": "monitor",
                             "meta": {"from_zip": "Stock Statements.zip", "path_in_zip": "Mar-25.pdf"}},

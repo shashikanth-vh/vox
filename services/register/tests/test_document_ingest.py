@@ -438,3 +438,47 @@ async def test_the_documents_explorer_lists_companies_and_searches_files(client:
     reader = {"X-User-Email": "da@evamfinance.com", "X-User-Roles": "Deal Analyst"}
     r = await client.get("/v1/documents/explorer/companies", headers=reader)
     assert {a, b} <= {c["entity_id"] for c in r.json()["items"]}
+
+
+async def test_review_only_where_prism_is_unsure(client: AsyncClient):
+    """Dec 2026: a person's upload and the team's own Drive filing are on file; a found
+    mail document PRISM could not place waits. Migration 0036 marks the Drive files that
+    release 390 had left waiting (and its downgrade takes back only those)."""
+    import os
+    import subprocess
+
+    eid = await _entity(client)
+    up = await client.post(f"/v1/entities/{eid}/documents/upload", headers=ADMIN,
+                           files={"file": ("Sanction letter.pdf", b"%PDF person upload", "application/pdf")},
+                           data={"section": "Sanction", "slot_key": "x_person1", "title": "Sanction letter"})
+    assert up.status_code == 201, up.text
+    drive = (await _ingest(client, eid, b"%PDF unsorted drive", "Aug-2024 to July-2025.pdf", kind="drive",
+                           ref="drive:U1:v1", meta={"path": "PD/Syndication/Enspar", "team_folder": True}))["document"]
+    assert drive["meta"]["review"] == "team-drive" and drive["section"] == "From Drive"
+    mail = (await _ingest(client, eid, b"%PDF unknown mail", "scan_77.pdf", kind="email", ref="email:u:1"))["document"]
+    # as release 390 filed an unplaced team-Drive file: waiting
+    old = (await _ingest(client, eid, b"%PDF old drive", "Performance cert.pdf", kind="drive",
+                         ref="drive:U2:v1", meta={"path": "PD/Syndication/Enspar", "team_folder": False}))["document"]
+    assert "review" not in (old["meta"] or {})
+
+    comps = (await client.get("/v1/documents/explorer/companies", headers=ADMIN)).json()["items"]
+    row = next(c for c in comps if c["entity_id"] == eid)
+    assert row["documents"] == 4 and row["needs_review"] == 2, "the mail scan and the old Drive file"
+    waiting = {h["id"] for h in (await client.get("/v1/documents/explorer/search", headers=ADMIN,
+                                                  params={"needs_review": "true", "q": row["code"]})).json()["items"]}
+    assert waiting == {mail["id"], old["id"]}
+
+    root = os.path.dirname(os.path.dirname(__file__))
+    for cmd in (["alembic", "downgrade", "0035"], ["alembic", "upgrade", "head"]):
+        res = subprocess.run(cmd, env={**os.environ}, capture_output=True, cwd=root)
+        assert res.returncode == 0, res.stderr.decode()[-1500:]
+    row = next(c for c in (await client.get("/v1/documents/explorer/companies", headers=ADMIN)).json()["items"]
+               if c["entity_id"] == eid)
+    assert row["needs_review"] == 1, "0036: the old team-Drive file is on file; only the mail scan waits"
+    res = subprocess.run(["alembic", "downgrade", "0035"], env={**os.environ}, capture_output=True, cwd=root)
+    assert res.returncode == 0, res.stderr.decode()[-1500:]
+    live = {d["id"]: d for d in await _live(client, eid)}
+    assert "review" not in (live[old["id"]]["meta"] or {}), "the downgrade takes back what 0036 marked"
+    assert live[drive["id"]]["meta"]["review"] == "team-drive", "and nothing else"
+    res = subprocess.run(["alembic", "upgrade", "head"], env={**os.environ}, capture_output=True, cwd=root)
+    assert res.returncode == 0, res.stderr.decode()[-1500:]

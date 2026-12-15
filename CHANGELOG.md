@@ -6,6 +6,14 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Review only where PRISM is unsure.** A file from a company's own Drive folder is on
+  file even when PRISM cannot tell its folder (it lands in "Other — from Drive"); a
+  person's own upload is on file (it never waited before by intent — it can still be
+  accepted or rejected); only a FOUND mail document PRISM could not place waits for a
+  person. Mail conversations already file by themselves when PRISM is sure of the company
+  (≥ 0.6) and wait only otherwise. Migration 0036 (data only, reversible) marks the
+  team-Drive files release 390 had left waiting.
+
 - **Documents explorer: every company in the list.** Not only those with documents —
   "Companies · 544 (107 with documents)"; a company with nothing on file shows 0, greyed,
   and opening it says where its documents can come from. **With documents only** narrows

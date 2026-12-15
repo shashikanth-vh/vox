@@ -58,9 +58,10 @@ async def test_old_zips_are_opened_filed_by_folder_and_superseded():
     by = {c["filename"]: c for c in ingest.calls}
     # the zip's name says Stock statements: both months go to Monitoring
     assert by["Mar-25.pdf"]["section"] == by["Apr-25.pdf"]["section"] == "monitor"
-    # from the team's Drive: a KYC file is on file; a scan nothing places waits for review
+    # from the team's Drive both are the team's filing: the KYC file in KYC, the scan
+    # nothing places in "From Drive" — on file either way, no review
     assert by["PAN card.pdf"]["section"] == "kyc" and by["PAN card.pdf"]["meta"]["team_folder"] is True
-    assert not by["scan_0001.pdf"]["section"] and by["scan_0001.pdf"]["meta"]["team_folder"] is False
+    assert not by["scan_0001.pdf"]["section"] and by["scan_0001.pdf"]["meta"]["team_folder"] is True
     assert by["Mar-25.pdf"]["meta"]["unzipped_from"] == "z1"
     marks = {m["id"]: m for m in reg.marked}
     assert len(marks["z1"]["documents"]) == 2 and "kept" not in marks["z1"]

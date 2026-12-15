@@ -1364,9 +1364,13 @@ async def _explorer_scope(ctx: RequestContext) -> Any:
 
 
 def _needs_review() -> Any:
+    """The SQL of ingest.needs_review: a FOUND document (mail / Drive source) nobody
+    accepted or rejected, not placed by PRISM and not the team's own Drive filing."""
     from sqlalchemy import and_
     rv = Document.meta["review"].astext
-    return and_(Document.status.notin_(("Verified", "Rejected")),
+    found = or_(Document.meta.contains({"sources": [{"kind": "email"}]}),
+                Document.meta.contains({"sources": [{"kind": "drive"}]}))
+    return and_(Document.status.notin_(("Verified", "Rejected")), found,
                 or_(rv.is_(None), rv.notin_(("team-drive", "placed"))))
 
 

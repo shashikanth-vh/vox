@@ -29,7 +29,7 @@ import { tokens } from '../../theme';
 
 const UNSORTED: { k: string; t: string }[] = [
   { k: 'From email', t: 'Not sorted yet — from e-mail' },
-  { k: 'From Drive', t: 'Not sorted yet — from Drive' },
+  { k: 'From Drive', t: 'Other — from Drive' },
 ];
 const FOLDER_TITLE: Record<string, string> = Object.fromEntries(
   [...REQ_DOCS.map((f) => [f.k, f.t]), ...UNSORTED.map((f) => [f.k, f.t]), ['other', 'Other']]);

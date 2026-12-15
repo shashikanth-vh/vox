@@ -10,7 +10,9 @@ when it sits in "From email" / "From Drive" because its name said nothing, into 
 by what it says. Nothing is deleted; only its folder and row change (audited).
 
 What is placed (by name and folders, or by reading it) is ON FILE — "placed by PRISM",
-not in review; only what neither places waits for a person (Kannan / Prateek, Dec 2026).
+not in review. A file from the team's own Drive folder is on file even when nothing
+places it (it lands in "From Drive"); only a found MAIL document nothing places waits
+for a person (Kannan / Prateek, Dec 2026).
 """
 
 from __future__ import annotations
@@ -99,10 +101,10 @@ async def place_fields(fields: dict[str, Any], content: bytes, filename: str, mi
             f["section"], f["row"] = placed["section"], placed["row"]
             meta.update({"placed": "content", "placed_by": placed["how"],
                          **({"what": placed["what"]} if placed.get("what") else {})})
-        else:
-            # neither its name nor what it says places it: a person decides — even from
-            # the team's own Drive
-            meta["team_folder"] = False
+        # Neither its name nor what it says places it. From the team's own Drive folder
+        # it is still the team's filing — on file, in "From Drive" (Dec 2026: review only
+        # where PRISM is unsure of the COMPANY, never just of the folder). From mail it
+        # waits for a person.
     if f.get("section"):
         row = f.get("row")
         period = period_for(row, filename, hints)

@@ -64,6 +64,23 @@ def reader_slot(base: str, section: str | None, row: str | None) -> str:
     return base
 
 
+FOUND_KINDS = ("email", "drive")
+
+
+def found_by_reader(meta: dict[str, Any] | None) -> bool:
+    """A document a reader FOUND (mail, Drive) — not one a person uploaded."""
+    return any(isinstance(s, dict) and s.get("kind") in FOUND_KINDS for s in ((meta or {}).get("sources") or []))
+
+
+def needs_review(doc: Any) -> bool:
+    """Waits for a person only where PRISM was unsure (Dec 2026): a FOUND document that no
+    one accepted or rejected, that PRISM could not place, and that is not the team's own
+    Drive filing. A person's upload, a placed document, a team-Drive file: on file."""
+    meta = doc.meta or {}
+    return (doc.status not in ("Verified", "Rejected") and found_by_reader(meta)
+            and meta.get("review") not in ("team-drive", "placed"))
+
+
 def is_reader_slot(slot: str | None) -> bool:
     return bool(slot) and (slot.startswith("x_") or "~x_" in slot)
 

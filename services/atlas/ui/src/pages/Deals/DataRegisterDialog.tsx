@@ -53,7 +53,8 @@ function ReviewPill({ e, req }: { e?: DocEntry; req: boolean }) {
         : e.status === 'Rejected' ? ['Rejected', tokens.bad, tokens.badBg]
           : e.review === 'team-drive' ? ['On file · team Drive', tokens.ink, tokens.paper]
             : e.review === 'placed' ? ['On file · placed by PRISM', tokens.ink, tokens.paper]
-            : ['Needs review', '#8A5D0F', '#FBEFD5'];
+            : needsReview(e) ? ['Needs review', '#8A5D0F', '#FBEFD5']
+            : ['On file', tokens.ink, tokens.paper];
   const why = e?.keptAsZip && e.status !== 'Verified' && e.status !== 'Rejected'
     ? `PRISM could not open this zip (${e.keptAsZip}). Open it yourself and upload what is inside, or accept it as it is.`
     : undefined;
