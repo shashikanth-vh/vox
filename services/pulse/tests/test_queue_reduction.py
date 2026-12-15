@@ -158,3 +158,18 @@ def test_untitled_and_new_folders_are_not_customers():
     from app.drive.reader import SKIP_RX
     assert SKIP_RX.search("Untitled folder") and SKIP_RX.search("New folder (2)")
     assert not SKIP_RX.search("Newgen Solar")
+
+
+@pytest.mark.asyncio
+async def test_placing_a_lenders_conversation_never_teaches_its_domain(tmp_path):
+    """A lender writes about many clients: filing one of its conversations on a company
+    must not make the lender's domain that company's (the next mail would mis-file)."""
+    threads = {"a": _thread("a", _msg("a1", "Ravi <ravi@jiocredit.in>", "prateek@evamfinance.com", D0,
+                                      "Indicative term sheet", "Sharing the indicative terms for the proposal."))}
+    reader, reg = _reader(tmp_path, threads)
+    reader.google.added = ["a"]
+    await reader.run_mailbox("EVAM", "prateek@evamfinance.com")
+    reader.mark_lender("EVAM", "jiocredit.in", by="prateek@evamfinance.com")
+    key = next(iter(reader.store.queue("EVAM")))
+    await reader.attach("EVAM", key, "e-s1", by="prateek@evamfinance.com", add_domain=True)
+    assert reg.filed and reg.domains == [], "the lender's domain is not learnt"

@@ -16,6 +16,8 @@ const PERSONAL = new Set(['gmail.com', 'googlemail.com', 'yahoo.com', 'yahoo.in'
 type Pick = { entityId: string; label: string };
 
 const day = (iso: string) => (iso ? iso.slice(0, 10) : '');
+/** A domain that reads as a bank, NBFC or other financier (esafbank, jiocredit, northernarc…). */
+const LENDER_RX = /bank|fin(ance|serv|corp)?|credit|capital|leas|lend|nbfc|arc$|oxyzo|orix|aerem/i;
 
 /**
  * Tools → Mail review queue: conversations the reader could not place on a company
@@ -55,7 +57,7 @@ function NeedsYou() {
     const p = pickFor(it);
     if (!p) return;
     setBusy(it.key);
-    const r = await mailboxService.attach(it.key, p.entityId, remember[it.key] ?? true);
+    const r = await mailboxService.attach(it.key, p.entityId, remember[it.key] ?? rememberByDefault(it));
     setBusy(null);
     if (!r.ok) { setToast({ sev: 'error', msg: r.error || 'Could not file it.' }); return; }
     setToast({ sev: 'success', msg: `Filed on ${p.label} as an interaction on its ${String(r.data?.subject_type || 'company').toLowerCase()}.` });
@@ -119,8 +121,29 @@ function NeedsYou() {
   const topDomains = Object.entries(items.reduce<Record<string, number>>((acc, it) => {
     const d = domainOf(it); if (d) acc[d] = (acc[d] || 0) + 1; return acc;
   }, {})).filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1]).slice(0, 15);
-  const main = items.filter((it) => it.priority !== 'low');
-  const low = items.filter((it) => it.priority === 'low');
+  // A domain shown as a group carries its own conversations (open it to see them), so
+  // they are not repeated in the list below.
+  const grouped = new Set(topDomains.map(([d]) => d));
+  const inGroup = (it: QueueItem) => { const d = domainOf(it); return !!d && grouped.has(d); };
+  const main = items.filter((it) => it.priority !== 'low' && !inGroup(it));
+  const low = items.filter((it) => it.priority === 'low' && !inGroup(it));
+  // What a domain's conversations are about, by PRISM's guesses: one company → File all
+  // fits; several → decide one by one.
+  const aboutOf = (d: string) => {
+    const counts: Record<string, number> = {};
+    let unclear = 0;
+    items.filter((it) => domainOf(it) === d).forEach((it) => {
+      if (it.suggested) counts[it.suggested.name] = (counts[it.suggested.name] || 0) + 1; else unclear += 1;
+    });
+    const parts = Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([n, k]) => `${n} ${k}`);
+    if (unclear) parts.push(`not clear ${unclear}`);
+    return { text: parts.length ? `About: ${parts.join(' · ')}` : '', companies: Object.keys(counts).length };
+  };
+  // A lender's domain is never remembered as one client's: unticked unless a person ticks it.
+  const rememberByDefault = (it: QueueItem) => { const d = domainOf(it); return !d || !lenderish(d); };
+  // Banks, NBFCs and other financiers write about MANY clients: never "file all on one".
+  const lenderish = (d: string) => LENDER_RX.test(d.split('.')[0]) || items.some((it) => domainOf(it) === d && it.priority === 'low'
+    && /lender/i.test(it.why_low || ''));
   const renderCard = (it: QueueItem) => {
           const p = pickFor(it);
           return (
@@ -147,7 +170,7 @@ function NeedsYou() {
                   onChange={(_, v) => setPicks((s) => ({ ...s, [it.key]: v }))}
                   renderInput={(params) => <TextField {...params} label="Company" id={`mailq-company-${it.key}`} />} />
                 <FormControlLabel sx={{ mr: 0 }} label={<span style={{ fontSize: 12.5 }}>Remember the domain</span>}
-                  control={<Checkbox size="small" id={`mailq-remember-${it.key}`} checked={remember[it.key] ?? true}
+                  control={<Checkbox size="small" id={`mailq-remember-${it.key}`} checked={remember[it.key] ?? rememberByDefault(it)}
                     onChange={(e) => setRemember((s) => ({ ...s, [it.key]: e.target.checked }))} />} />
                 <Button size="small" variant="contained" disabled={!p || busy === it.key} onClick={() => attach(it)}>
                   {busy === it.key ? 'Filing…' : 'File on this company'}
@@ -176,10 +199,18 @@ function NeedsYou() {
       {topDomains.length > 0 && (
         <GroupPanel
           title="Several conversations from one sender's domain"
-          help={'Decide once for the whole domain. File all puts every conversation from it on the company and remembers '
-            + 'the domain, so the next mail files by itself. Ignore all is for service providers (office, cards, data '
-            + 'vendors) — mail from them that names a company is still filed.'}
-          groups={topDomains.map(([d, n]) => ({ key: d, label: `@${d}`, count: n }))}
+          help={'Show opens a domain\'s conversations to file each on its own company. When they are all about one company, '
+            + 'File all puts every one on it and remembers the domain, so the next mail files by itself. A lender\'s mail is '
+            + 'about many clients, so it is filed one by one. Ignore all is for service providers (office, cards, data vendors) '
+            + '— mail from them that names a company is still filed.'}
+          groups={topDomains.map(([d, n]) => {
+            const about = aboutOf(d);
+            const many = lenderish(d) || about.companies > 1;
+            return { key: d, label: `@${d}`, count: n, summary: about.text,
+              perItem: many ? (lenderish(d) ? 'A lender or financier — its mail is about different companies: file each one (Show)'
+                : 'About different companies — file each one (Show)') : undefined };
+          })}
+          renderItems={(d) => items.filter((it) => domainOf(it) === d).map(renderCard)}
           companies={companies} busy={busy}
           fileLabel="File all on this company"
           onFile={(g, p) => void fileDomain(g.key, p)}
@@ -412,14 +443,18 @@ function FetchList({ oversees, onToast }: {
 
 /** One row per group (a sender's domain, a Drive folder): pick the company once and
  *  apply it to everything in the group, or ignore the group. */
-function GroupPanel({ title, help, groups, companies, busy, fileLabel, onFile, onIgnore, onLender }: {
-  title: string; help: string; groups: { key: string; label: string; count: number; guess?: Pick | null }[];
+function GroupPanel({ title, help, groups, companies, busy, fileLabel, onFile, onIgnore, onLender, renderItems }: {
+  title: string; help: string;
+  groups: { key: string; label: string; count: number; guess?: Pick | null; summary?: string; perItem?: string }[];
   companies: Pick[]; busy: string | null; fileLabel: string;
   onFile: (g: { key: string; count: number }, p: Pick) => void;
   onIgnore: (g: { key: string; count: number }) => void;
   onLender?: (g: { key: string; count: number }) => void;
+  /** The group's own items, shown under it when opened — to decide one by one. */
+  renderItems?: (key: string) => React.ReactNode;
 }) {
   const [picks, setPicks] = useState<Record<string, Pick | null>>({});
+  const [open, setOpen] = useState<Record<string, boolean>>({});
   return (
     <Paper variant="outlined" sx={{ p: 1.25, mb: 1.25, borderRadius: 2, bgcolor: tokens.paper }}>
       <Typography sx={{ fontSize: 13, fontWeight: 700 }}>{title}</Typography>
@@ -428,18 +463,31 @@ function GroupPanel({ title, help, groups, companies, busy, fileLabel, onFile, o
         {groups.map((g) => {
           const p = g.key in picks ? picks[g.key] : (g.guess ?? null);
           const on = busy === `@${g.key}`;
+          const isOpen = !!open[g.key];
           return (
-            <Stack key={g.key} direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+            <Box key={g.key} sx={{ borderTop: `1px solid ${tokens.line}`, pt: 0.75 }}>
+            <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
               <Typography sx={{ fontSize: 13, fontWeight: 600, minWidth: 200, flex: '0 1 320px', overflow: 'hidden',
                 textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={g.label}>{g.label}</Typography>
-              <Chip size="small" label={`${g.count} waiting`} />
-              <Autocomplete size="small" sx={{ minWidth: 240, flex: 1 }} options={companies} value={p}
-                isOptionEqualToValue={(a, b) => a.entityId === b.entityId}
-                onChange={(_, v) => setPicks((s) => ({ ...s, [g.key]: v }))}
-                renderInput={(params) => <TextField {...params} label="Company" />} />
-              <Button size="small" variant="contained" disabled={!p || !!busy} onClick={() => p && onFile(g, p)}>
-                {on ? 'Working…' : fileLabel}
-              </Button>
+              {renderItems ? (
+                <Button size="small" variant="text" onClick={() => setOpen((o) => ({ ...o, [g.key]: !isOpen }))}
+                  endIcon={<ExpandMoreIcon sx={{ transform: isOpen ? 'rotate(180deg)' : 'none' }} />}>
+                  {isOpen ? 'Hide' : 'Show'} the {g.count} {g.count === 1 ? 'item' : 'items'}
+                </Button>
+              ) : <Chip size="small" label={`${g.count} waiting`} />}
+              {g.perItem ? (
+                <Typography sx={{ fontSize: 12.5, color: tokens.muted, flex: 1, minWidth: 240 }}>{g.perItem}</Typography>
+              ) : (
+                <>
+                  <Autocomplete size="small" sx={{ minWidth: 240, flex: 1 }} options={companies} value={p}
+                    isOptionEqualToValue={(a, b) => a.entityId === b.entityId}
+                    onChange={(_, v) => setPicks((s) => ({ ...s, [g.key]: v }))}
+                    renderInput={(params) => <TextField {...params} label="Company" />} />
+                  <Button size="small" variant="contained" disabled={!p || !!busy} onClick={() => p && onFile(g, p)}>
+                    {on ? 'Working…' : fileLabel}
+                  </Button>
+                </>
+              )}
               {onLender && (
                 <Tooltip title="A lender or financier: its mail that names no client moves to Probably not needed">
                   <span><Button size="small" color="inherit" disabled={!!busy} onClick={() => onLender(g)}>Lender</Button></span>
@@ -447,6 +495,9 @@ function GroupPanel({ title, help, groups, companies, busy, fileLabel, onFile, o
               )}
               <Button size="small" color="inherit" disabled={!!busy} onClick={() => onIgnore(g)}>Ignore all</Button>
             </Stack>
+            {g.summary && <Typography sx={{ fontSize: 12, color: tokens.muted, mt: 0.25 }}>{g.summary}</Typography>}
+            {isOpen && renderItems && <Stack spacing={1} sx={{ mt: 1, mb: 0.5, pl: { md: 2 } }}>{renderItems(g.key)}</Stack>}
+            </Box>
           );
         })}
       </Stack>

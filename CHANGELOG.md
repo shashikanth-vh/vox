@@ -6,6 +6,15 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Mail review: see a domain's conversations before filing them.** Each "several
+  conversations from one domain" row opens ("Show the 10 items") to its conversations,
+  each with PRISM's guess and its own company and File; the row says what they are about
+  ("About: Srichakra Polyplast 3 · Lithina 2 · not clear 5"). For a lender or financier
+  (or a domain whose conversations name different companies) there is no "File all on
+  this company" — they are filed one by one; a domain's conversations are no longer
+  repeated in the list below. "Remember the domain" starts unticked for a lender's mail,
+  and Pulse never learns a domain marked as a lender or service provider as one client's.
+
 - **Review only where PRISM is unsure.** A file from a company's own Drive folder is on
   file even when PRISM cannot tell its folder (it lands in "Other — from Drive"); a
   person's own upload is on file (it never waited before by intent — it can still be

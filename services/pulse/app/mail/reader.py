@@ -1079,7 +1079,10 @@ class MailReader:
                          else t.outsiders(self.config.internal_domains))
             for p in outsiders:
                 d = p.domain
-                if d and d not in firm.domains and d not in PUBLIC_DOMAINS:
+                # A lender's or a service provider's domain is never one client's: its mail
+                # is about many companies (placing one conversation teaches nothing).
+                if d and d not in firm.domains and d not in PUBLIC_DOMAINS \
+                        and d not in self._not_company_domains(tenant):
                     await self._add_domain(tenant, firm.id, d)
                     firm.domains.append(d)
                     break
