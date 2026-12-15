@@ -6,6 +6,17 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **The company panel production users know is back in the code.** Production's 369 was
+  built with a newer Deals company panel than the one committed here (the only file in
+  369 never committed; every other 369 file is an older version of what is here). It is
+  now committed, merged with what this branch added since: Save / Discard (nothing
+  writes until Save; closing with changes asks), CIN, City, Country and Registered
+  address, the News digest section (names searched, leave out, key people), opening a
+  product page scrolls to that product, the panel's audit from the register, Source
+  editable while empty, ownership shown from the product lines when there is no Deals
+  row, the 360° chip — plus, from this branch, Close deal (for those who may, hidden
+  once a deal has ended) and Show all / search interactions.
+
 - **Deals → company panel: the 360° chip.** Beside the company's name, as in the Leads,
   Prospects and Clients views; it opens Company 360 for that company.
 
