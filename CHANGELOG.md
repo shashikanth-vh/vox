@@ -6,6 +6,9 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Deals → company panel: the 360° chip.** Beside the company's name, as in the Leads,
+  Prospects and Clients views; it opens Company 360 for that company.
+
 - **Masters → Documents: every company's files in one explorer.** Left, the companies
   that hold documents (latest activity, most to review, most files or A–Z; filter by
   name or code; "N to review" badges). Middle, a company's 13 folders as tiles with

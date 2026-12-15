@@ -14,6 +14,7 @@ import { assetMonService, amStatusOptions } from '../../services/assetMonService
 import { interactionService } from '../../services/interactionService';
 import { notesService } from '../../services/notesService';
 import LogInteractionDialog from './LogInteractionDialog';
+import Company360Dialog, { Company360Chip } from '../../components/panorama/Company360Dialog';
 import InteractionList from '../../components/common/InteractionList';
 import DataRegisterDialog from './DataRegisterDialog';
 import StageChangeDialog from './StageChangeDialog';
@@ -75,6 +76,7 @@ export default function CompanyDrawer({ code, onClose, onChanged, onAddProduct }
   const ref = referenceService;
   const [, force] = useState(0);
   const [logOpen, setLogOpen] = useState(false);
+  const [c360, setC360] = useState(false);
   // The interactions panel tells the WHOLE story — entity-phase plus the lead-phase
   // discussion that won the mandate — refetched when the log dialog closes.
   const [ints, setInts] = useState<ReturnType<typeof interactionService.for>>([]);
@@ -161,7 +163,10 @@ export default function CompanyDrawer({ code, onClose, onChanged, onAddProduct }
     <Drawer anchor="right" open={!!code} onClose={onClose}
       PaperProps={{ sx: { width: 580, maxWidth: '100vw', height: '100%', display: 'flex', flexDirection: 'column' } }}>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.2, p: '9px 16px', bgcolor: '#F1F3F5', borderBottom: 1, borderColor: 'divider', flexShrink: 0 }}>
-        <Typography sx={{ fontSize: 15.6, fontWeight: 700, flex: 1 }}>{c.name}</Typography>
+        <Typography sx={{ fontSize: 15.6, fontWeight: 700 }}>{c.name}</Typography>
+        {/* Company 360 — the same chip the Leads, Prospects and Clients views carry */}
+        <Company360Chip onClick={() => setC360(true)} />
+        <Box sx={{ flex: 1 }} />
         <CodeText code={code} /><LensPill lens={c.lens} />{d && d.temp && <TempPill temp={d.temp} />}
         <IconButton onClick={onClose}><CloseIcon fontSize="small" /></IconButton>
       </Box>
@@ -341,6 +346,8 @@ export default function CompanyDrawer({ code, onClose, onChanged, onAddProduct }
 
       <LogInteractionDialog code={code} refType={refType} entityId={((db().clients[code] || {}) as any).entityId} open={logOpen} onClose={() => setLogOpen(false)} onDone={bump} />
       <DataRegisterDialog code={code} open={regOpen} onClose={() => setRegOpen(false)} />
+      <Company360Dialog open={c360} entityId={((db().clients[code] || {}) as any).entityId}
+        company={c.name} onClose={() => setC360(false)} />
       <CloseDealDialog open={closeOpen} code={code} apiId={(d as any)?.apiId}
         currentStage={(d as any)?.stage} onClose={() => setCloseOpen(false)}
         onDone={() => { bump(); onChanged(); }} />
