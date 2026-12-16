@@ -7,9 +7,11 @@ lock so two readers can never race each other into a second copy:
 1. **seen** — this exact source item (``kind`` + ``source_ref``: one attachment of one
    message, one revision of one Drive file) was filed before. Nothing changes.
 2. **duplicate** — the company already holds these exact bytes (SHA-256), from any
-   source or a person's upload. The source is LINKED to that document; no copy is made.
-   A removed or rejected document counts too: a person took it out on purpose, and the
-   same file arriving from another mailbox must not bring it back.
+   source or a person's upload — or, from release 401, a file that SAYS exactly the same
+   (same cell values / text, same format; see :mod:`app.repositories.fingerprint`). The
+   source is LINKED to that document; no copy is made. A removed or rejected document
+   counts too: a person took it out on purpose, and the same file arriving from another
+   mailbox must not bring it back.
 3. **version** — the item is a new revision of one filed before (same ``item_key``, e.g.
    an edited Drive file): it is filed in the same place and SUPERSEDES the old one.
 4. **new** — filed as a new document in the folder the reader suggested.
@@ -31,7 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import NotFoundError, ValidationAppError
 from app.models import Document, DocumentSource, Entity
-from app.repositories.documents import store_and_register
+from app.repositories.documents import analyse_file, store_and_register
 
 KINDS = ("email", "drive", "upload")
 SOURCES_KEPT = 20                      # meta.sources entries kept per document
@@ -163,6 +165,9 @@ async def ingest_document(
         doc = await session.get(Document, seen.document_id)
         return {"outcome": "seen", "document": doc, "source_id": seen.id}
 
+    # A damaged PDF is put right first (so its copies match), and what it says is read.
+    analysis = await analyse_file(data, filename)
+    data = analysis["data"]
     checksum = hashlib.sha256(data).hexdigest()
 
     async def _link(doc: Document, outcome: str) -> dict[str, Any]:
@@ -204,6 +209,21 @@ async def ingest_document(
     if same is not None:
         return await _link(same, "duplicate")
 
+    # 2b. the same CONTENT (release 401) — a copy saved again, downloaded again, sent by
+    # mail and put in Drive. A copy PRISM itself folded into another (Superseded) leads
+    # to the one kept.
+    if analysis.get("content_key"):
+        same = (await session.execute(select(Document).where(
+            Document.tenant_id == tenant_id, Document.entity_id == entity_id,
+            Document.content_key == analysis["content_key"],
+            Document.status != "Superseded").order_by(
+                Document.deleted_at.is_(None).desc(),
+                Document.status.in_(DEAD).asc(),
+                Document.created_at.asc()).limit(1))).scalar_one_or_none()
+        if same is not None:
+            meta = {**meta, "matched_by": "content"}
+            return await _link(same, "duplicate")
+
     # 3. a new revision of an item filed before: same place, supersedes the old one
     prev: Document | None = None
     if item_key:
@@ -217,7 +237,8 @@ async def ingest_document(
             session, tenant_id, actor, subject_type=prev.subject_type,
             subject_id=prev.subject_id, data=data, filename=filename,
             content_type=content_type, slot_key=prev.slot_key, section=prev.section,
-            title=prev.title, is_required=prev.is_required, allow_duplicate=True)
+            title=prev.title, is_required=prev.is_required, allow_duplicate=True,
+            analysis=analysis)
         return await _link(doc, "version")
 
     # 4. new: a loose paper in the folder the reader suggested
@@ -227,7 +248,7 @@ async def ingest_document(
         session, tenant_id, actor, subject_type="Entity", subject_id=entity_id, data=data,
         filename=filename, content_type=content_type, slot_key=slot,
         section=(section or ("From Drive" if kind == "drive" else "From email"))[:80],
-        title=(title or _stem(filename))[:300], allow_duplicate=True)
+        title=(title or _stem(filename))[:300], allow_duplicate=True, analysis=analysis)
     return await _link(doc, "new")
 
 

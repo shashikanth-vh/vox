@@ -43,6 +43,17 @@ async def _ingest(client: AsyncClient, eid: str, body: bytes, name: str, *, kind
     return r.json()
 
 
+async def _rows_sql(db_session, eid: str) -> dict[str, dict]:
+    """Live documents read with plain SQL — for a check made while the schema is
+    downgraded below the head (the API's model then has columns the table lacks)."""
+    from sqlalchemy import text
+
+    rows = (await db_session.execute(text(
+        "SELECT id::text, section, meta FROM documents WHERE entity_id = :e AND deleted_at IS NULL "
+        "AND status NOT IN ('Superseded', 'Removed', 'Rejected')"), {"e": eid})).all()
+    return {i: {"id": i, "section": sec, "meta": meta} for i, sec, meta in rows}
+
+
 async def _live(client: AsyncClient, eid: str) -> list[dict]:
     r = await client.get(f"/v1/entities/{eid}/documents", params={"limit": 100}, headers=ADMIN)
     rows = r.json()
@@ -212,7 +223,7 @@ async def test_found_documents_are_listed_and_only_readers_files_move(client: As
     assert (await client.get("/v1/documents/found", headers=rm)).status_code == 403
 
 
-async def test_the_folder_migrations_move_every_file_with_its_row(client: AsyncClient):
+async def test_the_folder_migrations_move_every_file_with_its_row(client: AsyncClient, db_session):
     """0034 (nine folders) then 0035 (Kannan's thirteen), from the six-folder state:
     every file follows its checklist row, and nothing is left in a retired folder."""
     import os
@@ -266,10 +277,11 @@ async def test_the_folder_migrations_move_every_file_with_its_row(client: AsyncC
     # and back: 0035 down returns the nine folders, with the files
     res = subprocess.run(["alembic", "downgrade", "0034"], env={**os.environ}, capture_output=True, cwd=root)
     assert res.returncode == 0, res.stderr.decode()[-1500:]
-    docs = (await client.get(f"/v1/entities/{eid}/documents", headers=ADMIN, params={"limit": 100})).json()
-    docs = docs if isinstance(docs, list) else docs["items"]
-    where = {d["id"]: d["section"] for d in docs}
-    assert where[ids["gstr"]] == "comp" and where[ids["cibc"]] == "comp"
+    try:
+        where = {i: d["section"] for i, d in (await _rows_sql(db_session, eid)).items()}
+        assert where[ids["gstr"]] == "comp" and where[ids["cibc"]] == "comp"
+    finally:
+        await db_session.rollback()
     res = subprocess.run(["alembic", "upgrade", "head"], env={**os.environ}, capture_output=True, cwd=root)
     assert res.returncode == 0, res.stderr.decode()[-1500:]
 
@@ -440,7 +452,7 @@ async def test_the_documents_explorer_lists_companies_and_searches_files(client:
     assert {a, b} <= {c["entity_id"] for c in r.json()["items"]}
 
 
-async def test_review_only_where_prism_is_unsure(client: AsyncClient):
+async def test_review_only_where_prism_is_unsure(client: AsyncClient, db_session):
     """Dec 2026: a person's upload and the team's own Drive filing are on file; a found
     mail document PRISM could not place waits. Migration 0036 marks the Drive files that
     release 390 had left waiting (and its downgrade takes back only those)."""
@@ -477,8 +489,11 @@ async def test_review_only_where_prism_is_unsure(client: AsyncClient):
     assert row["needs_review"] == 1, "0036: the old team-Drive file is on file; only the mail scan waits"
     res = subprocess.run(["alembic", "downgrade", "0035"], env={**os.environ}, capture_output=True, cwd=root)
     assert res.returncode == 0, res.stderr.decode()[-1500:]
-    live = {d["id"]: d for d in await _live(client, eid)}
-    assert "review" not in (live[old["id"]]["meta"] or {}), "the downgrade takes back what 0036 marked"
-    assert live[drive["id"]]["meta"]["review"] == "team-drive", "and nothing else"
+    try:
+        live = await _rows_sql(db_session, eid)
+        assert "review" not in (live[old["id"]]["meta"] or {}), "the downgrade takes back what 0036 marked"
+        assert live[drive["id"]]["meta"]["review"] == "team-drive", "and nothing else"
+    finally:
+        await db_session.rollback()
     res = subprocess.run(["alembic", "upgrade", "head"], env={**os.environ}, capture_output=True, cwd=root)
     assert res.returncode == 0, res.stderr.decode()[-1500:]

@@ -23,6 +23,11 @@ dependencies = [
     "openpyxl==3.1.5",           # Excel export/import (backup + MIS load)
     "python-multipart==0.0.20",  # file uploads (xlsx import + document upload)
     "boto3==1.35.99",            # S3 / MinIO object storage for document bytes
+    # One copy per company, by CONTENT (release 401): read a PDF's text / a scan's pages,
+    # an old .xls's cells; Pillow draws the small page pictures of a scanned PDF.
+    "pypdf==5.1.0",
+    "xlrd==2.0.1",
+    "pillow==11.0.0",
 ]
 
 [project.optional-dependencies]

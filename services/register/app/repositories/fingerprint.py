@@ -1,0 +1,347 @@
+"""What a file SAYS, not how its bytes happen to be laid out — so one document is kept once.
+
+The register already keeps one copy of the same BYTES (SHA-256). But the same document
+very often arrives with different bytes: downloaded again as "… (2).xlsx", re-saved by
+Excel, attached to a mail by one person and dropped into Drive by another, compressed
+for e-mail. Release 401 (Dec 2026) adds three things, all pure functions of the bytes:
+
+* :func:`repair` — two kinds of damaged PDF seen in the field are put right first:
+  a PDF wrapped in a Java serialisation envelope (header ``AC ED 00 05``; the real PDF
+  sits inside, complete — some portals deliver ITRs this way) and a PDF padded with
+  zero bytes after its end (viewers that look for the trailer at the end refuse it).
+* :func:`content_key` — a fingerprint of the CONTENT, by format: an Excel workbook's
+  cell values, a Word/PowerPoint file's text, a PDF's text, a text file's text. Two
+  files of one company with the same key say the same thing: one is a copy. Formats
+  are never mixed (a Word file and its PDF are both kept), and a file with too little
+  to go on (an empty template, a scanned PDF with no text) has no key at all.
+* :func:`scan_print` / :func:`scan_alike` — a scanned PDF has no text, so PRISM keeps
+  a small picture of a few of its pages. Two scans whose pages ALL match closely are
+  probably one scan saved twice — only ever a SUGGESTION for a person: different years'
+  audited accounts share whole pages of boilerplate, and only a page or two differs.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import re
+import zipfile
+from typing import Any
+
+FINGERPRINT_VERSION = 1
+MAX_BYTES = 80 * 1024 * 1024          # bigger files are left alone (no key, no print)
+MIN_TEXT = 30                         # characters of text a key needs (letters/digits)
+MIN_PDF_TEXT = 200                    # a PDF with less text than this is treated as a scan
+MIN_CELLS = 2                         # filled cells a workbook needs
+MAX_CELLS = 400_000
+MAX_PAGES = 400
+SCAN_W, SCAN_H = 24, 32               # the picture kept of each sampled page
+SCAN_PAGES = 8                        # pages sampled from a scan (first and last included)
+SAME_SCAN = 0.985                     # every sampled page at least this alike
+
+
+# --------------------------------------------------------------------------- repair
+_JAVA_MAGIC = b"\xac\xed\x00\x05"
+
+
+def repair(data: bytes) -> tuple[bytes, str | None]:
+    """``(bytes, how)`` — the file put right, and how (``None`` when nothing was wrong)."""
+    if data.startswith(_JAVA_MAGIC):
+        start = data.find(b"%PDF-")
+        end = data.rfind(b"%%EOF")
+        if 0 < start < 4096 and end > start:
+            return data[start:end + 5] + b"\n", "unwrapped"
+        return data, None
+    if data.startswith(b"%PDF-") and data.endswith(b"\x00"):
+        body = data.rstrip(b"\x00")
+        if body.rstrip().endswith(b"%%EOF") and len(data) - len(body) >= 16:
+            return body + (b"" if body.endswith(b"\n") else b"\n"), "padding removed"
+    return data, None
+
+
+# --------------------------------------------------------------------------- families
+def family(filename: str | None, data: bytes) -> str | None:
+    ext = (filename or "").rsplit(".", 1)[-1].lower() if "." in (filename or "") else ""
+    if ext in ("xlsx", "xlsm"):
+        return "xlsx"
+    if ext in ("xls", "docx", "pptx", "pdf"):
+        return ext
+    if ext in ("txt", "csv", "tsv"):
+        return "txt"
+    if data.startswith(b"%PDF-"):
+        return "pdf"
+    return None
+
+
+def _norm(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _cell(v: Any) -> str | None:
+    if v is None:
+        return None
+    if isinstance(v, bool):
+        return str(v)
+    if isinstance(v, float):
+        if v != v:                               # NaN
+            return None
+        if v == int(v) and abs(v) < 1e15:
+            return str(int(v))
+        return repr(round(v, 6))
+    if isinstance(v, int):
+        return str(v)
+    if hasattr(v, "isoformat"):
+        return v.isoformat()
+    s = _norm(str(v))
+    return s or None
+
+
+def _xlsx_cells(data: bytes) -> list[str]:
+    from openpyxl import load_workbook
+
+    wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    out: list[str] = []
+    try:
+        for si, ws in enumerate(wb.worksheets):
+            for ri, row in enumerate(ws.iter_rows(values_only=True)):
+                for ci, v in enumerate(row):
+                    c = _cell(v)
+                    if c is not None:
+                        out.append(f"{si}|{ri}|{ci}|{c}")
+                        if len(out) > MAX_CELLS:
+                            return []
+    finally:
+        wb.close()
+    return out
+
+
+def _xls_cells(data: bytes) -> list[str]:
+    try:
+        import xlrd
+    except ImportError:                          # pragma: no cover - optional
+        return []
+    book = xlrd.open_workbook(file_contents=data, on_demand=True)
+    out: list[str] = []
+    for si in range(book.nsheets):
+        sh = book.sheet_by_index(si)
+        for ri in range(sh.nrows):
+            for ci, v in enumerate(sh.row_values(ri)):
+                c = _cell(v if v != "" else None)
+                if c is not None:
+                    out.append(f"{si}|{ri}|{ci}|{c}")
+                    if len(out) > MAX_CELLS:
+                        return []
+    return out
+
+
+_TAG = re.compile(r"<[^>]+>")
+
+
+def _xml_text(xml: str) -> str:
+    xml = re.sub(r"</w:p>|</a:p>|<w:br/>|<w:tab/>", " \n", xml)
+    return _TAG.sub("", xml).replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+
+
+def _media(z: zipfile.ZipFile, folder: str) -> str:
+    """The pictures inside, by content: the same words with different charts or
+    photos are two documents, not one."""
+    digests = sorted(hashlib.sha256(z.read(n)).hexdigest()[:16] for n in z.namelist()
+                     if n.startswith(folder) and not n.endswith("/"))
+    return "\n#media " + " ".join(digests) if digests else ""
+
+
+def _docx_text(data: bytes) -> tuple[str, str]:
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        return _xml_text(z.read("word/document.xml").decode("utf-8", "ignore")), _media(z, "word/media/")
+
+
+def _pptx_text(data: bytes) -> tuple[str, str]:
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        names = [n for n in z.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)]
+        names.sort(key=lambda n: int(re.sub(r"\D", "", n.rsplit("/", 1)[-1]) or 0))
+        text = "\n".join(_xml_text(z.read(n).decode("utf-8", "ignore")) for n in names)
+        return text, _media(z, "ppt/media/")
+
+
+def _pdf_reader(data: bytes) -> Any:
+    from pypdf import PdfReader
+
+    return PdfReader(io.BytesIO(data))
+
+
+def _pdf_text(reader: Any) -> str:
+    parts = []
+    for page in list(reader.pages)[:MAX_PAGES]:
+        try:
+            parts.append(page.extract_text() or "")
+        except Exception:  # noqa: BLE001 - one unreadable page reads as empty
+            parts.append("")
+    return "\n".join(parts)
+
+
+def _enough(text: str, least: int = MIN_TEXT) -> bool:
+    return sum(ch.isalnum() for ch in text) >= least
+
+
+def _key(fam: str, body: str) -> str:
+    return f"{fam}:{hashlib.sha256(body.encode('utf-8', 'ignore')).hexdigest()[:40]}"
+
+
+# --------------------------------------------------------------------------- scans
+def _page_print(page: Any) -> list[int] | None:
+    from PIL import Image, ImageFilter
+
+    images = list(page.images)
+    if not images:
+        return None
+    big = max(images, key=lambda i: len(i.data))
+    try:
+        im = Image.open(io.BytesIO(big.data))
+        im.draft("L", (SCAN_W * 8, SCAN_H * 8))   # JPEG: decode at a fraction of the size
+    except Exception:  # noqa: BLE001 - not a file PIL opens: let pypdf decode it
+        im = big.image
+    im = im.convert("L")
+    rot = int(page.get("/Rotate") or 0) % 360
+    if rot:
+        im = im.rotate(-rot, expand=True)
+    im = im.filter(ImageFilter.GaussianBlur(max(1.0, im.width / (SCAN_W * 2))))
+    px = list(im.resize((SCAN_W, SCAN_H)).getdata())
+    mean = sum(px) / len(px)
+    sd = (sum((p - mean) ** 2 for p in px) / len(px)) ** 0.5
+    if sd < 1:
+        return None                              # a blank page says nothing
+    return [max(-127, min(127, round((p - mean) / sd * 32))) for p in px]
+
+
+def _picks(n: int) -> list[int]:
+    if n <= SCAN_PAGES:
+        return list(range(n))
+    return sorted({round(i * (n - 1) / (SCAN_PAGES - 1)) for i in range(SCAN_PAGES)})
+
+
+def _scan_print(reader: Any) -> dict[str, Any] | None:
+    try:
+        import PIL  # noqa: F401
+    except ImportError:                          # pragma: no cover - optional
+        return None
+    n = len(reader.pages)
+    if not n:
+        return None
+    picks = _picks(n)
+    prints: list[str] = []
+    for i in picks:
+        try:
+            p = _page_print(reader.pages[i])
+        except Exception:  # noqa: BLE001 - an image PIL cannot read: no print for it
+            p = None
+        prints.append("" if p is None else bytes(v & 0xFF for v in p).hex())
+    if not any(prints):
+        return None
+    return {"pages": n, "picks": picks, "p": prints}
+
+
+def _unhex(h: str) -> list[int]:
+    return [b - 256 if b > 127 else b for b in bytes.fromhex(h)]
+
+
+def scan_alike(a: dict[str, Any] | None, b: dict[str, Any] | None) -> float | None:
+    """How alike two scans are: the LEAST alike sampled page (1.0 = the same picture).
+    ``None`` when they cannot be compared (no prints, different page counts)."""
+    if not a or not b or a.get("pages") != b.get("pages") or a.get("picks") != b.get("picks"):
+        return None
+    worst: float | None = None
+    for x, y in zip(a.get("p") or [], b.get("p") or [], strict=False):
+        if not x or not y or len(x) != len(y):
+            continue
+        u, v = _unhex(x), _unhex(y)
+        den = (sum(p * p for p in u) * sum(q * q for q in v)) ** 0.5
+        c = sum(p * q for p, q in zip(u, v, strict=True)) / den if den else 0.0
+        worst = c if worst is None else min(worst, c)
+    return None if worst is None else round(worst, 3)
+
+
+# --------------------------------------------------------------------------- analyse
+def analyse(data: bytes, filename: str | None) -> dict[str, Any]:
+    """Everything above at once: ``{"data", "repaired", "content_key", "scan"}``.
+
+    Never raises: a file PRISM cannot read is simply kept as it is, with no key."""
+    out: dict[str, Any] = {"data": data, "repaired": None, "content_key": None, "scan": None}
+    if not data or len(data) > MAX_BYTES:
+        return out
+    fixed, how = repair(data)
+    if how:
+        out["data"], out["repaired"] = fixed, how
+    data = out["data"]
+    fam = family(filename, data)
+    try:
+        if fam == "xlsx":
+            cells = _xlsx_cells(data)
+            if len(cells) >= MIN_CELLS:
+                out["content_key"] = _key(fam, "\n".join(cells))
+        elif fam == "xls":
+            cells = _xls_cells(data)
+            if len(cells) >= MIN_CELLS:
+                out["content_key"] = _key(fam, "\n".join(cells))
+        elif fam in ("docx", "pptx"):
+            raw, media = _docx_text(data) if fam == "docx" else _pptx_text(data)
+            text = _norm(raw)
+            if _enough(text):
+                out["content_key"] = _key(fam, text + media)
+        elif fam == "txt":
+            text = _norm(data.decode("utf-8", "ignore"))
+            if _enough(text):
+                out["content_key"] = _key(fam, text)
+        elif fam == "pdf":
+            reader = _pdf_reader(data)
+            if reader.is_encrypted:
+                return out                       # a password-protected statement: as it is
+            text = _norm(_pdf_text(reader))
+            if _enough(text, MIN_PDF_TEXT):
+                out["content_key"] = _key(fam, text)
+            else:
+                out["scan"] = _scan_print(reader)
+    except Exception:  # noqa: BLE001 - unreadable: kept, compared by bytes only
+        pass
+    return out
+
+
+# --------------------------------------------------------------------------- names
+_COPY_MARKS = re.compile(
+    r"\(\s*\d+\s*\)|\bcopy\s+of\b|\bcopy\b|\bcompressed\b|\bduplicate\b|\bfinal\b|\brevised\b",
+    re.IGNORECASE)
+_GENERIC = {"document", "doc", "docs", "scan", "scanned", "image", "img", "file", "files", "download",
+            "attachment", "untitled", "book", "book1", "sheet", "new microsoft excel worksheet",
+            "new microsoft word document", "new document", "pdf", "print", "printout"}
+
+
+def name_key(filename: str | None) -> str | None:
+    """A file's name without its copy marks — "Debt Profile 31.03.2026 (2).xlsx" and
+    "Debt Profile 31.03.2026.xlsx" share one. ``None`` for names that say nothing."""
+    stem = (filename or "").rsplit("/", 1)[-1]
+    if "." in stem:
+        stem = stem.rsplit(".", 1)[0]
+    stem = _COPY_MARKS.sub(" ", stem.replace("_", " "))
+    key = " ".join(re.sub(r"[^a-z0-9]+", " ", stem.lower()).split())
+    bare = re.sub(r"\d+", "", key).strip()
+    if len(key) < 4 or key in _GENERIC or bare in _GENERIC or not bare:
+        return None
+    return key
+
+
+def pack_scan(scan: dict[str, Any] | None) -> bytes | None:
+    import json
+    import zlib
+
+    return zlib.compress(json.dumps(scan, separators=(",", ":")).encode()) if scan else None
+
+
+def unpack_scan(blob: bytes | None) -> dict[str, Any] | None:
+    import json
+    import zlib
+
+    if not blob:
+        return None
+    try:
+        return json.loads(zlib.decompress(blob))
+    except Exception:  # noqa: BLE001 - a damaged print is no print
+        return None

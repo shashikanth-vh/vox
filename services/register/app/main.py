@@ -22,6 +22,7 @@ from app.api.closure import router as closure_router
 from app.api.covenants import router as covenants_router
 from app.api.cpcs import router as cpcs_router
 from app.api.custom import router as custom_router
+from app.api.duplicates import router as duplicates_router
 from app.api.lead_lookup import router as lead_lookup_router
 from app.api.intake import router as intake_router
 from app.api.decisions import router as decisions_router
@@ -82,6 +83,51 @@ async def _intake_chase_loop(interval_s: int) -> None:
             log.warning("intake_chase_failed", extra={"error": str(exc)})
         await asyncio.sleep(max(60, interval_s))
 
+async def _dedupe_loop(interval_s: int) -> None:
+    """Release 401: read every document on record once (fingerprint; repair a damaged PDF),
+    fold same-content copies, then look again every ``interval_s``. One runner per tenant
+    at a time (an advisory lock), in small batches, so it never holds the service up."""
+    import asyncio
+
+    from sqlalchemy import select, text
+
+    from app.db.session import get_sessionmaker
+    from app.models.system import Tenant
+    from app.repositories import dedupe
+
+    await asyncio.sleep(90)
+    while True:
+        try:
+            sm = get_sessionmaker()
+            async with sm() as session:
+                tenants = (await session.execute(
+                    select(Tenant.id, Tenant.code).where(Tenant.is_active.is_(True)))).all()
+            for tid, code in tenants:
+                read = folded = 0
+                while True:
+                    async with sm() as session:
+                        await session.execute(text("SELECT set_config('app.current_tenant', :tid, true)"),
+                                              {"tid": str(tid)})
+                        got = (await session.execute(text(
+                            "SELECT pg_try_advisory_xact_lock(hashtextextended(:k, 0))"),
+                            {"k": f"dedupe:{tid}"})).scalar()
+                        if not got:
+                            break                      # another worker has this tenant
+                        n = await dedupe.fingerprint_some(session, tid, limit=10)
+                        if n == 0:
+                            folded = await dedupe.fold_copies(session, tid)
+                        await session.commit()
+                    read += n
+                    if n == 0:
+                        break
+                    await asyncio.sleep(0.5)
+                if read or folded:
+                    log.info("dedupe_pass", extra={"tenant": code, "read": read, "folded": folded})
+        except Exception as exc:  # noqa: BLE001 - one bad pass never kills the service
+            log.warning("dedupe_failed", extra={"error": str(exc)})
+        await asyncio.sleep(max(60, interval_s))
+
+
 DESCRIPTION = """
 The **Register** is PRISM's single source of truth — every entity, deal, financial,
 contract, touchpoint, signal and behavioural record. It is entity-centric, tenant-aware,
@@ -105,6 +151,7 @@ def create_app() -> FastAPI:
         export_ledger_router,
         import_router,
         custom_router,
+        duplicates_router,
         lead_lookup_router,
         intake_router,
         activity_router,
@@ -157,9 +204,15 @@ def create_app() -> FastAPI:
     async def root() -> dict:
         return {"service": settings.app_name, "docs": "/docs", "health": "/healthz"}
 
-    # The enquiry chase (reminders, escalations) runs inside the register, hourly,
-    # on top of the core lifespan; 0 switches it off (the sweep endpoint remains).
+    # The enquiry chase (reminders, escalations) runs inside the register, hourly, and
+    # the duplicates pass (release 401) every half hour — on top of the core lifespan;
+    # 0 switches either off (their endpoints remain).
+    loops = []
     if int(settings.intake_sweep_interval_s) > 0:
+        loops.append((_intake_chase_loop, int(settings.intake_sweep_interval_s)))
+    if int(settings.dedupe_interval_s) > 0:
+        loops.append((_dedupe_loop, int(settings.dedupe_interval_s)))
+    if loops:
         import asyncio
         from contextlib import asynccontextmanager
 
@@ -168,12 +221,13 @@ def create_app() -> FastAPI:
         @asynccontextmanager
         async def lifespan(a):  # noqa: ANN001, ANN202
             async with core_lifespan(a):
-                task = asyncio.create_task(_intake_chase_loop(int(settings.intake_sweep_interval_s)))
+                tasks = [asyncio.create_task(fn(every)) for fn, every in loops]
                 try:
                     yield
                 finally:
-                    task.cancel()
-                    await asyncio.gather(task, return_exceptions=True)
+                    for t in tasks:
+                        t.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
 
         app.router.lifespan_context = lifespan
     return app

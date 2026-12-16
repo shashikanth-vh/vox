@@ -30,6 +30,7 @@ from app import storage as storage_mod
 from app.core.config import get_settings
 from app.core.errors import NotFoundError, ValidationAppError
 from app.models import Document, DocumentChecklistItem
+from app.repositories import fingerprint
 from app.repositories.crud import CRUDRepository
 from app.repositories.subjects import SUBJECTS, derive_links, load_subject
 from app.schemas import resources as s
@@ -114,6 +115,13 @@ async def register_document(
     return await _repo.create(session, tenant_id, actor, data)
 
 
+async def analyse_file(data: bytes, filename: str | None) -> dict[str, Any]:
+    """:func:`fingerprint.analyse` off the event loop (reading a big PDF takes a moment)."""
+    import asyncio
+
+    return await asyncio.to_thread(fingerprint.analyse, data, filename)
+
+
 def _object_key(
     tenant_id: uuid.UUID, subject_type: str, subject_id: uuid.UUID, filename: str | None
 ) -> str:
@@ -133,17 +141,22 @@ _SECTION_TITLES = {"kyc": "Company KYC & Corporate Documents", "prom": "Promoter
 
 
 async def _refuse_duplicate(session: AsyncSession, tenant_id: uuid.UUID, subject_type: str,
-                            subject_id: uuid.UUID, subject: Any, checksum: str) -> None:
+                            subject_id: uuid.UUID, subject: Any, checksum: str,
+                            content_key: str | None = None) -> None:
     """409 when the company (or, for a record with no company, the record) already
-    holds these exact bytes in a live document. Rejected copies do not count — the
-    desk may file the same paper again after a rejection about where it was filed."""
+    holds these exact bytes — or, from release 401, a file that says exactly the same
+    (same cell values / same text, same format) — in a live document. Rejected copies do
+    not count — the desk may file the same paper again after a rejection about where it
+    was filed."""
     from app.core.errors import ConflictError
 
     entity_id = derive_links(subject_type, subject)[0]
     scope = ([Document.entity_id == entity_id] if entity_id is not None else
              [Document.subject_type == subject_type, Document.subject_id == subject_id])
+    same = (or_(Document.checksum == checksum, Document.content_key == content_key)
+            if content_key else Document.checksum == checksum)
     hit = (await session.execute(select(Document).where(
-        Document.tenant_id == tenant_id, Document.checksum == checksum,
+        Document.tenant_id == tenant_id, same,
         Document.deleted_at.is_(None),
         Document.status.notin_(("Superseded", "Removed", "Rejected")), *scope)
         .order_by(Document.created_at.asc()).limit(1))).scalar_one_or_none()
@@ -152,7 +165,9 @@ async def _refuse_duplicate(session: AsyncSession, tenant_id: uuid.UUID, subject
     where = _SECTION_TITLES.get(hit.section or "", hit.section or "the register")
     when = hit.uploaded_at.strftime("%d %b %Y") if hit.uploaded_at else ""
     raise ConflictError(
-        f"This file is already on file as “{hit.title}” in {where}"
+        ("This file is already on file as" if hit.checksum == checksum else
+         "A file with exactly the same content is already on file as")
+        + f" “{hit.title}” in {where}"
         + (f" (added by {hit.uploaded_by} on {when})" if hit.uploaded_by and when else "")
         + ". The register keeps one copy of each document.")
 
@@ -175,6 +190,7 @@ async def store_and_register(
     status: str = "On File",
     notes: str | None = None,
     allow_duplicate: bool = False,
+    analysis: dict[str, Any] | None = None,
 ) -> Document:
     """Store uploaded bytes in the configured object store (or inline) and catalog them.
 
@@ -193,9 +209,14 @@ async def store_and_register(
     if subject is None:
         raise NotFoundError(f"{subject_type} '{subject_id}' not found.")
 
+    # Release 401: a damaged PDF is put right before it is stored, and the content is
+    # fingerprinted (``analysis`` from the ingest path, which already did both).
+    if analysis is None:
+        analysis = await analyse_file(data, filename)
+    data = analysis["data"]
     if not allow_duplicate:
         await _refuse_duplicate(session, tenant_id, subject_type, subject_id, subject,
-                                hashlib.sha256(data).hexdigest())
+                                hashlib.sha256(data).hexdigest(), analysis.get("content_key"))
 
     payload: dict[str, Any] = {
         "subject_type": subject_type, "subject_id": subject_id,
@@ -205,6 +226,10 @@ async def store_and_register(
         "content_type": content_type, "size_bytes": len(data),
         "checksum": hashlib.sha256(data).hexdigest(),
         "original_filename": filename, "notes": notes,
+        "content_key": analysis.get("content_key"),
+        "scan_print": fingerprint.pack_scan(analysis.get("scan")),
+        "meta": {"fp_v": fingerprint.FINGERPRINT_VERSION,
+                 **({"repaired": analysis["repaired"]} if analysis.get("repaired") else {})},
     }
 
     store = storage_mod.get_storage()

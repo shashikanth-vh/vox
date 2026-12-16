@@ -471,3 +471,84 @@ export const explorerService = {
     }
   },
 };
+
+/* ------------------------------------------------------------------ duplicates (release 401)
+ * Tools → Duplicates. The register keeps one copy of each document by CONTENT: exact
+ * copies (same cells / text, any bytes) are folded into the best one on their own and can
+ * be put back; look-alike scans and same-name versions wait for a person. */
+export interface DupDoc {
+  id: string; title: string; filename?: string | null; section?: string | null; row?: string | null;
+  status: string; size?: number | null; at?: string | null; by?: string | null; sources: string[];
+  repaired?: string | null; content_type?: string | null; alike?: number | null;
+  folded?: { of: string; was?: string; by?: string; how?: string; at?: string };
+  kept?: DupDoc | null;
+}
+export interface DupGroup { kind: 'scan' | 'version'; suggested_keep: string; documents: DupDoc[] }
+export interface DupCompany { entity_id: string; code: string; name: string; folded: number; to_check: number }
+
+const dupErr = (e: any, what: string) =>
+  errText(e?.response?.data) || `${what} (HTTP ${e?.response?.status ?? 'no response'}).`;
+
+export const duplicatesService = {
+  async overview(): Promise<{ ok: boolean; items: DupCompany[]; stillReading: number; error?: string }> {
+    try {
+      const r: any = await api.get('/documents/duplicates/overview');
+      return { ok: true, items: r?.items || [], stillReading: Number(r?.still_reading || 0) };
+    } catch (e: any) {
+      return { ok: false, items: [], stillReading: 0, error: dupErr(e, 'Could not load duplicates') };
+    }
+  },
+  async company(entityId: string): Promise<{ ok: boolean; folded: DupDoc[]; check: DupGroup[]; stillReading: number; error?: string }> {
+    try {
+      const r: any = await api.get(`/documents/duplicates/company/${entityId}`);
+      return { ok: true, folded: r?.folded || [], check: r?.check || [], stillReading: Number(r?.still_reading || 0) };
+    } catch (e: any) {
+      return { ok: false, folded: [], check: [], stillReading: 0, error: dupErr(e, 'Could not load this company') };
+    }
+  },
+  async check(entityId: string): Promise<{ ok: boolean; read?: number; folded?: number; stillReading?: number; error?: string }> {
+    try {
+      const { default: axiosClient } = await import('../api/axiosClient');
+      const res = await axiosClient.post('/documents/duplicates/check', null, { params: { entity_id: entityId }, timeout: 300_000 });
+      const r: any = res.data;
+      return { ok: true, read: Number(r?.read || 0), folded: Number(r?.folded || 0), stillReading: Number(r?.still_reading || 0) };
+    } catch (e: any) {
+      return { ok: false, error: dupErr(e, 'The check did not finish') };
+    }
+  },
+  async keep(keep: string, remove: string[]): Promise<{ ok: boolean; error?: string }> {
+    try { await api.post('/documents/duplicates/keep', { keep, remove }); return { ok: true }; }
+    catch (e: any) { return { ok: false, error: dupErr(e, 'Could not remove the copies') }; }
+  },
+  async notSame(ids: string[]): Promise<{ ok: boolean; error?: string }> {
+    try { await api.post('/documents/duplicates/not-same', { ids }); return { ok: true }; }
+    catch (e: any) { return { ok: false, error: dupErr(e, 'Could not save that') }; }
+  },
+  async unfold(id: string): Promise<{ ok: boolean; error?: string }> {
+    try { await api.post(`/documents/${id}/unfold`, {}); return { ok: true }; }
+    catch (e: any) { return { ok: false, error: dupErr(e, 'Could not put it back') }; }
+  },
+  /** Open one file in a new tab (to compare two side by side). */
+  async open(d: DupDoc): Promise<{ ok: boolean; error?: string }> {
+    const tab = window.open('', '_blank');
+    try {
+      const { default: axiosClient } = await import('../api/axiosClient');
+      const res = await axiosClient.get(`/documents/${d.id}/content`, { responseType: 'blob', timeout: 120_000 });
+      let blob = res.data as Blob;
+      const name = d.filename || d.title || 'document';
+      if (/\.pdf$/i.test(name) && !blob.type.includes('pdf')) blob = new Blob([blob], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      const viewable = blob.type.includes('pdf') || blob.type.startsWith('image/') || blob.type.startsWith('text/');
+      if (tab && viewable) { tab.location.href = url; } else {
+        tab?.close();
+        const a = document.createElement('a'); a.href = url; a.download = name;
+        document.body.appendChild(a); a.click(); a.remove();
+      }
+      setTimeout(() => URL.revokeObjectURL(url), 120_000);
+      return { ok: true };
+    } catch (e: any) {
+      tab?.close();
+      return { ok: false, error: dupErr(e, 'The file could not be opened') };
+    }
+  },
+};

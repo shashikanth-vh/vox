@@ -45,6 +45,10 @@ _RAW: list[tuple[str, str, str]] = [
     # Documents (Data Register uploads).
     ("POST",   r"^/v1/documents(/upload)?$", "upload_remove_documents"),
     ("POST",   r"^/v1/[^/]+/[^/]+/documents(/upload)?$", "upload_remove_documents"),
+    # Tools → Duplicates (release 401): keeping one copy, "not the same", putting a copy
+    # back and "Check now" are document writes.
+    ("POST",   r"^/v1/documents/duplicates/(keep|not-same|check)$", "upload_remove_documents"),
+    ("POST",   r"^/v1/documents/[^/]+/unfold$", "upload_remove_documents"),
     # Request → approve flow.
     ("POST",   r"^/v1/requests$", "request_stage_change"),
     ("POST",   r"^/v1/requests/[^/]+/(approve|reject)$", "approve_stage_change"),

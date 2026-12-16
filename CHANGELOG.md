@@ -6,6 +6,19 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Duplicates by content (release 401).** The same document mailed by one person and put
+  in Drive by another, downloaded again as "(2)", or re-saved is now one document: the
+  register fingerprints what a file says (Excel cells, Word/PowerPoint text and pictures,
+  PDF text; migration 0037 adds `content_key` and `scan_print`) and links a same-content
+  arrival to the copy on file. Damaged PDFs are repaired on arrival and on record (ITRs
+  wrapped in a Java envelope; PDFs padded with zero bytes). A background pass reads every
+  document on record once and folds same-content copies of a company into the best one
+  (accepted → on a checklist row → in a proper folder → a person's upload → earliest);
+  nothing is deleted. Look-alike scans and same-name versions are only suggested.
+  **Tools → Duplicates**: per company, copies removed (each can be put back) and groups
+  to check (keep one, or "They are different documents"), with **Check now**. The
+  Register image adds pypdf, xlrd and Pillow.
+
 - **Mail review: see a domain's conversations before filing them.** Each "several
   conversations from one domain" row opens ("Show the 10 items") to its conversations,
   each with PRISM's guess and its own company and File; the row says what they are about

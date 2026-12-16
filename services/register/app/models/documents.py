@@ -85,6 +85,7 @@ class Document(RegisterBase):
         Index("ix_documents_subject", "tenant_id", "subject_type", "subject_id"),
         Index("ix_documents_entity", "tenant_id", "entity_id"),
         Index("ix_documents_slot", "tenant_id", "subject_type", "subject_id", "slot_key"),
+        Index("ix_documents_content", "tenant_id", "entity_id", "content_key"),
     )
 
     # Polymorphic subject (ATLAS refType/refId). No DB FK on subject_id — it can point at
@@ -127,6 +128,11 @@ class Document(RegisterBase):
     uploaded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     notes: Mapped[str | None] = mapped_column(Text)
     meta: Mapped[dict | None] = mapped_column(JSONB)
+    # What the file SAYS (release 401): a fingerprint of its content — cell values, text —
+    # so a copy with different bytes is still known as a copy. NULL = nothing to go on.
+    content_key: Mapped[str | None] = mapped_column(String(80))
+    # A scanned PDF's small page pictures (zlib'd JSON), to SUGGEST look-alike scans.
+    scan_print: Mapped[bytes | None] = mapped_column(LargeBinary)
 
     # Lifecycle (increment 7). Status walks On File/Pending → Verified | Rejected;
     # replacement supersedes the old row (``superseded_by`` → the successor); a validity

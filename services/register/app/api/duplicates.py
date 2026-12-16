@@ -1,0 +1,130 @@
+"""Tools → Duplicates: one copy per company, by content (release 401, Dec 2026).
+
+* ``GET  /v1/documents/duplicates/overview`` — per company: copies PRISM folded, and
+  groups for a person to check (look-alike scans, same-name versions).
+* ``GET  /v1/documents/duplicates/company/{entity_id}`` — that company's folded copies
+  (each can be put back) and its groups to check.
+* ``POST /v1/documents/duplicates/check?entity_id=`` — read that company's files now
+  (instead of waiting for the background pass) and fold its copies.
+* ``POST /v1/documents/duplicates/keep`` — a person's answer to a group: keep one, fold
+  the others into it.
+* ``POST /v1/documents/duplicates/not-same`` — a person's answer: these are different;
+  never suggest (or fold) them together again.
+* ``POST /v1/documents/{id}/unfold`` — put a folded copy back.
+
+Reads follow the company's documents (the clients view: NONE refused, SCOPED its own
+companies); every answer is a document write under ``upload_remove_documents``.
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+from fastapi import Depends, Query
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+
+from app.api.custom import _ensure_company_read, _ensure_subject_scope, _explorer_scope
+from app.core.errors import NotFoundError, ValidationAppError
+from app.core.router import api_router
+from app.core.security import RequestContext, get_context
+from app.models import Document
+from app.repositories import dedupe
+from app.repositories.ingest import DEAD
+
+router = api_router()
+
+
+@router.get("/v1/documents/duplicates/overview", tags=["Documents"],
+            summary="Duplicates: per company, copies folded and groups to check")
+async def duplicates_overview(ctx: RequestContext = Depends(get_context)) -> Any:
+    clause = await _explorer_scope(ctx)
+    items = await dedupe.overview(ctx.session, ctx.tenant_id, clause)
+    return {"items": items, "total": len(items),
+            "still_reading": await dedupe.pending_count(ctx.session, ctx.tenant_id)}
+
+
+@router.get("/v1/documents/duplicates/company/{entity_id}", tags=["Documents"],
+            summary="Duplicates of one company: folded copies and groups to check")
+async def duplicates_company(entity_id: uuid.UUID, ctx: RequestContext = Depends(get_context)) -> Any:
+    await _ensure_company_read(ctx, entity_id)
+    return {"entity_id": str(entity_id),
+            "folded": await dedupe.folded_list(ctx.session, ctx.tenant_id, entity_id),
+            "check": await dedupe.suggestions(ctx.session, ctx.tenant_id, entity_id),
+            "still_reading": await dedupe.pending_count(ctx.session, ctx.tenant_id, entity_id)}
+
+
+@router.post("/v1/documents/duplicates/check", tags=["Documents"],
+             summary="Duplicates: read one company's files now and fold its copies")
+async def duplicates_check(entity_id: uuid.UUID = Query(...),
+                           ctx: RequestContext = Depends(get_context)) -> Any:
+    await _ensure_subject_scope(ctx, "upload_remove_documents", "Entity", entity_id)
+    read = 0
+    for _ in range(12):                       # at most ~300 files per click
+        n = await dedupe.fingerprint_some(ctx.session, ctx.tenant_id, limit=25, entity_id=entity_id)
+        read += n
+        if n < 25:
+            break
+    folded = await dedupe.fold_copies(ctx.session, ctx.tenant_id, entity_id=entity_id)
+    return {"read": read, "folded": folded,
+            "still_reading": await dedupe.pending_count(ctx.session, ctx.tenant_id, entity_id)}
+
+
+async def _docs(ctx: RequestContext, ids: list[uuid.UUID], *, live: bool = True) -> list[Document]:
+    conds = [Document.tenant_id == ctx.tenant_id, Document.id.in_(ids), Document.deleted_at.is_(None)]
+    if live:
+        conds.append(Document.status.notin_(DEAD))
+    rows = (await ctx.session.execute(select(Document).options(dedupe._light()).where(*conds))).scalars().all()
+    if len(rows) != len(set(ids)):
+        raise NotFoundError("Some of these documents are no longer on file — reload and try again.")
+    companies = {d.entity_id for d in rows}
+    if len(companies) != 1 or None in companies:
+        raise ValidationAppError("These documents must all belong to one company.")
+    await _ensure_subject_scope(ctx, "upload_remove_documents", "Entity", next(iter(companies)))
+    return list(rows)
+
+
+class _Keep(BaseModel):
+    keep: uuid.UUID
+    remove: list[uuid.UUID] = Field(min_length=1, max_length=50)
+
+
+@router.post("/v1/documents/duplicates/keep", tags=["Documents"],
+             summary="Duplicates: keep one document and fold the others into it")
+async def duplicates_keep(payload: _Keep, ctx: RequestContext = Depends(get_context)) -> Any:
+    if payload.keep in payload.remove:
+        raise ValidationAppError("The document kept cannot also be removed.")
+    docs = await _docs(ctx, [payload.keep, *payload.remove])
+    by_id = {d.id: d for d in docs}
+    keep = by_id[payload.keep]
+    for rid in payload.remove:
+        dedupe.fold_one(ctx.session, ctx.tenant_id, keep, by_id[rid], actor=ctx.actor, how="person")
+    await ctx.session.flush()
+    return {"kept": str(keep.id), "folded": len(payload.remove)}
+
+
+class _NotSame(BaseModel):
+    ids: list[uuid.UUID] = Field(min_length=2, max_length=50)
+
+
+@router.post("/v1/documents/duplicates/not-same", tags=["Documents"],
+             summary="Duplicates: these documents are different — never suggest them together again")
+async def duplicates_not_same(payload: _NotSame, ctx: RequestContext = Depends(get_context)) -> Any:
+    docs = await _docs(ctx, payload.ids)
+    dedupe.mark_not_same(docs)
+    await ctx.session.flush()
+    return {"marked": len(docs)}
+
+
+@router.post("/v1/documents/{doc_id}/unfold", tags=["Documents"],
+             summary="Duplicates: put back a copy that was folded into another document")
+async def duplicates_unfold(doc_id: uuid.UUID, ctx: RequestContext = Depends(get_context)) -> Any:
+    doc = (await ctx.session.execute(select(Document).options(dedupe._light()).where(
+        Document.tenant_id == ctx.tenant_id, Document.id == doc_id,
+        Document.deleted_at.is_(None)))).scalar_one_or_none()
+    if doc is None or doc.status != "Superseded" or not (doc.meta or {}).get("duplicate"):
+        raise NotFoundError(f"document '{doc_id}' is not a folded copy.")
+    await _ensure_subject_scope(ctx, "upload_remove_documents", "Entity", doc.entity_id)
+    doc = await dedupe.unfold(ctx.session, ctx.tenant_id, doc, actor=ctx.actor)
+    return {"id": str(doc.id), "status": doc.status}

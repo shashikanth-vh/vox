@@ -67,6 +67,10 @@ class Settings(BaseServiceSettings):
     # POST /v1/internal/intake/sweep runs it on demand).
     intake_remind_days: int = 3
     intake_sweep_interval_s: int = 3600
+    # Release 401: the duplicates pass reads files already on record (fingerprints them,
+    # repairs damaged PDFs) and folds same-content copies; then it looks again every
+    # dedupe_interval_s (0 = off; Tools → Duplicates "Check now" still works).
+    dedupe_interval_s: int = 1800
 
     # ---- Tracxn (the Company-360 market feed) ----------------------------
     # Empty token = not configured: the panorama financials endpoint answers

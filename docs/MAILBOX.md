@@ -513,11 +513,50 @@ the Data Register shows **E-mail** / **Drive** tags on each file with every plac
 seen on hover. A person uploading a file the company already holds is told where it is
 ("already on file as … in Financials") instead of creating a second copy.
 
-Copies filed before this release are listed (Admin / Management) by
-`GET /v1/documents/duplicates`: groups of live documents of one company with the same
-bytes. Keep one and remove the others from the Data Register. Near-duplicates (the same
-paper rescanned, a Word file and its PDF) are not caught yet — they will go to a review
-list, never merged automatically.
+### By content, not only bytes (release 401)
+
+The same document very often arrives with different bytes: downloaded again as
+"… (2).xlsx", re-saved by Excel, mailed by one person and put in Drive by another. The
+register now fingerprints what a file SAYS (`documents.content_key`, migration 0037):
+
+| format | what is compared |
+|---|---|
+| Excel (.xlsx, .xls) | every filled cell's value and position |
+| Word, PowerPoint | the text, and the pictures inside (same words with different charts are two documents) |
+| PDF with text | the text |
+| text, CSV | the text |
+| scanned PDF (no text) | no key — small pictures of up to 8 pages (`documents.scan_print`) |
+
+Formats are never mixed: a Word file and its PDF are both kept.
+
+* **Arriving** (ingest, and a person's upload): a file with the same content as one the
+  company holds is a `duplicate` (linked, no copy — `matched_by: content` on the source);
+  a person uploading it is told where it is ("a file with exactly the same content is
+  already on file as …").
+* **Damaged PDFs are repaired** before anything else: a PDF wrapped in a Java envelope
+  (some portals deliver ITRs this way; header `AC ED 00 05`) is unwrapped, and a PDF
+  padded with zero bytes after its end is trimmed. `meta.repaired` says how; for a file
+  already on record the repaired bytes are stored beside the old object, which is kept.
+* **Already on record**: the register's background pass (every `REGISTER_DEDUPE_INTERVAL_S`,
+  default 1800; 0 = off) reads every live document once, then FOLDS same-content (or
+  same-bytes) copies of one company into the best one: accepted first, then one on a
+  checklist row, then one in a proper folder, then a person's upload, then the earliest.
+  The other copies become *Superseded* by it (`meta.duplicate`: of, was, how), and the one
+  kept gains their sources. A copy on a DIFFERENT checklist row is left alone.
+* **Only suggested, never folded by PRISM**: scans whose sampled pages all match closely
+  (≥ 0.985 — different years' audited accounts share whole pages of boilerplate, so a
+  person confirms), and files with the same name and format but different content
+  (versions: which one is current?).
+
+**Tools → Duplicates** shows per company what was folded (each can be **Put back** — that
+pair is then never folded or suggested again) and what is **To check** (keep one and
+remove the others, or "They are different documents"). **Check now** reads one company's
+files at once instead of waiting for the background pass.
+
+Routes: `GET /v1/documents/duplicates/overview`, `GET /v1/documents/duplicates/company/{id}`,
+`POST /v1/documents/duplicates/check?entity_id=`, `POST /v1/documents/duplicates/keep`,
+`POST /v1/documents/duplicates/not-same`, `POST /v1/documents/{id}/unfold`. The older
+`GET /v1/documents/duplicates` (same-bytes groups, Admin / Management) remains.
 
 ## Set-up, once
 

@@ -9,6 +9,7 @@ import NewsRadar from './NewsRadar';
 import MailQueue from './MailQueue';
 import LedgerDialog from './LedgerDialog';
 import ProspectsDialog from './ProspectsDialog';
+import DuplicatesDialog from './DuplicatesDialog';
 
 /**
  * Tools — two cards, both of them real.
@@ -48,6 +49,7 @@ export default function ToolsPage() {
   const { user } = useAuth();
   const [ledger, setLedger] = useState(false);
   const [prospects, setProspects] = useState(false);
+  const [dups, setDups] = useState(false);
   const radarRef = useRef<HTMLDivElement>(null);
   const queueRef = useRef<HTMLDivElement>(null);
   // The Excel ledger is Admin-only in both directions — the server enforces it too, so
@@ -86,6 +88,9 @@ export default function ToolsPage() {
             sub="import market lists · export the universe"
             onClick={() => setProspects(true)} />
         )}
+        <ToolCard icon="🗂️" title="Duplicates"
+          sub="copies removed · scans to check"
+          onClick={() => setDups(true)} />
         <ToolCard icon="✉️" title="Mail review queue"
           sub="conversations waiting for a company"
           onClick={() => queueRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })} />
@@ -100,6 +105,7 @@ export default function ToolsPage() {
 
       <LedgerDialog open={ledger} onClose={() => setLedger(false)} />
       <ProspectsDialog open={prospects} onClose={() => setProspects(false)} />
+      <DuplicatesDialog open={dups} onClose={() => setDups(false)} />
     </>
   );
 }
