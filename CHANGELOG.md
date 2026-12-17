@@ -6,6 +6,21 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Duplicates: one copy without asking (release 403).** Files not read yet are never
+  put to a person as "same name, different content" — before reading, two exact copies
+  look different. Opening a company in Tools → Duplicates reads its files at once (about
+  20 seconds a round, with "N read, M to go"), so its exact copies are put away while you
+  watch. Same-name files with MOSTLY the same content (≥ 75 %, from a small sketch of
+  their cells or words) are settled by the date each file says it was last saved: the
+  newest is kept, the older ones put away as "An older version of …" (each can be put
+  back). Only what PRISM cannot settle is asked: no saved date, saved at the same moment,
+  too different, filed in two different folders, or different periods. The background
+  pass now claims files before reading them, so a file that stops the reader is tried
+  three times and then left ("could not be read") instead of holding everything up; it
+  logs `dedupe_started`, `dedupe_progress` and `dedupe_pass`. Every file is read again
+  once (fingerprint version 2). Inframat, for example: 30 exact copies and 6 older
+  versions put away; 7 questions left (5 look-alike scans, 2 real version choices).
+
 - **Documents explorer: four ways to look at a company's files** (Masters → Documents),
   like a desktop file manager — **Icons** (big folders, then big file icons), **List**
   (folders open in place with their files beneath, like a tree), **Columns** (folders ›

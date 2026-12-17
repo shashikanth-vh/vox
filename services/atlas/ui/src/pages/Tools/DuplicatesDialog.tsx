@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert, Box, Button, Chip, CircularProgress, Dialog, DialogContent, IconButton, InputAdornment,
   Paper, Radio, Snackbar, Stack, TextField, Tooltip, Typography, useMediaQuery, useTheme,
@@ -37,12 +37,14 @@ const day = (iso?: string | null) => {
   return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
 };
 const SOURCE: Record<string, string> = { email: 'E-mail', drive: 'Drive', upload: 'Uploaded' };
-const HOW: Record<string, string> = { content: 'same content', bytes: 'the same file', person: 'removed by a person' };
+const HOW: Record<string, string> = { content: 'Same content as', bytes: 'The same file as', person: 'Removed by a person, kept',
+  'older version': 'An older version of' };
 
 function Meta({ d }: { d: DupDoc }) {
   return (
     <Typography sx={{ fontSize: 11.8, color: tokens.muted }}>
-      {[where(d), size(d.size), day(d.at), d.sources.map((s) => SOURCE[s] || s).join(' + ')].filter(Boolean).join(' · ')}
+      {[where(d), size(d.size), d.modified ? `saved ${day(d.modified)}` : '', `filed ${day(d.at)}`,
+        d.sources.map((s) => SOURCE[s] || s).join(' + ')].filter(Boolean).join(' · ')}
       {d.repaired && <Box component="span" sx={{ color: tokens.ok, fontWeight: 600 }}> · repaired ({d.repaired})</Box>}
     </Typography>
   );
@@ -72,7 +74,7 @@ function GroupCard({ g, busy, onKeep, onNotSame, onError }: {
       </Typography>
       <Typography sx={{ fontSize: 12, color: tokens.muted, mb: 1 }}>
         {scan ? 'Every page PRISM compared matches. Open them to be sure, pick the one to keep.'
-          : 'Different versions of one file. Keep the current one — or say they are different documents.'}
+          : 'PRISM could not tell which is current (no saved date, or too different). Keep the current one — or say they are different documents.'}
       </Typography>
       <Stack spacing={0.5}>
         {g.documents.map((d) => (
@@ -92,6 +94,12 @@ function GroupCard({ g, busy, onKeep, onNotSame, onError }: {
             {scan && d.alike != null && (
               <Typography sx={{ fontSize: 11.5, color: tokens.muted, whiteSpace: 'nowrap', display: { xs: 'none', sm: 'block' } }}>
                 {Math.round(d.alike * 100)}% alike
+              </Typography>
+            )}
+            {!scan && d.similar != null && (
+              <Typography sx={{ fontSize: 11.5, color: tokens.muted, whiteSpace: 'nowrap', display: { xs: 'none', sm: 'block' } }}
+                title="How much of its content it shares with the suggested one">
+                {Math.round(d.similar * 100)}% the same
               </Typography>
             )}
             <OpenButton d={d} onError={onError} />
@@ -129,6 +137,30 @@ function CompanyPanel({ company, onChanged, onBack }: { company: DupCompany; onC
   };
   useEffect(() => { void load(); }, [company.entity_id]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Files not read yet cannot be compared: read them now, a batch at a time, while the
+  // company is open — exact copies are then put away and only real questions remain.
+  const [autoRead, setAutoRead] = useState<{ left: number; done: number } | null>(null);
+  const stop = useRef(false);
+  useEffect(() => () => { stop.current = true; }, []);
+  useEffect(() => {
+    if (loading || !reading || autoRead || busy) return;
+    stop.current = false;
+    void (async () => {
+      let left = reading; let done = 0;
+      setAutoRead({ left, done });
+      for (let round = 0; round < 60 && left > 0 && !stop.current; round += 1) {
+        const r = await duplicatesService.check(company.entity_id);
+        if (!r.ok) { setErr(r.error || 'Reading the files stopped.'); break; }
+        done += r.read || 0;
+        const before = left; left = r.stillReading || 0;
+        setAutoRead({ left, done });
+        if (!r.read && left >= before) break;          // nothing moved: do not spin
+      }
+      setAutoRead(null);
+      if (!stop.current) { await load(); onChanged(); }
+    })();
+  }, [loading, reading, company.entity_id]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const act = async (fn: () => Promise<{ ok: boolean; error?: string }>, done: string) => {
     setBusy(true);
     const r = await fn();
@@ -153,13 +185,19 @@ function CompanyPanel({ company, onChanged, onBack }: { company: DupCompany; onC
         <Box sx={{ flex: 1, minWidth: 0 }}>
           <Typography noWrap sx={{ fontSize: 16, fontWeight: 700 }}>{company.name}</Typography>
           <Typography sx={{ fontSize: 12, color: tokens.muted }}>
-            {company.code}{reading ? ` · PRISM is still reading ${reading} of its files` : ''}
+            {company.code}{reading && !autoRead ? ` · ${reading} of its files not read yet` : ''}
           </Typography>
         </Box>
         <Button size="small" variant="outlined" startIcon={busy ? <CircularProgress size={14} /> : <RefreshIcon />}
           disabled={busy} onClick={() => void checkNow()}>Check now</Button>
       </Stack>
       {err && <Alert severity="error" onClose={() => setErr(null)} sx={{ mb: 1.5 }}>{err}</Alert>}
+      {autoRead && (
+        <Alert severity="info" icon={<CircularProgress size={16} />} sx={{ mb: 1.5 }}>
+          Reading this company's files to find the copies — {autoRead.done} read, {autoRead.left} to go.
+          Exact copies are put away as soon as they are read.
+        </Alert>
+      )}
       {loading ? <CircularProgress size={22} /> : (
         <Stack spacing={2.5}>
           <Box>
@@ -181,10 +219,10 @@ function CompanyPanel({ company, onChanged, onBack }: { company: DupCompany; onC
           </Box>
           <Box>
             <Typography sx={{ fontSize: 12, fontWeight: 700, letterSpacing: '.05em', textTransform: 'uppercase', color: tokens.muted, mb: 0.5 }}>
-              Copies removed ({folded.length})
+              Copies and older versions put away ({folded.length})
             </Typography>
             <Typography sx={{ fontSize: 12, color: tokens.muted, mb: 1 }}>
-              Each said exactly the same as the copy kept. Nothing is deleted — put one back if it should stay.
+              Exact copies, and older versions of a file PRISM could date. Nothing is deleted — put one back if it should stay.
             </Typography>
             {folded.length === 0
               ? <Typography sx={{ fontSize: 13, color: tokens.muted }}>No copies removed.</Typography>
@@ -196,7 +234,7 @@ function CompanyPanel({ company, onChanged, onBack }: { company: DupCompany; onC
                         <Typography sx={{ fontSize: 13, fontWeight: 600, overflowWrap: 'anywhere' }}>{d.filename || d.title}</Typography>
                         <Meta d={d} />
                         <Typography noWrap sx={{ fontSize: 11.8 }}>
-                          {HOW[d.folded?.how || ''] || 'a copy'} as <b>{d.kept?.filename || d.kept?.title || 'the copy kept'}</b>
+                          {HOW[d.folded?.how || ''] || 'A copy of'} <b>{d.kept?.filename || d.kept?.title || 'the copy kept'}</b>
                           {d.kept ? <span style={{ color: tokens.muted }}> · {where(d.kept)}</span> : null}
                         </Typography>
                       </Box>

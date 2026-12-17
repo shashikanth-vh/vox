@@ -227,9 +227,10 @@ async def store_and_register(
         "checksum": hashlib.sha256(data).hexdigest(),
         "original_filename": filename, "notes": notes,
         "content_key": analysis.get("content_key"),
-        "scan_print": fingerprint.pack_scan(analysis.get("scan")),
+        "scan_print": fingerprint.pack_scan(analysis.get("prints")),
         "meta": {"fp_v": fingerprint.FINGERPRINT_VERSION,
-                 **({"repaired": analysis["repaired"]} if analysis.get("repaired") else {})},
+                 **({"repaired": analysis["repaired"]} if analysis.get("repaired") else {}),
+                 **({"file_modified": analysis["modified"]} if analysis.get("modified") else {})},
     }
 
     store = storage_mod.get_storage()

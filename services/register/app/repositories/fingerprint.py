@@ -28,7 +28,7 @@ import re
 import zipfile
 from typing import Any
 
-FINGERPRINT_VERSION = 1
+FINGERPRINT_VERSION = 2               # 2: + a similarity sketch and the file's own saved date
 MAX_BYTES = 80 * 1024 * 1024          # bigger files are left alone (no key, no print)
 MIN_TEXT = 30                         # characters of text a key needs (letters/digits)
 MIN_PDF_TEXT = 200                    # a PDF with less text than this is treated as a scan
@@ -260,12 +260,63 @@ def scan_alike(a: dict[str, Any] | None, b: dict[str, Any] | None) -> float | No
     return None if worst is None else round(worst, 3)
 
 
+# --------------------------------------------------------------------------- versions
+SKETCH = 64                           # the smallest SKETCH item hashes are kept
+
+
+def _sketch(items: Any) -> list[int] | None:
+    """A bottom-k sketch of a file's cells or word runs: two files' sketches estimate how
+    much of their content they share (see :func:`similarity`), without keeping it."""
+    hs: set[int] = set()
+    for it in items:
+        hs.add(int.from_bytes(hashlib.blake2b(it.encode("utf-8", "ignore"), digest_size=8).digest(), "big") >> 1)
+    return sorted(hs)[:SKETCH] if hs else None
+
+
+def _shingles(text: str, n: int = 4) -> list[str]:
+    words = text.split()[:60_000]
+    return [" ".join(words[i:i + n]) for i in range(max(1, len(words) - n + 1))]
+
+
+def similarity(a: list[int] | None, b: list[int] | None) -> float | None:
+    """How much of their content two files share, 0–1 (from their sketches)."""
+    if not a or not b:
+        return None
+    sa, sb = set(a), set(b)
+    union = sorted(sa | sb)[:SKETCH]
+    return round(sum(1 for h in union if h in sa and h in sb) / len(union), 3)
+
+
+_MODIFIED = re.compile(rb"<dcterms:modified[^>]*>([^<]+)</dcterms:modified>")
+
+
+def _ooxml_modified(data: bytes) -> str | None:
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        try:
+            m = _MODIFIED.search(z.read("docProps/core.xml"))
+        except KeyError:
+            return None
+    return m.group(1).decode().strip()[:25] if m else None
+
+
+def _pdf_modified(reader: Any) -> str | None:
+    try:
+        meta = reader.metadata
+        when = meta and (meta.modification_date or meta.creation_date)
+    except Exception:  # noqa: BLE001 - odd dates in odd PDFs
+        return None
+    return when.isoformat()[:25] if when else None
+
+
 # --------------------------------------------------------------------------- analyse
 def analyse(data: bytes, filename: str | None) -> dict[str, Any]:
-    """Everything above at once: ``{"data", "repaired", "content_key", "scan"}``.
+    """Everything above at once: ``{"data", "repaired", "content_key", "scan", "sig",
+    "modified", "prints"}`` — ``prints`` is what is stored (the scan's page pictures and
+    the sketch), ``modified`` the date the file itself says it was last saved.
 
     Never raises: a file PRISM cannot read is simply kept as it is, with no key."""
-    out: dict[str, Any] = {"data": data, "repaired": None, "content_key": None, "scan": None}
+    out: dict[str, Any] = {"data": data, "repaired": None, "content_key": None, "scan": None,
+                           "sig": None, "modified": None, "prints": None}
     if not data or len(data) > MAX_BYTES:
         return out
     fixed, how = repair(data)
@@ -274,34 +325,47 @@ def analyse(data: bytes, filename: str | None) -> dict[str, Any]:
     data = out["data"]
     fam = family(filename, data)
     try:
+        if fam in ("xlsx", "docx", "pptx"):
+            try:
+                out["modified"] = _ooxml_modified(data)
+            except Exception:  # noqa: BLE001 - no date: versions are then asked about
+                pass
         if fam == "xlsx":
             cells = _xlsx_cells(data)
             if len(cells) >= MIN_CELLS:
                 out["content_key"] = _key(fam, "\n".join(cells))
+                out["sig"] = _sketch(cells)
         elif fam == "xls":
             cells = _xls_cells(data)
             if len(cells) >= MIN_CELLS:
                 out["content_key"] = _key(fam, "\n".join(cells))
+                out["sig"] = _sketch(cells)
         elif fam in ("docx", "pptx"):
             raw, media = _docx_text(data) if fam == "docx" else _pptx_text(data)
             text = _norm(raw)
             if _enough(text):
                 out["content_key"] = _key(fam, text + media)
+                out["sig"] = _sketch(_shingles(text))
         elif fam == "txt":
             text = _norm(data.decode("utf-8", "ignore"))
             if _enough(text):
                 out["content_key"] = _key(fam, text)
+                out["sig"] = _sketch(_shingles(text))
         elif fam == "pdf":
             reader = _pdf_reader(data)
             if reader.is_encrypted:
                 return out                       # a password-protected statement: as it is
+            out["modified"] = _pdf_modified(reader)
             text = _norm(_pdf_text(reader))
             if _enough(text, MIN_PDF_TEXT):
                 out["content_key"] = _key(fam, text)
+                out["sig"] = _sketch(_shingles(text))
             else:
                 out["scan"] = _scan_print(reader)
     except Exception:  # noqa: BLE001 - unreadable: kept, compared by bytes only
         pass
+    prints = {**(out["scan"] or {}), **({"sig": out["sig"]} if out["sig"] else {})}
+    out["prints"] = prints or None
     return out
 
 

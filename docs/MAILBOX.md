@@ -543,6 +543,12 @@ Formats are never mixed: a Word file and its PDF are both kept.
   checklist row, then one in a proper folder, then a person's upload, then the earliest.
   The other copies become *Superseded* by it (`meta.duplicate`: of, was, how), and the one
   kept gains their sources. A copy on a DIFFERENT checklist row is left alone.
+* **Older versions (release 403)**: files with the same name and format whose content is
+  mostly the same (≥ 75 %) are dated by what each file says (Office "last saved", PDF
+  modified date): the newest is kept and the older ones are put away the same way
+  (`meta.duplicate.how = "older version"`). Not when there is no date, a tie, different
+  folders (other than the two "not sorted" ones) or different periods — those are asked.
+  Files not read yet are never asked about; opening a company reads its files at once.
 * **Only suggested, never folded by PRISM**: scans whose sampled pages all match closely
   (≥ 0.985 — different years' audited accounts share whole pages of boilerplate, so a
   person confirms), and files with the same name and format but different content

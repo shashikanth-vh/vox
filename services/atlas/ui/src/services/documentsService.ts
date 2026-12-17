@@ -479,7 +479,7 @@ export const explorerService = {
 export interface DupDoc {
   id: string; title: string; filename?: string | null; section?: string | null; row?: string | null;
   status: string; size?: number | null; at?: string | null; by?: string | null; sources: string[];
-  repaired?: string | null; content_type?: string | null; alike?: number | null;
+  repaired?: string | null; content_type?: string | null; alike?: number | null; similar?: number | null; modified?: string | null;
   folded?: { of: string; was?: string; by?: string; how?: string; at?: string };
   kept?: DupDoc | null;
 }

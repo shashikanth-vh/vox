@@ -103,35 +103,88 @@ async def pending_count(session: AsyncSession, tenant_id: uuid.UUID,
     return int((await session.execute(select(func.count()).select_from(Document).where(*conds))).scalar() or 0)
 
 
+def _read(d: Document) -> bool:
+    return int((d.meta or {}).get("fp_v") or 0) >= fingerprint.FINGERPRINT_VERSION
+
+
+async def read_one(session: AsyncSession, tenant_id: uuid.UUID, d: Document, *, actor: str = "PRISM") -> None:
+    """Read one document: repair it when damaged, and keep its fingerprint, sketch and
+    saved date."""
+    meta = dict(d.meta or {})
+    meta.pop("fp_claim", None)
+    blob = await _bytes_of(d)
+    if blob is None:
+        meta.update(fp_v=fingerprint.FINGERPRINT_VERSION, fp_note="no bytes on record")
+        meta.pop("fp_try", None)
+        d.meta = meta
+        return
+    a = await analyse_file(blob, d.original_filename or d.title)
+    try:
+        await _repair_in_place(session, tenant_id, d, a, meta, actor)
+    except Exception as exc:  # noqa: BLE001 - could not store the repaired copy: keep as is
+        meta["fp_note"] = f"repair not stored: {exc}"[:200]
+        a["content_key"] = None
+    d.content_key = a.get("content_key")
+    d.scan_print = fingerprint.pack_scan(a.get("prints"))
+    if a.get("modified"):
+        meta["file_modified"] = a["modified"]
+    meta["fp_v"] = fingerprint.FINGERPRINT_VERSION
+    meta.pop("fp_try", None)
+    if "fp_note" in meta and not str(meta["fp_note"]).startswith("repair not stored"):
+        meta.pop("fp_note", None)
+    d.meta = meta
+
+
 async def fingerprint_some(session: AsyncSession, tenant_id: uuid.UUID, *, limit: int = 20,
-                           entity_id: uuid.UUID | None = None, actor: str = "PRISM") -> int:
-    """Fingerprint (and, where damaged, repair) up to ``limit`` live documents."""
+                           entity_id: uuid.UUID | None = None, actor: str = "PRISM",
+                           budget_s: float | None = None) -> int:
+    """Read up to ``limit`` unread live documents (stopping early after ``budget_s``)."""
+    import time
+
     conds = [Document.tenant_id == tenant_id, *_live(), _pending()]
     if entity_id is not None:
         conds.append(Document.entity_id == entity_id)
     rows = (await session.execute(select(Document).where(*conds)
                                   .order_by(Document.created_at).limit(limit))).scalars().all()
+    started, n = time.monotonic(), 0
     for d in rows:
-        meta = dict(d.meta or {})
-        blob = await _bytes_of(d)
-        if blob is None:
-            meta.update(fp_v=fingerprint.FINGERPRINT_VERSION, fp_note="no bytes on record")
-            d.meta = meta
-            continue
-        a = await analyse_file(blob, d.original_filename or d.title)
-        try:
-            await _repair_in_place(session, tenant_id, d, a, meta, actor)
-        except Exception as exc:  # noqa: BLE001 - could not store the repaired copy: keep as is
-            meta["fp_note"] = f"repair not stored: {exc}"[:200]
-            a["content_key"] = None
-        d.content_key = a.get("content_key")
-        d.scan_print = fingerprint.pack_scan(a.get("scan"))
-        meta["fp_v"] = fingerprint.FINGERPRINT_VERSION
-        if "fp_note" in meta and not str(meta["fp_note"]).startswith("repair not stored"):
-            meta.pop("fp_note", None)
-        d.meta = meta
+        await read_one(session, tenant_id, d, actor=actor)
+        n += 1
+        if budget_s is not None and time.monotonic() - started > budget_s:
+            break
     await session.flush()
-    return len(rows)
+    return n
+
+
+CLAIM_MINUTES = 15
+MAX_TRIES = 3
+
+
+async def claim(session: AsyncSession, tenant_id: uuid.UUID, n: int = 10) -> list[uuid.UUID]:
+    """The background pass takes the next ``n`` unread documents, marking each as being
+    read (committed BEFORE it is read). A file that stops the reader — however it does —
+    is tried three times, then marked unreadable, so it never holds the rest up."""
+    from datetime import timedelta
+
+    now = datetime.now(UTC)
+    cutoff = (now - timedelta(minutes=CLAIM_MINUTES)).isoformat()
+    rows = (await session.execute(select(Document).options(_light()).where(
+        Document.tenant_id == tenant_id, *_live(), _pending(),
+        or_(~Document.meta.has_key("fp_claim"), Document.meta["fp_claim"].astext < cutoff))
+        .order_by(Document.created_at).limit(n))).scalars().all()
+    ids: list[uuid.UUID] = []
+    for d in rows:
+        m = dict(d.meta or {})
+        tries = int(m.get("fp_try") or 0) + 1
+        if tries > MAX_TRIES:
+            m.update(fp_v=fingerprint.FINGERPRINT_VERSION, fp_note="could not be read")
+            m.pop("fp_claim", None)
+        else:
+            m.update(fp_try=tries, fp_claim=now.isoformat())
+            ids.append(d.id)
+        d.meta = m
+    await session.flush()
+    return ids
 
 
 async def _repair_in_place(session: AsyncSession, tenant_id: uuid.UUID, d: Document,
@@ -245,6 +298,88 @@ async def fold_copies(session: AsyncSession, tenant_id: uuid.UUID, *,
     return folded
 
 
+VERSION_ALIKE = 0.75                  # an older version shares at least this much with the newest
+
+
+def _prints(d: Document) -> dict[str, Any]:
+    return fingerprint.unpack_scan(d.scan_print) or {}
+
+
+def _period(d: Document) -> tuple | None:
+    p = (d.meta or {}).get("period")
+    return (p.get("from"), p.get("to")) if isinstance(p, dict) and p.get("from") else None
+
+
+def version_groups(docs: list[Document]) -> list[list[Document]]:
+    """Live, READ documents of one company with the same name (without "(2)", "copy"…)
+    and format — and different content (same content is folded already)."""
+    groups: dict[tuple, list[Document]] = defaultdict(list)
+    for d in docs:
+        if not _read(d) or d.entity_id is None:
+            continue
+        nk = fingerprint.name_key(d.original_filename or d.title)
+        fam = fingerprint.family(d.original_filename or d.title, b"")
+        if nk and fam:
+            groups[(d.entity_id, nk, fam)].append(d)
+    return [g for g in groups.values() if len(g) > 1]
+
+
+def _older_version(keep: Document, d: Document) -> bool:
+    """May ``d`` be put away as an older version of ``keep`` without asking anyone?"""
+    if d.status == "Verified" or str(keep.id) in _not_same(d) or str(d.id) in _not_same(keep):
+        return False
+    if d.content_key and d.content_key == keep.content_key:
+        return False                          # the same: that is a copy, not a version
+    if not (d.section == keep.section or (d.section or "") in LOOSE or (keep.section or "") in LOOSE):
+        return False                          # filed in two different folders: ask
+    row = _row_of(d)
+    if row is not None and (row != _row_of(keep) or d.section != keep.section):
+        return False
+    pk, pd = _period(keep), _period(d)
+    if pk and pd and pk != pd:
+        return False                          # different months / years: different documents
+    sim = fingerprint.similarity(_prints(keep).get("sig"), _prints(d).get("sig"))
+    return sim is not None and sim >= VERSION_ALIKE
+
+
+async def fold_versions(session: AsyncSession, tenant_id: uuid.UUID, *,
+                        entity_id: uuid.UUID | None = None, actor: str = "PRISM") -> int:
+    """Same name, mostly the same content, and each file says when it was last saved:
+    the newest is kept and the older ones are put away (Superseded, each can be put back).
+    Anything less clear — no saved date, a tie, too different, different folders or
+    periods — is left for a person under "To check"."""
+    conds = [Document.tenant_id == tenant_id, *_live(), Document.entity_id.is_not(None)]
+    if entity_id is not None:
+        conds.append(Document.entity_id == entity_id)
+    docs = list((await session.execute(select(Document).options(_light()).where(*conds))).scalars().all())
+    folded = 0
+    for group in version_groups(docs):
+        dated = [d for d in group if (d.meta or {}).get("file_modified")]
+        if len(dated) != len(group):
+            continue
+        dated.sort(key=lambda d: d.meta["file_modified"], reverse=True)
+        gone: set[uuid.UUID] = set()
+        for i, keep in enumerate(dated):      # newest first: each keeps its own older versions
+            if keep.id in gone:
+                continue
+            for d in dated[i + 1:]:
+                if d.id in gone or d.meta["file_modified"] >= keep.meta["file_modified"]:
+                    continue                  # already put away, or saved at the same moment
+                if _older_version(keep, d):
+                    fold_one(session, tenant_id, keep, d, actor=actor, how="older version")
+                    gone.add(d.id)
+                    folded += 1
+    await session.flush()
+    return folded
+
+
+async def tidy(session: AsyncSession, tenant_id: uuid.UUID, *, entity_id: uuid.UUID | None = None,
+               actor: str = "PRISM") -> int:
+    """Both folds: exact copies, then older versions."""
+    return (await fold_copies(session, tenant_id, entity_id=entity_id, actor=actor)
+            + await fold_versions(session, tenant_id, entity_id=entity_id, actor=actor))
+
+
 async def unfold(session: AsyncSession, tenant_id: uuid.UUID, doc: Document, *, actor: str) -> Document:
     """Put a folded copy back as it was; the pair is remembered as NOT the same."""
     meta = dict(doc.meta or {})
@@ -284,7 +419,7 @@ def _brief(d: Document, extra: dict[str, Any] | None = None) -> dict[str, Any]:
             "row": _row_of(d), "status": d.status, "size": d.size_bytes,
             "at": (d.uploaded_at or d.created_at).isoformat() if (d.uploaded_at or d.created_at) else None,
             "by": d.uploaded_by, "sources": kinds or ["upload"], "repaired": meta.get("repaired"),
-            "content_type": d.content_type, **(extra or {})}
+            "content_type": d.content_type, "modified": meta.get("file_modified"), **(extra or {})}
 
 
 async def suggestions(session: AsyncSession, tenant_id: uuid.UUID, entity_id: uuid.UUID) -> list[dict[str, Any]]:
@@ -293,21 +428,16 @@ async def suggestions(session: AsyncSession, tenant_id: uuid.UUID, entity_id: uu
     by_id = {d.id: d for d in docs}
     pairs: list[tuple[str, uuid.UUID, uuid.UUID, float | None]] = []
     # 1. scans whose sampled pages all look alike
-    scans = [(d, fingerprint.unpack_scan(d.scan_print)) for d in docs if d.scan_print]
-    scans = [(d, p) for d, p in scans if p]
+    scans = [(d, _prints(d)) for d in docs if d.scan_print]
+    scans = [(d, p) for d, p in scans if p.get("p")]
     for i, (a, pa) in enumerate(scans):
         for b, pb in scans[i + 1:]:
             s = fingerprint.scan_alike(pa, pb)
             if s is not None and s >= fingerprint.SAME_SCAN:
                 pairs.append(("scan", a.id, b.id, s))
-    # 2. the same name and format, different content
-    names: dict[tuple[str, str], list[Document]] = defaultdict(list)
-    for d in docs:
-        nk = fingerprint.name_key(d.original_filename or d.title)
-        fam = fingerprint.family(d.original_filename or d.title, b"")
-        if nk and fam:
-            names[(nk, fam)].append(d)
-    for group in names.values():
+    # 2. the same name and format, different content — only once both are READ (before
+    # that, two exact copies would look "different") and not settled by their saved dates
+    for group in version_groups(docs):
         for i, a in enumerate(group):
             for b in group[i + 1:]:
                 if a.content_key and a.content_key == b.content_key:
@@ -347,11 +477,15 @@ async def suggestions(session: AsyncSession, tenant_id: uuid.UUID, entity_id: uu
             # the best scan: accepted / on a row / in a folder first, then the biggest file
             keep = max(members, key=lambda d: (_rank(d)[:4], d.size_bytes or 0))
         else:
-            keep = max(members, key=lambda d: (d.status == "Verified",
+            keep = max(members, key=lambda d: (d.status == "Verified", (d.meta or {}).get("file_modified") or "",
                                                (d.uploaded_at or d.created_at or datetime.min.replace(tzinfo=UTC))))
         members.sort(key=lambda d: (d.id != keep.id, d.title or ""))
+        kp = _prints(keep).get("sig")
         out.append({"kind": kind, "suggested_keep": str(keep.id),
-                    "documents": [_brief(d, {"alike": alike.get(d.id)}) for d in members]})
+                    "documents": [_brief(d, {"alike": alike.get(d.id),
+                                             "similar": None if d.id == keep.id or kind == "scan"
+                                             else fingerprint.similarity(kp, _prints(d).get("sig"))})
+                                  for d in members]})
     out.sort(key=lambda g: (g["kind"] != "scan", g["documents"][0]["title"] or ""))
     return out
 

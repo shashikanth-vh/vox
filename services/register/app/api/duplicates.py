@@ -60,15 +60,13 @@ async def duplicates_company(entity_id: uuid.UUID, ctx: RequestContext = Depends
 async def duplicates_check(entity_id: uuid.UUID = Query(...),
                            ctx: RequestContext = Depends(get_context)) -> Any:
     await _ensure_subject_scope(ctx, "upload_remove_documents", "Entity", entity_id)
-    read = 0
-    for _ in range(12):                       # at most ~300 files per click
-        n = await dedupe.fingerprint_some(ctx.session, ctx.tenant_id, limit=25, entity_id=entity_id)
-        read += n
-        if n < 25:
-            break
-    folded = await dedupe.fold_copies(ctx.session, ctx.tenant_id, entity_id=entity_id)
-    return {"read": read, "folded": folded,
-            "still_reading": await dedupe.pending_count(ctx.session, ctx.tenant_id, entity_id)}
+    # About 20 seconds of reading per call (well inside any proxy's timeout); the screen
+    # calls again while files remain, showing how many are left.
+    read = await dedupe.fingerprint_some(ctx.session, ctx.tenant_id, limit=400, entity_id=entity_id,
+                                         budget_s=20)
+    left = await dedupe.pending_count(ctx.session, ctx.tenant_id, entity_id)
+    folded = await dedupe.tidy(ctx.session, ctx.tenant_id, entity_id=entity_id)
+    return {"read": read, "folded": folded, "still_reading": left}
 
 
 async def _docs(ctx: RequestContext, ids: list[uuid.UUID], *, live: bool = True) -> list[Document]:

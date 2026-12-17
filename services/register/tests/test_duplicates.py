@@ -13,7 +13,9 @@ import base64
 import io
 import json
 import random
+import re
 import uuid
+import zipfile
 
 from httpx import AsyncClient
 from openpyxl import Workbook
@@ -25,7 +27,7 @@ XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 # ----------------------------------------------------------------------------- files
-def _xlsx(rows: list[list], *, author: str = "a") -> bytes:
+def _xlsx(rows: list[list], *, author: str = "a", saved: str = "2026-03-11T10:00:00") -> bytes:
     wb = Workbook()
     ws = wb.active
     for r in rows:
@@ -33,7 +35,15 @@ def _xlsx(rows: list[list], *, author: str = "a") -> bytes:
     wb.properties.creator = author          # different bytes, same cells
     buf = io.BytesIO()
     wb.save(buf)
-    return buf.getvalue()
+    # openpyxl stamps "now" as the last-saved date: put the file's own date in
+    src, out = zipfile.ZipFile(io.BytesIO(buf.getvalue())), io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for item in src.infolist():
+            data = src.read(item.filename)
+            if item.filename == "docProps/core.xml":
+                data = re.sub(rb"(<dcterms:modified[^>]*>)[^<]+", rb"\g<1>" + (saved + "Z").encode(), data)
+            z.writestr(item, data)
+    return out.getvalue()
 
 
 DEBT = [["Lender", "Facility", "Limit (Cr)"], ["HDFC Bank", "CC", 12.5], ["Yes Bank", "TL", 8]]
@@ -309,3 +319,84 @@ async def test_duplicates_follow_the_company_scope(client: AsyncClient):
     assert r.status_code == 403
     r = await client.get(f"/v1/documents/duplicates/company/{eid}", headers=analyst)
     assert r.status_code == 403
+
+
+# ----------------------------------------------------------------------------- versions (release 403)
+LONG = [["Lender", "Facility", "Limit"]] + [[f"Bank {i}", "CC", 10 + i] for i in range(20)]
+
+
+def test_the_sketch_says_how_much_two_versions_share():
+    a = fingerprint.analyse(_xlsx(LONG), "Debt.xlsx")
+    b = fingerprint.analyse(_xlsx([*LONG[:-1], ["Bank 19", "CC", 99]]), "Debt (2).xlsx")
+    c = fingerprint.analyse(_xlsx([["Something", "else", i] for i in range(20)]), "Debt (3).xlsx")
+    assert a["modified"].startswith("2026-03-11")
+    assert fingerprint.similarity(a["sig"], b["sig"]) > 0.85
+    assert fingerprint.similarity(a["sig"], c["sig"]) < 0.2
+
+
+async def test_unread_files_are_never_asked_about(client: AsyncClient):
+    eid = await _entity(client)
+    await _legacy(client, eid, _xlsx(DEBT, author="1"), "Password.xlsx", section="bank", slot="x_pw1")
+    await _legacy(client, eid, _xlsx(DEBT, author="2"), "Password.xlsx", section="From Drive", slot="x_pw2")
+    before = (await client.get(f"/v1/documents/duplicates/company/{eid}", headers=ADMIN)).json()
+    assert before["check"] == [] and before["still_reading"] == 2, "not read yet: nothing to ask"
+    r = (await client.post("/v1/documents/duplicates/check", params={"entity_id": eid}, headers=ADMIN)).json()
+    assert r["folded"] == 1 and r["still_reading"] == 0, "once read, the exact copy is put away"
+    after = (await client.get(f"/v1/documents/duplicates/company/{eid}", headers=ADMIN)).json()
+    assert after["check"] == [] and len(after["folded"]) == 1
+
+
+async def test_an_older_version_is_put_away_by_its_saved_date(client: AsyncClient):
+    eid = await _entity(client)
+    old = await _legacy(client, eid, _xlsx(LONG, saved="2026-03-01T09:00:00"), "Debt Profile.xlsx",
+                        section="bank", slot="x_v1")
+    new = await _legacy(client, eid, _xlsx([*LONG[:-1], ["Bank 19", "CC", 99]], saved="2026-03-20T09:00:00"),
+                        "Debt Profile (2).xlsx", section="From email", slot="x_v2")
+    other = await _legacy(client, eid, _xlsx([["Quite", "different", i] for i in range(20)], saved="2026-04-01T09:00:00"),
+                          "Debt Profile (3).xlsx", section="bank", slot="x_v3")
+    r = (await client.post("/v1/documents/duplicates/check", params={"entity_id": eid}, headers=ADMIN)).json()
+    assert r["folded"] == 1
+    docs = await _docs(client, eid)
+    assert docs[old]["status"] == "Superseded" and docs[old]["superseded_by"] == new
+    assert docs[old]["meta"]["duplicate"]["how"] == "older version"
+    assert docs[new]["status"] == docs[other]["status"] == "On File", "too different: a person decides"
+    check = (await client.get(f"/v1/documents/duplicates/company/{eid}", headers=ADMIN)).json()["check"]
+    assert {d["id"] for g in check for d in g["documents"]} == {new, other}
+    assert check[0]["suggested_keep"] == other, "the newest saved is suggested"
+    assert any(d.get("similar") is not None for d in check[0]["documents"])
+
+
+async def test_versions_saved_at_the_same_moment_or_in_other_folders_are_asked(client: AsyncClient):
+    eid = await _entity(client)
+    a = await _legacy(client, eid, _xlsx(LONG), "Stock.xlsx", section="monitor", slot="x_t1")
+    b = await _legacy(client, eid, _xlsx([*LONG[:-1], ["Bank 19", "CC", 5]]), "Stock (2).xlsx",
+                      section="monitor", slot="x_t2")
+    c = await _legacy(client, eid, _xlsx([*LONG[:-1], ["Bank 19", "CC", 6]], saved="2026-05-01T00:00:00"),
+                      "Stock (3).xlsx", section="fin", slot="x_t3")
+    r = (await client.post("/v1/documents/duplicates/check", params={"entity_id": eid}, headers=ADMIN)).json()
+    assert r["folded"] == 0
+    docs = await _docs(client, eid)
+    assert all(docs[i]["status"] == "On File" for i in (a, b, c))
+
+
+async def test_a_file_that_stops_the_reader_is_tried_three_times_then_left(client: AsyncClient, db_session):
+    from sqlalchemy import text
+
+    from app.repositories import dedupe
+
+    eid = await _entity(client)
+    did = await _legacy(client, eid, _xlsx(DEBT), "Hard.xlsx", section="bank", slot="x_h1")
+    tid = (await db_session.execute(text("SELECT tenant_id FROM entities WHERE id = :e"), {"e": eid})).scalar()
+    await db_session.execute(text("SELECT set_config('app.current_tenant', :t, true)"), {"t": str(tid)})
+    for _ in range(3):
+        ids = await dedupe.claim(db_session, tid, 500)
+        assert uuid.UUID(did) in ids
+        # the reader "stopped": the claim is never finished; make it look old
+        await db_session.execute(text(
+            "UPDATE documents SET meta = meta || jsonb_build_object('fp_claim', '2000-01-01T00:00:00+00:00') WHERE id = :i"),
+            {"i": did})
+    ids = await dedupe.claim(db_session, tid, 500)
+    assert uuid.UUID(did) not in ids
+    meta = (await db_session.execute(text("SELECT meta FROM documents WHERE id = :i"), {"i": did})).scalar()
+    assert meta["fp_note"] == "could not be read" and "fp_claim" not in meta
+    await db_session.rollback()
