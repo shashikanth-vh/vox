@@ -38,7 +38,7 @@ const day = (iso?: string | null) => {
 };
 const SOURCE: Record<string, string> = { email: 'E-mail', drive: 'Drive', upload: 'Uploaded' };
 const HOW: Record<string, string> = { content: 'Same content as', bytes: 'The same file as', person: 'Removed by a person, kept',
-  'older version': 'An older version of' };
+  'older version': 'An older version of', 'same scan': 'The same scan as' };
 
 function Meta({ d }: { d: DupDoc }) {
   return (
@@ -73,7 +73,7 @@ function GroupCard({ g, busy, onKeep, onNotSame, onError }: {
         {scan ? 'These scans look the same' : 'Same name, different content — which one is current?'}
       </Typography>
       <Typography sx={{ fontSize: 12, color: tokens.muted, mb: 1 }}>
-        {scan ? 'Every page PRISM compared matches. Open them to be sure, pick the one to keep.'
+        {scan ? 'The pages look alike, but not closely enough for PRISM to be sure (or it is a one-page form). Open them, pick the one to keep.'
           : 'PRISM could not tell which is current (no saved date, or too different). Keep the current one — or say they are different documents.'}
       </Typography>
       <Stack spacing={0.5}>
@@ -222,7 +222,7 @@ function CompanyPanel({ company, onChanged, onBack }: { company: DupCompany; onC
               Copies and older versions put away ({folded.length})
             </Typography>
             <Typography sx={{ fontSize: 12, color: tokens.muted, mb: 1 }}>
-              Exact copies, and older versions of a file PRISM could date. Nothing is deleted — put one back if it should stay.
+              Exact copies, the same scan saved twice, and older versions of a file PRISM could date. Nothing is deleted — put one back if it should stay.
             </Typography>
             {folded.length === 0
               ? <Typography sx={{ fontSize: 13, color: tokens.muted }}>No copies removed.</Typography>

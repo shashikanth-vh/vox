@@ -158,7 +158,7 @@ def test_content_key_ignores_bytes_but_not_format_or_content():
     assert p["content_key"].startswith("pdf:") and a["content_key"].startswith("xlsx:")
     # a scan has no text: no key, a page print instead
     s = fingerprint.analyse(_scan_pdf(1), "document (8).pdf")
-    assert s["content_key"] is None and s["scan"]["pages"] == 3
+    assert s["content_key"] is None and s["scan"]["pages"] == 3 and len(s["scan"]["picks"]) == 3
 
 
 def test_scan_likeness_tells_a_resaved_scan_from_another_one():
@@ -278,8 +278,9 @@ async def test_a_copy_on_another_checklist_row_is_left_alone(client: AsyncClient
     assert docs[a]["status"] == docs[b]["status"] == "On File"
 
 
-async def test_look_alike_scans_and_versions_are_only_suggested(client: AsyncClient):
+async def test_the_same_scan_saved_twice_is_kept_once_but_look_alikes_are_asked(client: AsyncClient):
     eid = await _entity(client)
+    # one 3-page scan saved twice (re-compressed for e-mail): every page matches
     big = await _legacy(client, eid, _scan_pdf(3, quality=95), "Balance Sheet FY25 (2).pdf",
                         section="fin", slot="x_s1", ctype="application/pdf")
     small = await _legacy(client, eid, _scan_pdf(3, quality=30), "document (8).pdf",
@@ -287,29 +288,35 @@ async def test_look_alike_scans_and_versions_are_only_suggested(client: AsyncCli
                           meta={"sources": [{"kind": "drive", "label": "Drive: x"}]})
     other_year = await _legacy(client, eid, _scan_pdf(4), "Balance Sheet FY24.pdf",
                                section="fin", slot="x_s3", ctype="application/pdf")
+    # a one-page scan saved twice under different names: forms look alike — asked
+    f1 = await _legacy(client, eid, _scan_pdf(9, quality=95, pages=1), "PAN card.pdf",
+                       section="kyc", slot="x_f1", ctype="application/pdf")
+    f2 = await _legacy(client, eid, _scan_pdf(9, quality=40, pages=1), "scan_0042.pdf",
+                       section="kyc", slot="x_f2", ctype="application/pdf")
     v1 = await _legacy(client, eid, _xlsx(DEBT), "Property Details.xlsx", section="proj", slot="x_p1")
     v2 = await _legacy(client, eid, _xlsx([*DEBT, ["Axis", "TL", 3]]), "Property Details (2).xlsx",
                        section="proj", slot="x_p2")
     r = await client.post("/v1/documents/duplicates/check", params={"entity_id": eid}, headers=ADMIN)
-    assert r.json()["folded"] == 0, "scans and versions are never folded on their own"
+    assert r.json()["folded"] == 1, "only the same multi-page scan is kept once on its own"
+    docs = await _docs(client, eid)
+    assert docs[small]["status"] == "Superseded" and docs[small]["superseded_by"] == big
+    assert docs[small]["meta"]["duplicate"]["how"] == "same scan"
+    assert docs[other_year]["status"] == "On File"
 
     check = (await client.get(f"/v1/documents/duplicates/company/{eid}", headers=ADMIN)).json()["check"]
     by_kind = {g["kind"]: g for g in check}
-    assert {d["id"] for d in by_kind["scan"]["documents"]} == {big, small}
-    assert by_kind["scan"]["suggested_keep"] == big
-    assert other_year not in {d["id"] for g in check for d in g["documents"]}
-    assert {d["id"] for d in by_kind["version"]["documents"]} == {v1, v2}
+    assert {d["id"] for d in by_kind["scan"]["documents"]} == {f1, f2}
+    assert {d["id"] for d in by_kind["version"]["documents"]} == {v1, v2}, "saved at the same moment: asked"
 
-    # the person's answers: keep the better scan; the versions are different
-    r = await client.post("/v1/documents/duplicates/keep", headers=ADMIN,
-                          json={"keep": big, "remove": [small]})
+    # the person's answers: keep one form; the versions are different
+    r = await client.post("/v1/documents/duplicates/keep", headers=ADMIN, json={"keep": f1, "remove": [f2]})
     assert r.status_code == 200, r.text
     r = await client.post("/v1/documents/duplicates/not-same", headers=ADMIN, json={"ids": [v1, v2]})
     assert r.status_code == 200, r.text
     after = (await client.get(f"/v1/documents/duplicates/company/{eid}", headers=ADMIN)).json()
     assert after["check"] == []
-    assert [f["id"] for f in after["folded"]] == [small]
-    assert after["folded"][0]["folded"]["how"] == "person"
+    assert {f["id"] for f in after["folded"]} == {small, f2}
+    assert next(f for f in after["folded"] if f["id"] == f2)["folded"]["how"] == "person"
 
 
 async def test_duplicates_follow_the_company_scope(client: AsyncClient):

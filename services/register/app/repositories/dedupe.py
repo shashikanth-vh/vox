@@ -373,10 +373,74 @@ async def fold_versions(session: AsyncSession, tenant_id: uuid.UUID, *,
     return folded
 
 
+def _same_scan(a: Document, pa: dict[str, Any], b: Document, pb: dict[str, Any]) -> bool:
+    """One scan saved twice (re-compressed for e-mail, downloaded again): the same number
+    of pages and EVERY sampled page (up to 16) a near-perfect match. One- and two-page
+    scans must also share a name — forms of one template (a PAN card, a certificate) look
+    alike page for page."""
+    s = fingerprint.scan_alike(pa, pb)
+    if s is None or s < fingerprint.SAME_SCAN_AUTO:
+        return False
+    if int(pa.get("pages") or 0) >= 3:
+        return True
+    na = fingerprint.name_key(a.original_filename or a.title)
+    return bool(na) and na == fingerprint.name_key(b.original_filename or b.title)
+
+
+async def fold_scans(session: AsyncSession, tenant_id: uuid.UUID, *,
+                     entity_id: uuid.UUID | None = None, actor: str = "PRISM") -> int:
+    """The same scan kept once: the best placed copy stays (accepted, on a row, in a
+    folder, a person's), then the best quality (the larger file); the others are put
+    away as "The same scan as …" (each can be put back)."""
+    conds = [Document.tenant_id == tenant_id, *_live(), Document.entity_id.is_not(None),
+             Document.scan_print.is_not(None)]
+    if entity_id is not None:
+        conds.append(Document.entity_id == entity_id)
+    docs = (await session.execute(select(Document).options(_light()).where(*conds))).scalars().all()
+    by_company: dict[uuid.UUID, list[tuple[Document, dict[str, Any]]]] = defaultdict(list)
+    for d in docs:
+        p = _prints(d)
+        if p.get("p"):
+            by_company[d.entity_id].append((d, p))
+    folded = 0
+    for scans in by_company.values():
+        parent: dict[uuid.UUID, uuid.UUID] = {}
+
+        def find(x: uuid.UUID) -> uuid.UUID:
+            while parent.get(x, x) != x:
+                x = parent[x]
+            return x
+
+        for i, (a, pa) in enumerate(scans):
+            for b, pb in scans[i + 1:]:
+                if str(b.id) in _not_same(a) or str(a.id) in _not_same(b):
+                    continue
+                if _same_scan(a, pa, b, pb):
+                    parent[find(a.id)] = find(b.id)
+        groups: dict[uuid.UUID, list[Document]] = defaultdict(list)
+        for d, _ in scans:
+            groups[find(d.id)].append(d)
+        for members in groups.values():
+            if len(members) < 2:
+                continue
+            keep = max(members, key=lambda d: (_rank(d)[:4], d.size_bytes or 0))
+            for d in members:
+                if d.id == keep.id:
+                    continue
+                row = _row_of(d)
+                if row is not None and (row != _row_of(keep) or d.section != keep.section):
+                    continue
+                fold_one(session, tenant_id, keep, d, actor=actor, how="same scan")
+                folded += 1
+    await session.flush()
+    return folded
+
+
 async def tidy(session: AsyncSession, tenant_id: uuid.UUID, *, entity_id: uuid.UUID | None = None,
                actor: str = "PRISM") -> int:
-    """Both folds: exact copies, then older versions."""
+    """All folds: exact copies, the same scan saved twice, then older versions."""
     return (await fold_copies(session, tenant_id, entity_id=entity_id, actor=actor)
+            + await fold_scans(session, tenant_id, entity_id=entity_id, actor=actor)
             + await fold_versions(session, tenant_id, entity_id=entity_id, actor=actor))
 
 

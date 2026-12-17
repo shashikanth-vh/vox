@@ -28,7 +28,7 @@ import re
 import zipfile
 from typing import Any
 
-FINGERPRINT_VERSION = 2               # 2: + a similarity sketch and the file's own saved date
+FINGERPRINT_VERSION = 3               # 2: + sketch and saved date; 3: 16 pages of a scan
 MAX_BYTES = 80 * 1024 * 1024          # bigger files are left alone (no key, no print)
 MIN_TEXT = 30                         # characters of text a key needs (letters/digits)
 MIN_PDF_TEXT = 200                    # a PDF with less text than this is treated as a scan
@@ -36,8 +36,9 @@ MIN_CELLS = 2                         # filled cells a workbook needs
 MAX_CELLS = 400_000
 MAX_PAGES = 400
 SCAN_W, SCAN_H = 24, 32               # the picture kept of each sampled page
-SCAN_PAGES = 8                        # pages sampled from a scan (first and last included)
-SAME_SCAN = 0.985                     # every sampled page at least this alike
+SCAN_PAGES = 16                       # pages sampled from a scan (first and last included)
+SAME_SCAN = 0.985                     # every sampled page at least this alike: suggested
+SAME_SCAN_AUTO = 0.99                 # …and at least this: the same scan, kept once (see dedupe)
 
 
 # --------------------------------------------------------------------------- repair

@@ -6,6 +6,16 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Duplicates: the same scan is kept once (release 404).** A scanned PDF has no text, so
+  PRISM compares pictures of its pages — now up to 16 of them. When the page count is
+  the same and EVERY sampled page matches at 99 % or more, it is one scan saved twice
+  (re-compressed for e-mail, downloaded again): the best placed, then best quality
+  (larger) copy is kept and the others are put away as "The same scan as …" (each can be
+  put back). One- and two-page scans must also share a name, since forms of one template
+  (PAN cards, certificates) look alike. Size never decides. Inframat: all 5 scan groups
+  settle on their own (two people's PAN cards, 96 % alike, are left alone); 2 questions
+  remain. Every file is read again once (fingerprint version 3).
+
 - **Duplicates: one copy without asking (release 403).** Files not read yet are never
   put to a person as "same name, different content" — before reading, two exact copies
   look different. Opening a company in Tools → Duplicates reads its files at once (about
