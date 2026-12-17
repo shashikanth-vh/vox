@@ -6,6 +6,14 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Documents explorer: four ways to look at a company's files** (Masters → Documents),
+  like a desktop file manager — **Icons** (big folders, then big file icons), **List**
+  (folders open in place with their files beneath, like a tree), **Columns** (folders ›
+  files › a preview of the file with its details, Open and Download) and **Gallery** (one
+  file large — PDFs, images, text — with every other file in a strip below; ← → to move).
+  The switch sits beside Data Register / Download all and also applies to search results;
+  the choice is remembered on that browser. On a phone, Columns is not offered.
+
 - **Duplicates by content (release 401).** The same document mailed by one person and put
   in Drive by another, downloaded again as "(2)", or re-saved is now one document: the
   register fingerprints what a file says (Excel cells, Word/PowerPoint text and pictures,

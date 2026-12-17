@@ -1,8 +1,17 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert, Box, Breadcrumbs, Button, Chip, Drawer, FormControlLabel, IconButton, InputAdornment, Link,
-  MenuItem, Paper, Snackbar, Stack, Switch, TextField, Tooltip, Typography,
+  MenuItem, Paper, Snackbar, Stack, Switch, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography,
+  useMediaQuery, useTheme,
 } from '@mui/material';
+import GridViewIcon from '@mui/icons-material/GridView';
+import ViewListIcon from '@mui/icons-material/ViewList';
+import ViewColumnIcon from '@mui/icons-material/ViewColumn';
+import ViewCarouselIcon from '@mui/icons-material/ViewCarousel';
+import ChevronRightIcon from '@mui/icons-material/ChevronRight';
+import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
+import KeyboardArrowLeftIcon from '@mui/icons-material/KeyboardArrowLeft';
+import KeyboardArrowRightIcon from '@mui/icons-material/KeyboardArrowRight';
 import SearchIcon from '@mui/icons-material/Search';
 import CloseIcon from '@mui/icons-material/Close';
 import FolderIcon from '@mui/icons-material/Folder';
@@ -50,7 +59,7 @@ const monthName = (ym: string) => {
 const periodText = (p?: { from: string; to: string }) =>
   !p ? '' : p.from === p.to ? monthName(p.from) : `${monthName(p.from)} – ${monthName(p.to)}`;
 
-function FileBadge({ name }: { name: string }) {
+function FileBadge({ name, px = 30 }: { name: string; px?: number }) {
   const ext = (name.split('.').pop() || '').toLowerCase();
   const [label, color] = ext === 'pdf' ? ['PDF', '#D93025']
     : ['xls', 'xlsx', 'xlsm', 'csv'].includes(ext) ? ['X', '#1D7044']
@@ -59,8 +68,9 @@ function FileBadge({ name }: { name: string }) {
           : ['png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'tif', 'tiff'].includes(ext) ? ['IMG', '#7A4FC4']
             : ['zip', 'rar', '7z'].includes(ext) ? ['ZIP', tokens.am] : ['FILE', tokens.muted];
   return (
-    <Box aria-hidden sx={{ width: 30, height: 30, borderRadius: 1, flexShrink: 0, display: 'flex', alignItems: 'center',
-      justifyContent: 'center', bgcolor: color, color: '#fff', fontSize: label.length > 2 ? 8.5 : 12, fontWeight: 800 }}>{label}</Box>
+    <Box aria-hidden sx={{ width: px, height: px, borderRadius: px > 40 ? 2 : 1, flexShrink: 0, display: 'flex', alignItems: 'center',
+      justifyContent: 'center', bgcolor: color, color: '#fff', fontWeight: 800,
+      fontSize: (label.length > 2 ? 8.5 : 12) * (px / 30) }}>{label}</Box>
   );
 }
 
@@ -151,17 +161,15 @@ function FileTable({ files, withCompany, onOpen, onDownload }: {
   );
 }
 
-/** The preview pane: the file in place where the browser can show it, its details beside. */
-function PreviewDrawer({ file, onClose, onDownload, onOpenRegister }: {
-  file: ExplorerFile | null; onClose: () => void; onDownload: (f: ExplorerFile) => void; onOpenRegister: (f: ExplorerFile) => void;
-}) {
+/** A file's bytes as a page-local URL while it is shown (revoked when it is not). */
+function usePreview(file: ExplorerFile | null) {
   const [pv, setPv] = useState<Preview | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   useEffect(() => {
     let alive = true;
     let url = '';
-    setPv(null); setErr(null);
+    setPv(null); setErr(null); setLoading(false);
     if (!file) return undefined;
     setLoading(true);
     void explorerService.preview(file).then((r) => {
@@ -171,6 +179,41 @@ function PreviewDrawer({ file, onClose, onDownload, onOpenRegister }: {
     });
     return () => { alive = false; if (url) URL.revokeObjectURL(url); };
   }, [file]);
+  return { pv, err, loading };
+}
+
+/** The file itself, as large as the box allows: PDF, image or text; otherwise a download. */
+function PreviewBody({ file, pv, err, loading, onDownload, minHeight = 480 }: {
+  file: ExplorerFile; pv: Preview | null; err: string | null; loading: boolean; onDownload: (f: ExplorerFile) => void; minHeight?: number;
+}) {
+  const e = file.entry;
+  return (
+    <>
+      {loading && <Typography sx={{ m: 'auto', fontSize: 13, color: tokens.muted }}>Opening…</Typography>}
+      {err && <Alert severity="error" sx={{ m: 'auto', fontSize: 12.5 }}>{err}</Alert>}
+      {pv?.kind === 'pdf' && <iframe title={e.name} src={pv.url} style={{ border: 0, width: '100%', height: '100%', minHeight }} />}
+      {pv?.kind === 'image' && <Box component="img" src={pv.url} alt={e.name} sx={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', m: 'auto' }} />}
+      {pv?.kind === 'text' && (
+        <Box component="pre" sx={{ m: 0, p: 2, width: '100%', bgcolor: '#fff', fontSize: 12.5, whiteSpace: 'pre-wrap', overflow: 'auto' }}>
+          {pv.text ?? 'Too large to show here — download it.'}
+        </Box>
+      )}
+      {pv?.kind === 'none' && (
+        <Stack spacing={1} alignItems="center" sx={{ m: 'auto', p: 3, textAlign: 'center' }}>
+          <FileBadge name={e.name} px={64} />
+          <Typography sx={{ fontSize: 13.5 }}>This kind of file cannot be shown in the browser.</Typography>
+          <Button variant="contained" size="small" startIcon={<DownloadIcon />} onClick={() => onDownload(file)}>Download to open it</Button>
+        </Stack>
+      )}
+    </>
+  );
+}
+
+/** The preview pane: the file in place where the browser can show it, its details beside. */
+function PreviewDrawer({ file, onClose, onDownload, onOpenRegister }: {
+  file: ExplorerFile | null; onClose: () => void; onDownload: (f: ExplorerFile) => void; onOpenRegister: (f: ExplorerFile) => void;
+}) {
+  const { pv, err, loading } = usePreview(file);
   const e = file?.entry;
   const sources = (e?.sources || []).filter((s) => s.kind === 'email' || s.kind === 'drive');
   return (
@@ -194,22 +237,7 @@ function PreviewDrawer({ file, onClose, onDownload, onOpenRegister }: {
           </Stack>
           <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 280px' }, flex: 1, minHeight: 0 }}>
             <Box sx={{ bgcolor: '#E9ECEE', minHeight: 320, display: 'flex', alignItems: 'stretch', justifyContent: 'center', overflow: 'auto' }}>
-              {loading && <Typography sx={{ m: 'auto', fontSize: 13, color: tokens.muted }}>Opening…</Typography>}
-              {err && <Alert severity="error" sx={{ m: 'auto', fontSize: 12.5 }}>{err}</Alert>}
-              {pv?.kind === 'pdf' && <iframe title={e.name} src={pv.url} style={{ border: 0, width: '100%', height: '100%', minHeight: 480 }} />}
-              {pv?.kind === 'image' && <Box component="img" src={pv.url} alt={e.name} sx={{ maxWidth: '100%', objectFit: 'contain', m: 'auto' }} />}
-              {pv?.kind === 'text' && (
-                <Box component="pre" sx={{ m: 0, p: 2, width: '100%', bgcolor: '#fff', fontSize: 12.5, whiteSpace: 'pre-wrap', overflow: 'auto' }}>
-                  {pv.text ?? 'Too large to show here — download it.'}
-                </Box>
-              )}
-              {pv?.kind === 'none' && (
-                <Stack spacing={1} alignItems="center" sx={{ m: 'auto', p: 3, textAlign: 'center' }}>
-                  <FileBadge name={e.name} />
-                  <Typography sx={{ fontSize: 13.5 }}>This kind of file cannot be shown in the browser.</Typography>
-                  <Button variant="contained" size="small" startIcon={<DownloadIcon />} onClick={() => onDownload(file)}>Download to open it</Button>
-                </Stack>
-              )}
+              <PreviewBody file={file} pv={pv} err={err} loading={loading} onDownload={onDownload} />
             </Box>
             <Box sx={{ p: 2, borderLeft: { md: `1px solid ${tokens.line}` }, overflow: 'auto' }}>
               <Stack spacing={1.25}>
@@ -246,6 +274,260 @@ function PreviewDrawer({ file, onClose, onDownload, onOpenRegister }: {
   );
 }
 
+/* ------------------------------------------------------------------ views (Dec 2026)
+ * Like a desktop file manager: Icons, List (folders open in place), Columns (folders ›
+ * files › the file) and Gallery (one file large, the rest in a strip). The choice is
+ * remembered on this browser. */
+type View = 'icons' | 'list' | 'columns' | 'gallery';
+const VIEW_KEY = 'prism.explorer.view';
+const readView = (): View => {
+  try { const v = localStorage.getItem(VIEW_KEY); return v === 'list' || v === 'columns' || v === 'gallery' ? v : 'icons'; }
+  catch { return 'icons'; }
+};
+type Tile = { k: string; t: string };
+type Counts = Record<string, { n: number; review: number }>;
+const newestFirst = (a: ExplorerFile, b: ExplorerFile) => b.uploadedAt.localeCompare(a.uploadedAt);
+const folderColor = (k: string, empty: boolean) => (empty ? tokens.muted : UNSORTED.some((u) => u.k === k) ? tokens.am : '#E0A82E');
+
+function ViewSwitch({ view, onChange, columns = true }: { view: View; onChange: (v: View) => void; columns?: boolean }) {
+  const opts: [View, string, JSX.Element][] = [
+    ['icons', 'Icons', <GridViewIcon fontSize="small" />], ['list', 'List', <ViewListIcon fontSize="small" />],
+    ...(columns ? [['columns', 'Columns', <ViewColumnIcon fontSize="small" />] as [View, string, JSX.Element]] : []),
+    ['gallery', 'Gallery', <ViewCarouselIcon fontSize="small" />]];
+  return (
+    <ToggleButtonGroup size="small" exclusive value={view} onChange={(_, v) => { if (v) onChange(v); }} aria-label="View">
+      {opts.map(([v, label, icon]) => (
+        <Tooltip key={v} title={`${label} view`}><ToggleButton value={v} aria-label={`${label} view`} sx={{ px: 1.1, py: 0.5 }}>{icon}</ToggleButton></Tooltip>
+      ))}
+    </ToggleButtonGroup>
+  );
+}
+
+const tileSx = { p: 1.25, borderRadius: 2, textAlign: 'center' as const, cursor: 'pointer', border: '1px solid transparent',
+  '&:hover, &:focus-visible': { bgcolor: '#F0F7F6', borderColor: tokens.line, outline: 'none' } };
+
+/** Icons: big folders at the top of a company, big file icons inside a folder. */
+function IconsView({ tiles, counts, files, withCompany, onFolder, onOpen }: {
+  tiles?: Tile[]; counts?: Counts; files?: ExplorerFile[]; withCompany?: boolean; onFolder?: (k: string) => void; onOpen: (f: ExplorerFile) => void;
+}) {
+  return (
+    <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(132px, 1fr))', gap: 1 }}>
+      {tiles?.map((t) => {
+        const x = counts?.[t.k]; const empty = !x?.n;
+        return (
+          <Box key={t.k} role="button" tabIndex={empty ? -1 : 0} aria-disabled={empty}
+            onClick={() => { if (!empty) onFolder?.(t.k); }} onKeyDown={(e) => { if (e.key === 'Enter' && !empty) onFolder?.(t.k); }}
+            sx={{ ...tileSx, opacity: empty ? 0.45 : 1, cursor: empty ? 'default' : 'pointer' }}>
+            <FolderIcon sx={{ fontSize: 64, color: folderColor(t.k, empty) }} />
+            <Typography sx={{ fontSize: 12.5, fontWeight: 600, lineHeight: 1.25 }}>{t.t}</Typography>
+            <Typography sx={{ fontSize: 11, color: tokens.muted }}>
+              {empty ? 'Empty' : `${x.n} file${x.n === 1 ? '' : 's'}`}
+              {x?.review ? <span style={{ color: '#8A5D0F', fontWeight: 700 }}> · {x.review} to review</span> : null}
+            </Typography>
+          </Box>
+        );
+      })}
+      {files?.map((f) => (
+        <Box key={f.id} role="button" tabIndex={0} onClick={() => onOpen(f)} onKeyDown={(e) => { if (e.key === 'Enter') onOpen(f); }}
+          title={f.entry.name} sx={tileSx}>
+          <Box sx={{ display: 'flex', justifyContent: 'center', position: 'relative', mb: 0.75 }}>
+            <FileBadge name={f.entry.name} px={56} />
+            {needsReview(f.entry) && <Box title="Needs review" sx={{ position: 'absolute', top: -2, right: 'calc(50% - 34px)', width: 10, height: 10,
+              borderRadius: '50%', bgcolor: '#E0A82E', border: '2px solid #fff' }} />}
+          </Box>
+          <Typography sx={{ fontSize: 12, fontWeight: 600, lineHeight: 1.25, overflowWrap: 'anywhere',
+            display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{f.entry.name}</Typography>
+          <Typography noWrap sx={{ fontSize: 11, color: tokens.muted }}>
+            {withCompany ? f.company : [size(f.entry.size), day(f.uploadedAt)].filter(Boolean).join(' · ')}
+          </Typography>
+        </Box>
+      ))}
+    </Box>
+  );
+}
+
+const LIST_COLS = 'minmax(0,2.6fr) minmax(0,1.5fr) 90px 120px 150px 40px';
+
+/** List: every folder as a row that opens in place, its files beneath — no page change. */
+function TreeView({ tiles, counts, files, onOpen, onDownload }: {
+  tiles: Tile[]; counts: Counts; files: ExplorerFile[]; onOpen: (f: ExplorerFile) => void; onDownload: (f: ExplorerFile) => void;
+}) {
+  const [openK, setOpenK] = useState<Set<string>>(new Set());
+  const toggle = (k: string) => setOpenK((o) => { const n = new Set(o); if (n.has(k)) n.delete(k); else n.add(k); return n; });
+  const head = (t: string) => <Typography sx={{ fontSize: 11.5, fontWeight: 700, color: tokens.muted, textTransform: 'uppercase', letterSpacing: '.04em' }}>{t}</Typography>;
+  return (
+    <Paper variant="outlined" sx={{ borderRadius: 2, overflow: 'hidden' }}>
+      <Box sx={{ display: { xs: 'none', md: 'grid' }, gridTemplateColumns: LIST_COLS, gap: 1.5, px: 1.5, py: 1, bgcolor: tokens.paper }}>
+        {head('Name')}{head('Checklist row')}{head('Size')}{head('Added')}{head('Status')}<span />
+      </Box>
+      {tiles.map((t) => {
+        const x = counts[t.k]; const empty = !x?.n; const isOpen = openK.has(t.k);
+        const inside = isOpen ? files.filter((f) => f.section === t.k).sort(newestFirst) : [];
+        return (
+          <Box key={t.k}>
+            <Box role="button" tabIndex={empty ? -1 : 0} aria-expanded={isOpen} onClick={() => { if (!empty) toggle(t.k); }}
+              onKeyDown={(e) => { if (e.key === 'Enter' && !empty) toggle(t.k); }}
+              sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: LIST_COLS }, gap: 1.5, px: 1.5, py: 0.75, alignItems: 'center',
+                borderTop: `1px solid ${tokens.line}`, cursor: empty ? 'default' : 'pointer', opacity: empty ? 0.5 : 1,
+                bgcolor: isOpen ? '#E3F2EE' : 'transparent', '&:hover': empty ? {} : { bgcolor: isOpen ? '#E3F2EE' : '#F0F7F6' } }}>
+              <Stack direction="row" spacing={0.5} alignItems="center" sx={{ minWidth: 0 }}>
+                {empty ? <Box sx={{ width: 20 }} /> : isOpen ? <ExpandMoreIcon fontSize="small" /> : <ChevronRightIcon fontSize="small" />}
+                <FolderIcon sx={{ color: folderColor(t.k, empty) }} />
+                <Typography noWrap sx={{ fontSize: 13.5, fontWeight: 600 }}>{t.t}</Typography>
+              </Stack>
+              <Typography sx={{ fontSize: 12.5, color: tokens.muted, display: { xs: 'none', md: 'block' } }}>
+                {empty ? 'Empty' : `${x.n} file${x.n === 1 ? '' : 's'}`}
+              </Typography>
+              <span /><span />
+              <Typography sx={{ fontSize: 12, color: '#8A5D0F', fontWeight: 700, display: { xs: 'none', md: 'block' } }}>{x?.review ? `${x.review} to review` : ''}</Typography>
+              <span />
+            </Box>
+            {inside.map((f) => (
+              <Box key={f.id} role="button" tabIndex={0} onClick={() => onOpen(f)} onKeyDown={(e) => { if (e.key === 'Enter') onOpen(f); }}
+                sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 40px', md: LIST_COLS }, gap: 1.5, pl: 6.5, pr: 1.5, py: 0.6, alignItems: 'center',
+                  borderTop: `1px solid ${tokens.line}`, cursor: 'pointer', '&:hover, &:focus-visible': { bgcolor: '#F0F7F6', outline: 'none' } }}>
+                <Stack direction="row" spacing={1} alignItems="center" sx={{ minWidth: 0 }}>
+                  <FileBadge name={f.entry.name} px={22} />
+                  <Typography noWrap sx={{ fontSize: 13 }} title={f.entry.name}>{f.entry.name}</Typography>
+                </Stack>
+                <Typography noWrap sx={{ fontSize: 12.5, display: { xs: 'none', md: 'block' } }}>
+                  {rowTitle(f.section, f.row) || <span style={{ color: tokens.muted }}>In the folder</span>}
+                </Typography>
+                <Typography sx={{ fontSize: 12.5, display: { xs: 'none', md: 'block' } }}>{size(f.entry.size)}</Typography>
+                <Typography sx={{ fontSize: 12.5, display: { xs: 'none', md: 'block' } }}>{day(f.uploadedAt)}</Typography>
+                <Box sx={{ display: { xs: 'none', md: 'block' } }}><Status f={f} /></Box>
+                <IconButton size="small" aria-label={`Download ${f.entry.name}`} onClick={(e) => { e.stopPropagation(); onDownload(f); }}>
+                  <DownloadIcon fontSize="small" />
+                </IconButton>
+              </Box>
+            ))}
+          </Box>
+        );
+      })}
+    </Paper>
+  );
+}
+
+/** Columns: folders › the folder's files › the file (a preview and its details). */
+function ColumnsView({ tiles, counts, files, folder, onFolder, onOpen, onDownload }: {
+  tiles: Tile[]; counts: Counts; files: ExplorerFile[]; folder: string | null; onFolder: (k: string) => void;
+  onOpen: (f: ExplorerFile) => void; onDownload: (f: ExplorerFile) => void;
+}) {
+  const [sel, setSel] = useState<ExplorerFile | null>(null);
+  useEffect(() => { setSel(null); }, [folder]);
+  const inside = useMemo(() => (folder ? files.filter((f) => f.section === folder).sort(newestFirst) : []), [files, folder]);
+  const { pv, err, loading } = usePreview(sel);
+  const item = (on: boolean) => ({ display: 'flex', alignItems: 'center', gap: 1, px: 1.25, py: 0.75, cursor: 'pointer',
+    bgcolor: on ? tokens.teal : 'transparent', color: on ? '#fff' : tokens.ink, '&:hover': { bgcolor: on ? tokens.teal : '#F0F7F6' } });
+  const col = { borderRight: `1px solid ${tokens.line}`, overflow: 'auto', minWidth: 0 };
+  return (
+    <Paper variant="outlined" sx={{ borderRadius: 2, overflow: 'hidden', display: 'grid',
+      gridTemplateColumns: 'minmax(200px,0.9fr) minmax(240px,1.1fr) minmax(280px,1.3fr)', height: 'min(640px, calc(100vh - 260px))' }}>
+      <Box sx={col}>
+        {tiles.map((t) => {
+          const x = counts[t.k]; const empty = !x?.n; const on = folder === t.k;
+          return (
+            <Box key={t.k} role="button" tabIndex={empty ? -1 : 0} onClick={() => { if (!empty) onFolder(t.k); }}
+              onKeyDown={(e) => { if (e.key === 'Enter' && !empty) onFolder(t.k); }}
+              sx={{ ...item(on), opacity: empty ? 0.45 : 1, cursor: empty ? 'default' : 'pointer' }}>
+              <FolderIcon fontSize="small" sx={{ color: on ? '#fff' : folderColor(t.k, empty) }} />
+              <Typography noWrap sx={{ fontSize: 13, flex: 1 }} title={t.t}>{t.t}</Typography>
+              <Typography sx={{ fontSize: 11.5, opacity: 0.8 }}>{x?.n || ''}</Typography>
+              {!empty && <ChevronRightIcon fontSize="small" sx={{ opacity: 0.7 }} />}
+            </Box>
+          );
+        })}
+      </Box>
+      <Box sx={col}>
+        {!folder && <Typography sx={{ p: 2, fontSize: 13, color: tokens.muted }}>Choose a folder.</Typography>}
+        {inside.map((f) => {
+          const on = sel?.id === f.id;
+          return (
+            <Box key={f.id} role="button" tabIndex={0} onClick={() => setSel(f)} onDoubleClick={() => onOpen(f)}
+              onKeyDown={(e) => { if (e.key === 'Enter') onOpen(f); }} sx={item(on)}>
+              <FileBadge name={f.entry.name} px={22} />
+              <Typography noWrap sx={{ fontSize: 13, flex: 1 }} title={f.entry.name}>{f.entry.name}</Typography>
+            </Box>
+          );
+        })}
+      </Box>
+      <Box sx={{ overflow: 'auto', display: 'flex', flexDirection: 'column' }}>
+        {!sel ? <Typography sx={{ p: 2, fontSize: 13, color: tokens.muted }}>{folder ? 'Choose a file to see it here.' : ''}</Typography> : (
+          <>
+            <Box sx={{ bgcolor: '#E9ECEE', height: 300, flexShrink: 0, display: 'flex', alignItems: 'stretch', justifyContent: 'center', overflow: 'hidden' }}>
+              <PreviewBody file={sel} pv={pv} err={err} loading={loading} onDownload={onDownload} minHeight={300} />
+            </Box>
+            <Box sx={{ p: 1.5 }}>
+              <Typography sx={{ fontSize: 14, fontWeight: 700, overflowWrap: 'anywhere' }}>{sel.entry.name}</Typography>
+              <Box sx={{ my: 0.75 }}><Status f={sel} /></Box>
+              {[['Checklist row', rowTitle(sel.section, sel.row) || 'In the folder'], ['Period', periodText(sel.entry.period) || '—'],
+                ['Size', size(sel.entry.size) || '—'], ['Added', day(sel.uploadedAt)], ['Source', sourceOf(sel)], ['By', sel.entry.by || '—']].map(([k, v]) => (
+                <Stack key={k} direction="row" spacing={1} sx={{ fontSize: 12.5, py: 0.2 }}>
+                  <Typography sx={{ fontSize: 12.5, color: tokens.muted, width: 104, flexShrink: 0 }}>{k}</Typography>
+                  <Typography sx={{ fontSize: 12.5 }}>{v}</Typography>
+                </Stack>
+              ))}
+              <Stack direction="row" spacing={1} sx={{ mt: 1.25 }}>
+                <Button size="small" variant="contained" startIcon={<OpenInNewIcon />} onClick={() => onOpen(sel)}>Open</Button>
+                <Button size="small" variant="outlined" startIcon={<DownloadIcon />} onClick={() => onDownload(sel)}>Download</Button>
+              </Stack>
+            </Box>
+          </>
+        )}
+      </Box>
+    </Paper>
+  );
+}
+
+/** Gallery: one file large; the rest in a strip below (← → to move). */
+function GalleryView({ files, withCompany, onOpen, onDownload }: {
+  files: ExplorerFile[]; withCompany?: boolean; onOpen: (f: ExplorerFile) => void; onDownload: (f: ExplorerFile) => void;
+}) {
+  const [i, setI] = useState(0);
+  useEffect(() => { setI(0); }, [files]);
+  const cur = files[Math.min(i, files.length - 1)] || null;
+  const { pv, err, loading } = usePreview(cur);
+  const strip = useRef<HTMLDivElement>(null);
+  useEffect(() => { strip.current?.querySelector<HTMLElement>(`[data-i="${i}"]`)?.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' }); }, [i]);
+  if (!cur) return <Typography sx={{ fontSize: 13, color: tokens.muted }}>No files here.</Typography>;
+  const go = (d: number) => setI((x) => Math.max(0, Math.min(files.length - 1, x + d)));
+  return (
+    <Paper variant="outlined" tabIndex={0} onKeyDown={(e) => { if (e.key === 'ArrowRight') go(1); if (e.key === 'ArrowLeft') go(-1); }}
+      sx={{ borderRadius: 2, overflow: 'hidden', outline: 'none' }}>
+      <Box sx={{ position: 'relative', bgcolor: '#E9ECEE', height: { xs: 360, md: 'min(560px, calc(100vh - 380px))' }, display: 'flex', alignItems: 'stretch', justifyContent: 'center' }}>
+        <PreviewBody file={cur} pv={pv} err={err} loading={loading} onDownload={onDownload} minHeight={300} />
+        {i > 0 && <IconButton aria-label="Previous file" onClick={() => go(-1)}
+          sx={{ position: 'absolute', left: 8, top: '50%', transform: 'translateY(-50%)', bgcolor: 'rgba(255,255,255,.9)', '&:hover': { bgcolor: '#fff' } }}><KeyboardArrowLeftIcon /></IconButton>}
+        {i < files.length - 1 && <IconButton aria-label="Next file" onClick={() => go(1)}
+          sx={{ position: 'absolute', right: 8, top: '50%', transform: 'translateY(-50%)', bgcolor: 'rgba(255,255,255,.9)', '&:hover': { bgcolor: '#fff' } }}><KeyboardArrowRightIcon /></IconButton>}
+      </Box>
+      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} alignItems={{ sm: 'center' }} sx={{ px: 1.5, py: 1, borderTop: `1px solid ${tokens.line}` }}>
+        <Box sx={{ flex: 1, minWidth: 0 }}>
+          <Typography noWrap sx={{ fontSize: 14, fontWeight: 700 }} title={cur.entry.name}>{cur.entry.name}</Typography>
+          <Typography noWrap sx={{ fontSize: 12, color: tokens.muted }}>
+            {[withCompany ? cur.company : '', folderTitle(cur.section), rowTitle(cur.section, cur.row), size(cur.entry.size), day(cur.uploadedAt), `${i + 1} of ${files.length}`].filter(Boolean).join(' · ')}
+          </Typography>
+        </Box>
+        <Status f={cur} />
+        <Button size="small" variant="outlined" startIcon={<OpenInNewIcon />} onClick={() => onOpen(cur)}>Details</Button>
+        <Button size="small" variant="contained" startIcon={<DownloadIcon />} onClick={() => onDownload(cur)}>Download</Button>
+      </Stack>
+      <Box ref={strip} sx={{ display: 'flex', gap: 0.75, overflowX: 'auto', px: 1, py: 1, bgcolor: tokens.paper, borderTop: `1px solid ${tokens.line}` }}>
+        {files.map((f, n) => (
+          <Box key={f.id} data-i={n} role="button" tabIndex={0} onClick={() => setI(n)} onKeyDown={(e) => { if (e.key === 'Enter') setI(n); }}
+            title={f.entry.name}
+            sx={{ flex: '0 0 auto', width: 96, p: 0.75, borderRadius: 1.5, textAlign: 'center', cursor: 'pointer', bgcolor: n === i ? '#fff' : 'transparent',
+              border: `2px solid ${n === i ? tokens.teal : 'transparent'}`, '&:hover': { bgcolor: '#fff' } }}>
+            <Box sx={{ display: 'flex', justifyContent: 'center' }}><FileBadge name={f.entry.name} px={40} /></Box>
+            <Typography sx={{ fontSize: 10.5, mt: 0.5, lineHeight: 1.2, overflowWrap: 'anywhere',
+              display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{f.entry.name}</Typography>
+          </Box>
+        ))}
+      </Box>
+    </Paper>
+  );
+}
+
 export default function DocumentsExplorer() {
   const [compQ, setCompQ] = useState('');
   const [order, setOrder] = useState<'recent' | 'name' | 'files' | 'review'>('recent');
@@ -260,6 +542,10 @@ export default function DocumentsExplorer() {
   const [register, setRegister] = useState<{ code: string; entityId: string } | null>(null);
   const [toast, setToast] = useState<{ sev: 'success' | 'error'; msg: string } | null>(null);
   const [zipBusy, setZipBusy] = useState(false);
+  const [view, setViewState] = useState<View>(readView);
+  const setView = (v: View) => { setViewState(v); try { localStorage.setItem(VIEW_KEY, v); } catch { /* private window */ } };
+  const phone = useMediaQuery(useTheme().breakpoints.down('md'));
+  const shown: View = phone && view === 'columns' ? 'list' : view;   // three columns need a wide screen
 
   useEffect(() => { const t = setTimeout(() => setDebouncedQ(q.trim()), 300); return () => clearTimeout(t); }, [q]);
 
@@ -404,12 +690,17 @@ export default function DocumentsExplorer() {
 
         {searching ? (
           <Box>
-            <Typography sx={{ fontSize: 13, color: tokens.muted, mb: 1 }}>
-              {search.isLoading ? 'Searching…' : `${search.data?.items.length ?? 0} file(s)${debouncedQ ? ` matching “${debouncedQ}”` : ''}${needsOnly ? ' waiting for review' : ''}, across all companies you can see`}
-              {search.data && !search.data.complete ? ' — showing the newest; narrow the search to see the rest' : ''}
-            </Typography>
+            <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }}>
+              <Typography sx={{ fontSize: 13, color: tokens.muted, flex: 1 }}>
+                {search.isLoading ? 'Searching…' : `${search.data?.items.length ?? 0} file(s)${debouncedQ ? ` matching “${debouncedQ}”` : ''}${needsOnly ? ' waiting for review' : ''}, across all companies you can see`}
+                {search.data && !search.data.complete ? ' — showing the newest; narrow the search to see the rest' : ''}
+              </Typography>
+              <ViewSwitch view={shown === 'columns' ? 'list' : shown} onChange={setView} columns={false} />
+            </Stack>
             {search.error && <Alert severity="error" sx={{ fontSize: 12.5, mb: 1 }}>{String((search.error as Error).message)}</Alert>}
-            {!!search.data?.items.length && <FileTable files={search.data.items} withCompany onOpen={setOpen} onDownload={(f) => void download(f)} />}
+            {!!search.data?.items.length && (shown === 'icons' ? <IconsView files={search.data.items} withCompany onOpen={setOpen} />
+              : shown === 'gallery' ? <GalleryView files={search.data.items} withCompany onOpen={setOpen} onDownload={(f) => void download(f)} />
+                : <FileTable files={search.data.items} withCompany onOpen={setOpen} onDownload={(f) => void download(f)} />)}
           </Box>
         ) : !company ? (
           <Paper variant="outlined" sx={{ p: 4, borderRadius: 2, textAlign: 'center' }}>
@@ -433,7 +724,8 @@ export default function DocumentsExplorer() {
                   : <Typography sx={{ fontWeight: 700 }}>{company.name}</Typography>}
                 {folder && <Typography sx={{ fontWeight: 700 }}>{folderTitle(folder)}</Typography>}
               </Breadcrumbs>
-              <Stack direction="row" spacing={1}>
+              <Stack direction="row" spacing={1} alignItems="center" sx={{ flexWrap: 'wrap', rowGap: 1 }}>
+                <ViewSwitch view={shown} onChange={setView} columns={!phone} />
                 <Button size="small" variant="outlined" startIcon={<FolderOpenIcon />}
                   onClick={() => setRegister({ code: company.code, entityId: company.entity_id })}>Data Register</Button>
                 <Button size="small" variant="outlined" startIcon={<DownloadIcon />} disabled={zipBusy} onClick={() => void downloadAll()}>
@@ -450,30 +742,20 @@ export default function DocumentsExplorer() {
                 or Drive folder its documents come from.
               </Alert>
             )}
-            {!folder && files.data && (
+            {shown === 'columns' && files.data && files.data.length > 0 && (
+              <ColumnsView tiles={tiles} counts={perFolder} files={files.data} folder={folder}
+                onFolder={(k) => { setFolder(k); setInFolderQ(''); }} onOpen={setOpen} onDownload={(f) => void download(f)} />
+            )}
+            {shown === 'list' && !folder && files.data && files.data.length > 0 && (
+              <TreeView tiles={tiles} counts={perFolder} files={files.data} onOpen={setOpen} onDownload={(f) => void download(f)} />
+            )}
+            {shown === 'gallery' && files.data && files.data.length > 0 && (
+              <GalleryView files={folder ? [...folderFiles].sort(newestFirst) : [...files.data].sort(newestFirst)}
+                onOpen={setOpen} onDownload={(f) => void download(f)} />
+            )}
+            {shown === 'icons' && !folder && files.data && (
               <>
-                <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: 1.25 }}>
-                  {tiles.map((t) => {
-                    const x = perFolder[t.k];
-                    const empty = !x?.n;
-                    return (
-                      <Paper key={t.k} variant="outlined" role="button" tabIndex={empty ? -1 : 0} aria-disabled={empty}
-                        onClick={() => { if (!empty) setFolder(t.k); }}
-                        onKeyDown={(e) => { if (e.key === 'Enter' && !empty) setFolder(t.k); }}
-                        sx={{ p: 1.25, borderRadius: 2, display: 'flex', gap: 1, alignItems: 'center', cursor: empty ? 'default' : 'pointer',
-                          opacity: empty ? 0.5 : 1, '&:hover, &:focus-visible': empty ? {} : { borderColor: tokens.teal, bgcolor: '#F0F7F6', outline: 'none' } }}>
-                        <FolderIcon sx={{ color: empty ? tokens.muted : UNSORTED.some((u) => u.k === t.k) ? tokens.am : '#E0A82E', fontSize: 30 }} />
-                        <Box sx={{ minWidth: 0 }}>
-                          <Typography sx={{ fontSize: 13, fontWeight: 600, lineHeight: 1.25 }}>{t.t}</Typography>
-                          <Typography sx={{ fontSize: 11.5, color: tokens.muted }}>
-                            {empty ? 'Empty' : `${x.n} file${x.n === 1 ? '' : 's'}`}
-                            {x?.review ? <span style={{ color: '#8A5D0F', fontWeight: 700 }}> · {x.review} to review</span> : null}
-                          </Typography>
-                        </Box>
-                      </Paper>
-                    );
-                  })}
-                </Box>
+                <IconsView tiles={tiles} counts={perFolder} onFolder={(k) => setFolder(k)} onOpen={setOpen} />
                 {(files.data.length > 0) && (
                   <Box sx={{ mt: 2 }}>
                     <Typography sx={{ fontSize: 13, fontWeight: 700, mb: 0.75 }}>Latest files</Typography>
@@ -484,12 +766,13 @@ export default function DocumentsExplorer() {
               </>
             )}
 
-            {folder && files.data && (
+            {folder && files.data && (shown === 'list' || shown === 'icons') && (
               <>
                 <TextField size="small" placeholder={`Filter ${folderFiles.length} file(s) in this folder`} value={inFolderQ}
                   onChange={(e) => setInFolderQ(e.target.value)} sx={{ mb: 1, minWidth: { sm: 340 } }} inputProps={{ 'aria-label': 'Filter files in this folder' }} />
-                {folderFiles.length ? <FileTable files={folderFiles} onOpen={setOpen} onDownload={(f) => void download(f)} />
-                  : <Typography sx={{ fontSize: 13, color: tokens.muted }}>No file matches.</Typography>}
+                {!folderFiles.length ? <Typography sx={{ fontSize: 13, color: tokens.muted }}>No file matches.</Typography>
+                  : shown === 'icons' ? <IconsView files={[...folderFiles].sort(newestFirst)} onOpen={setOpen} />
+                    : <FileTable files={folderFiles} onOpen={setOpen} onDownload={(f) => void download(f)} />}
               </>
             )}
           </Box>
