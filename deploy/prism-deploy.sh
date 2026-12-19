@@ -372,6 +372,22 @@ backup_docrag() {
 # Tag the CURRENT images so a rollback never has to rebuild. A tagged image is not
 # dangling, so `docker image prune` leaves it alone — which is the whole point: the
 # rollback path must not depend on an untagged layer nobody promised to keep.
+# A build step that reaches the internet (a model download, a package index) fails now
+# and then for reasons that pass. Docker keeps every step that already succeeded, so
+# trying again redoes only the one that failed: two more tries before giving up.
+build_with_retry() {
+  local tree="$1" n
+  for n in 1 2 3; do
+    if dc "$tree" build; then
+      return 0
+    fi
+    (( n < 3 )) || break
+    warn "build attempt $n failed — trying again in $((30 * n))s (finished steps are kept)"
+    sleep $((30 * n))
+  done
+  return 1
+}
+
 snapshot_images() {
   step "Tagging the running images for rollback"
   local map="$BACKUPS/images-$STAMP.tsv" n=0
@@ -609,7 +625,7 @@ cmd_upgrade() {
 
   # BUILD BEFORE SWAPPING. A failure here must leave the running stack untouched.
   step "Building the new images (the live stack keeps serving)"
-  if ! dc "$rel" build; then
+  if ! build_with_retry "$rel"; then
     warn "build failed — the running deployment was NOT touched"
     say "  full log: $LOG"
     rm -rf "$rel"
@@ -791,7 +807,7 @@ cmd_fresh() {
   cat "$pull_log" >>"$LOG"; rm -f "$pull_log"
 
   step "Building the images (first build downloads base layers — this takes a while)"
-  if ! dc "$LIVE" build; then
+  if ! build_with_retry "$LIVE"; then
     warn "build failed — nothing was started; the unpacked tree is kept for inspection"
     die "fix the cause (full log: $LOG) and re-run: $0 fresh $(basename "$archive") — after removing $LIVE"
   fi

@@ -6,6 +6,15 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Deploy: a flaky download no longer fails the build (release 406).** The speech-to-text
+  image downloads its Whisper models from huggingface.co while it builds; one dropped
+  download failed the whole deployment ("stt builder 11/11 … exit code 1", the running
+  stack untouched). The models are now fetched by `services/stt/scripts/fetch_models.py`,
+  which tries each five times with a growing pause and longer timeouts, and
+  `prism-deploy.sh` retries a failed build twice (Docker keeps every finished step, so a
+  retry redoes only the one that failed). Copy the new `deploy/prism-deploy.sh` from the
+  zip before running it — the script does not update itself.
+
 - **Duplicates: only the same CONTENT is a duplicate (release 405).** Releases 403–404
   compared scans on a picture EMBEDDED in the PDF — a logo, emblem or signature stamp that
   bank statements, ITR-Vs and signed KYC share — so different months and different

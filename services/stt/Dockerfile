@@ -32,12 +32,11 @@ RUN python -c "import io, struct, wave; from faster_whisper.audio import decode_
 # alongside the medium default. HF_HOME keeps hub caches in this throwaway layer.
 ARG STT_MODEL_SIZE=small
 ARG STT_EXTRA_MODELS=""
-ENV HF_HOME=/opt/models/hf
-RUN python -c "import os; from faster_whisper.utils import download_model; \
-    sizes = {os.environ['STT_MODEL_SIZE'], \
-             *os.environ.get('STT_EXTRA_MODELS', '').replace(',', ' ').split()}; \
-    [download_model(s, cache_dir='/opt/models') for s in sorted(sizes) if s]" \
-    && rm -rf /opt/models/hf
+# huggingface.co drops a download now and then: scripts/fetch_models.py tries each model
+# five times with a growing pause, and the timeouts are generous.
+ENV HF_HOME=/opt/models/hf HF_HUB_DOWNLOAD_TIMEOUT=120 HF_HUB_ETAG_TIMEOUT=60 HF_HUB_DISABLE_PROGRESS_BARS=1
+COPY services/stt/scripts/fetch_models.py /tmp/fetch_models.py
+RUN python /tmp/fetch_models.py && rm -rf /opt/models/hf /tmp/fetch_models.py
 
 FROM python:3.12-slim AS runtime
 ARG STT_MODEL_SIZE=small
