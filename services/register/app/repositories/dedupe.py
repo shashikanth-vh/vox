@@ -298,93 +298,33 @@ async def fold_copies(session: AsyncSession, tenant_id: uuid.UUID, *,
     return folded
 
 
-VERSION_ALIKE = 0.75                  # an older version shares at least this much with the newest
-
-
 def _prints(d: Document) -> dict[str, Any]:
     return fingerprint.unpack_scan(d.scan_print) or {}
 
 
-def _period(d: Document) -> tuple | None:
-    p = (d.meta or {}).get("period")
-    return (p.get("from"), p.get("to")) if isinstance(p, dict) and p.get("from") else None
+def scan_verdict(a: Document, pa: dict[str, Any], b: Document, pb: dict[str, Any]) -> str | None:
+    """What two scanned PDFs are to each other. A picture cannot prove two scans SAY the
+    same thing — one form with a few different numbers looks the same — so the numbers
+    read off their pages decide:
 
-
-def version_groups(docs: list[Document]) -> list[list[Document]]:
-    """Live, READ documents of one company with the same name (without "(2)", "copy"…)
-    and format — and different content (same content is folded already)."""
-    groups: dict[tuple, list[Document]] = defaultdict(list)
-    for d in docs:
-        if not _read(d) or d.entity_id is None:
-            continue
-        nk = fingerprint.name_key(d.original_filename or d.title)
-        fam = fingerprint.family(d.original_filename or d.title, b"")
-        if nk and fam:
-            groups[(d.entity_id, nk, fam)].append(d)
-    return [g for g in groups.values() if len(g) > 1]
-
-
-def _older_version(keep: Document, d: Document) -> bool:
-    """May ``d`` be put away as an older version of ``keep`` without asking anyone?"""
-    if d.status == "Verified" or str(keep.id) in _not_same(d) or str(d.id) in _not_same(keep):
-        return False
-    if d.content_key and d.content_key == keep.content_key:
-        return False                          # the same: that is a copy, not a version
-    if not (d.section == keep.section or (d.section or "") in LOOSE or (keep.section or "") in LOOSE):
-        return False                          # filed in two different folders: ask
-    row = _row_of(d)
-    if row is not None and (row != _row_of(keep) or d.section != keep.section):
-        return False
-    pk, pd = _period(keep), _period(d)
-    if pk and pd and pk != pd:
-        return False                          # different months / years: different documents
-    sim = fingerprint.similarity(_prints(keep).get("sig"), _prints(d).get("sig"))
-    return sim is not None and sim >= VERSION_ALIKE
-
-
-async def fold_versions(session: AsyncSession, tenant_id: uuid.UUID, *,
-                        entity_id: uuid.UUID | None = None, actor: str = "PRISM") -> int:
-    """Same name, mostly the same content, and each file says when it was last saved:
-    the newest is kept and the older ones are put away (Superseded, each can be put back).
-    Anything less clear — no saved date, a tie, too different, different folders or
-    periods — is left for a person under "To check"."""
-    conds = [Document.tenant_id == tenant_id, *_live(), Document.entity_id.is_not(None)]
-    if entity_id is not None:
-        conds.append(Document.entity_id == entity_id)
-    docs = list((await session.execute(select(Document).options(_light()).where(*conds))).scalars().all())
-    folded = 0
-    for group in version_groups(docs):
-        dated = [d for d in group if (d.meta or {}).get("file_modified")]
-        if len(dated) != len(group):
-            continue
-        dated.sort(key=lambda d: d.meta["file_modified"], reverse=True)
-        gone: set[uuid.UUID] = set()
-        for i, keep in enumerate(dated):      # newest first: each keeps its own older versions
-            if keep.id in gone:
-                continue
-            for d in dated[i + 1:]:
-                if d.id in gone or d.meta["file_modified"] >= keep.meta["file_modified"]:
-                    continue                  # already put away, or saved at the same moment
-                if _older_version(keep, d):
-                    fold_one(session, tenant_id, keep, d, actor=actor, how="older version")
-                    gone.add(d.id)
-                    folded += 1
-    await session.flush()
-    return folded
-
-
-def _same_scan(a: Document, pa: dict[str, Any], b: Document, pb: dict[str, Any]) -> bool:
-    """One scan saved twice (re-compressed for e-mail, downloaded again): the same number
-    of pages and EVERY sampled page (up to 16) a near-perfect match. One- and two-page
-    scans must also share a name — forms of one template (a PAN card, a certificate) look
-    alike page for page."""
+    * ``"same"`` — same page count, pages that look the same, and the numbers read off
+      every compared page agree (≥ 80 %, from enough numbers): one scan saved twice.
+    * ``"ask"`` — pages that look the same and the same file name, but the numbers could
+      not confirm it (a poor copy reads badly): a person decides.
+    * ``None`` — anything else: different documents, never put to anyone.
+    """
+    if str(b.id) in _not_same(a) or str(a.id) in _not_same(b):
+        return None
     s = fingerprint.scan_alike(pa, pb)
-    if s is None or s < fingerprint.SAME_SCAN_AUTO:
-        return False
-    if int(pa.get("pages") or 0) >= 3:
-        return True
+    if s is None or s < fingerprint.SAME_SCAN:
+        return None
+    nums = fingerprint.numbers_alike(pa, pb)
+    if nums is not None and nums[0] >= fingerprint.SAME_NUMBERS and nums[1] >= fingerprint.MIN_NUMBERS:
+        return "same"
     na = fingerprint.name_key(a.original_filename or a.title)
-    return bool(na) and na == fingerprint.name_key(b.original_filename or b.title)
+    if na and na == fingerprint.name_key(b.original_filename or b.title) and (nums is None or nums[0] >= 0.5):
+        return "ask"
+    return None
 
 
 async def fold_scans(session: AsyncSession, tenant_id: uuid.UUID, *,
@@ -415,7 +355,7 @@ async def fold_scans(session: AsyncSession, tenant_id: uuid.UUID, *,
             for b, pb in scans[i + 1:]:
                 if str(b.id) in _not_same(a) or str(a.id) in _not_same(b):
                     continue
-                if _same_scan(a, pa, b, pb):
+                if scan_verdict(a, pa, b, pb) == "same":
                     parent[find(a.id)] = find(b.id)
         groups: dict[uuid.UUID, list[Document]] = defaultdict(list)
         for d, _ in scans:
@@ -438,10 +378,10 @@ async def fold_scans(session: AsyncSession, tenant_id: uuid.UUID, *,
 
 async def tidy(session: AsyncSession, tenant_id: uuid.UUID, *, entity_id: uuid.UUID | None = None,
                actor: str = "PRISM") -> int:
-    """All folds: exact copies, the same scan saved twice, then older versions."""
+    """Both folds: files with the same content, and the same scan saved twice. A file
+    whose content differs is never a duplicate — not even an older version of one."""
     return (await fold_copies(session, tenant_id, entity_id=entity_id, actor=actor)
-            + await fold_scans(session, tenant_id, entity_id=entity_id, actor=actor)
-            + await fold_versions(session, tenant_id, entity_id=entity_id, actor=actor))
+            + await fold_scans(session, tenant_id, entity_id=entity_id, actor=actor))
 
 
 async def unfold(session: AsyncSession, tenant_id: uuid.UUID, doc: Document, *, actor: str) -> Document:
@@ -491,22 +431,13 @@ async def suggestions(session: AsyncSession, tenant_id: uuid.UUID, entity_id: uu
         Document.tenant_id == tenant_id, Document.entity_id == entity_id, *_live()))).scalars().all()
     by_id = {d.id: d for d in docs}
     pairs: list[tuple[str, uuid.UUID, uuid.UUID, float | None]] = []
-    # 1. scans whose sampled pages all look alike
-    scans = [(d, _prints(d)) for d in docs if d.scan_print]
+    # 1. scans that look the same and share a name, which their numbers could not confirm
+    scans = [(d, _prints(d)) for d in docs if d.scan_print and _read(d)]
     scans = [(d, p) for d, p in scans if p.get("p")]
     for i, (a, pa) in enumerate(scans):
         for b, pb in scans[i + 1:]:
-            s = fingerprint.scan_alike(pa, pb)
-            if s is not None and s >= fingerprint.SAME_SCAN:
-                pairs.append(("scan", a.id, b.id, s))
-    # 2. the same name and format, different content — only once both are READ (before
-    # that, two exact copies would look "different") and not settled by their saved dates
-    for group in version_groups(docs):
-        for i, a in enumerate(group):
-            for b in group[i + 1:]:
-                if a.content_key and a.content_key == b.content_key:
-                    continue                  # the same: folded, not a question
-                pairs.append(("name", a.id, b.id, None))
+            if scan_verdict(a, pa, b, pb) == "ask":
+                pairs.append(("scan", a.id, b.id, fingerprint.scan_alike(pa, pb)))
     # drop what a person already answered; group what is left
     parent: dict[uuid.UUID, uuid.UUID] = {}
 
@@ -536,20 +467,11 @@ async def suggestions(session: AsyncSession, tenant_id: uuid.UUID, entity_id: uu
         if len(ids) < 2:
             continue
         members = [by_id[i] for i in ids]
-        kind = "scan" if "scan" in kinds.get(root, set()) else "version"
-        if kind == "scan":
-            # the best scan: accepted / on a row / in a folder first, then the biggest file
-            keep = max(members, key=lambda d: (_rank(d)[:4], d.size_bytes or 0))
-        else:
-            keep = max(members, key=lambda d: (d.status == "Verified", (d.meta or {}).get("file_modified") or "",
-                                               (d.uploaded_at or d.created_at or datetime.min.replace(tzinfo=UTC))))
+        # the best scan: accepted / on a row / in a folder first, then the biggest file
+        keep = max(members, key=lambda d: (_rank(d)[:4], d.size_bytes or 0))
         members.sort(key=lambda d: (d.id != keep.id, d.title or ""))
-        kp = _prints(keep).get("sig")
-        out.append({"kind": kind, "suggested_keep": str(keep.id),
-                    "documents": [_brief(d, {"alike": alike.get(d.id),
-                                             "similar": None if d.id == keep.id or kind == "scan"
-                                             else fingerprint.similarity(kp, _prints(d).get("sig"))})
-                                  for d in members]})
+        out.append({"kind": "scan", "suggested_keep": str(keep.id),
+                    "documents": [_brief(d, {"alike": alike.get(d.id)}) for d in members]})
     out.sort(key=lambda g: (g["kind"] != "scan", g["documents"][0]["title"] or ""))
     return out
 

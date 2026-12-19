@@ -543,17 +543,12 @@ Formats are never mixed: a Word file and its PDF are both kept.
   checklist row, then one in a proper folder, then a person's upload, then the earliest.
   The other copies become *Superseded* by it (`meta.duplicate`: of, was, how), and the one
   kept gains their sources. A copy on a DIFFERENT checklist row is left alone.
-* **Older versions (release 403)**: files with the same name and format whose content is
-  mostly the same (≥ 75 %) are dated by what each file says (Office "last saved", PDF
-  modified date): the newest is kept and the older ones are put away the same way
-  (`meta.duplicate.how = "older version"`). Not when there is no date, a tie, different
-  folders (other than the two "not sorted" ones) or different periods — those are asked.
-  Files not read yet are never asked about; opening a company reads its files at once.
-* **Only suggested, never folded by PRISM**: scans whose sampled pages all match closely
-  (≥ 0.985 — different years' audited accounts share whole pages of boilerplate, so a
-  person confirms), and files with the same name and format but different content
-  (versions: which one is current?).
-
+* **Scans (release 405)**: a scanned PDF has no text, so PRISM draws its pages (up to 16)
+  and reads the numbers off three of them by OCR. Two scans are the same only when the
+  pages look the same AND those numbers agree (≥ 80 % on every page read). Same-name scans
+  whose numbers could not be read well enough are asked about; anything else is a
+  different document. Files with the same name but different content (versions, other
+  months) are never duplicates.
 **Tools → Duplicates** shows per company what was folded (each can be **Put back** — that
 pair is then never folded or suggested again) and what is **To check** (keep one and
 remove the others, or "They are different documents"). **Check now** reads one company's

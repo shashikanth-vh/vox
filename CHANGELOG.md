@@ -6,6 +6,24 @@ bundle, or just check that the newest item below is present in your copy).
 
 ## Unreleased (working branch: claude/register-service-postgres)
 
+- **Duplicates: only the same CONTENT is a duplicate (release 405).** Releases 403–404
+  compared scans on a picture EMBEDDED in the PDF — a logo, emblem or signature stamp that
+  bank statements, ITR-Vs and signed KYC share — so different months and different
+  people showed "100 % alike" (and multi-page ones were put away). Now:
+  * pages are drawn as they look (PDFium), and PDFs whose fonts pypdf could not read are
+    read as text by PDFium (then compared by their text, exactly);
+  * a scan is a copy only when its pages look the same AND the numbers OCR reads off its
+    pages (amounts, dates, IDs) agree — ≥ 80 % on every page read, from at least 8
+    numbers. Different months / people / years read 3–32 % alike in our checks;
+  * a person is asked only about same-name scans whose numbers could not be read well
+    enough; everything else that differs is never shown;
+  * same-name files with different content (older versions, other months) are no longer
+    put away or asked about — they are different documents.
+  Migration 0038 (data) puts back every file PRISM itself put away as "the same scan" or
+  "an older version" (a person's own choices stay); the corrected pass decides again.
+  The Register image adds OCR (tesseract) and pypdfium2. Every file is read again once
+  (fingerprint version 4).
+
 - **Duplicates: the same scan is kept once (release 404).** A scanned PDF has no text, so
   PRISM compares pictures of its pages — now up to 16 of them. When the page count is
   the same and EVERY sampled page matches at 99 % or more, it is one scan saved twice

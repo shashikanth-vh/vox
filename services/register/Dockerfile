@@ -39,6 +39,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 RUN groupadd -r register && useradd -r -g register register \
     && mkdir -p /app && chown register:register /app
 
+# OCR (release 405): the numbers read off a scanned PDF's pages decide whether two scans
+# say the same thing. Without it PRISM simply never treats two scans as copies.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY --from=builder /opt/venv /opt/venv
 WORKDIR /app
 COPY --chown=register:register services/register/app ./app

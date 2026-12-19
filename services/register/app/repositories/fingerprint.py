@@ -28,7 +28,7 @@ import re
 import zipfile
 from typing import Any
 
-FINGERPRINT_VERSION = 3               # 2: + sketch and saved date; 3: 16 pages of a scan
+FINGERPRINT_VERSION = 4               # 2: + sketch, saved date; 3: 16 pages; 4: rendered pages + OCR numbers
 MAX_BYTES = 80 * 1024 * 1024          # bigger files are left alone (no key, no print)
 MIN_TEXT = 30                         # characters of text a key needs (letters/digits)
 MIN_PDF_TEXT = 200                    # a PDF with less text than this is treated as a scan
@@ -38,7 +38,8 @@ MAX_PAGES = 400
 SCAN_W, SCAN_H = 24, 32               # the picture kept of each sampled page
 SCAN_PAGES = 16                       # pages sampled from a scan (first and last included)
 SAME_SCAN = 0.985                     # every sampled page at least this alike: suggested
-SAME_SCAN_AUTO = 0.99                 # …and at least this: the same scan, kept once (see dedupe)
+SAME_NUMBERS = 0.80                   # …and the numbers read off each page agree this much: the same scan
+MIN_NUMBERS = 8                       # (from at least this many numbers)
 
 
 # --------------------------------------------------------------------------- repair
@@ -189,22 +190,11 @@ def _key(fam: str, body: str) -> str:
 
 
 # --------------------------------------------------------------------------- scans
-def _page_print(page: Any) -> list[int] | None:
-    from PIL import Image, ImageFilter
+def _print_of(im: Any) -> list[int] | None:
+    """A rendered page as a small, blurred, contrast-normalised picture."""
+    from PIL import ImageFilter
 
-    images = list(page.images)
-    if not images:
-        return None
-    big = max(images, key=lambda i: len(i.data))
-    try:
-        im = Image.open(io.BytesIO(big.data))
-        im.draft("L", (SCAN_W * 8, SCAN_H * 8))   # JPEG: decode at a fraction of the size
-    except Exception:  # noqa: BLE001 - not a file PIL opens: let pypdf decode it
-        im = big.image
     im = im.convert("L")
-    rot = int(page.get("/Rotate") or 0) % 360
-    if rot:
-        im = im.rotate(-rot, expand=True)
     im = im.filter(ImageFilter.GaussianBlur(max(1.0, im.width / (SCAN_W * 2))))
     px = list(im.resize((SCAN_W, SCAN_H)).getdata())
     mean = sum(px) / len(px)
@@ -220,25 +210,93 @@ def _picks(n: int) -> list[int]:
     return sorted({round(i * (n - 1) / (SCAN_PAGES - 1)) for i in range(SCAN_PAGES)})
 
 
-def _scan_print(reader: Any) -> dict[str, Any] | None:
-    try:
-        import PIL  # noqa: F401
-    except ImportError:                          # pragma: no cover - optional
+def _pdfium(data: bytes) -> Any:
+    import pypdfium2 as pdfium
+
+    return pdfium.PdfDocument(data)
+
+
+def _pdfium_text(doc: Any) -> str:
+    """The text as PDFium reads it — it reads fonts pypdf cannot (some portal PDFs)."""
+    parts = []
+    for i in range(min(len(doc), MAX_PAGES)):
+        try:
+            parts.append(doc[i].get_textpage().get_text_range() or "")
+        except Exception:  # noqa: BLE001 - one unreadable page reads as empty
+            parts.append("")
+    return "\n".join(parts)
+
+
+OCR_PAGES = 3                         # pages of a scan whose numbers are read (first, middle, last)
+_NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
+
+def _ocr_numbers(doc: Any, picks: list[int]) -> list[list[str]] | None:
+    """The numbers (amounts, dates, IDs — two digits or more) OCR reads off a few pages:
+    what tells one month's statement, or one person's card, from another's. ``None``
+    where no OCR engine is installed."""
+    import shutil
+    import subprocess
+
+    exe = shutil.which("tesseract")
+    if not exe:
         return None
-    n = len(reader.pages)
+    out: list[list[str]] = []
+    for i in picks:
+        try:
+            im = doc[i].render(scale=150 / 72, grayscale=True).to_pil()
+            buf = io.BytesIO()
+            im.save(buf, "PNG")
+            text = subprocess.run([exe, "stdin", "stdout", "--psm", "6", "-l", "eng"], input=buf.getvalue(),
+                                  capture_output=True, timeout=90, check=False).stdout.decode("utf-8", "ignore")
+        except Exception:  # noqa: BLE001 - a page OCR cannot read: no numbers for it
+            text = ""
+        nums = [x.replace(",", "") for x in _NUMBER.findall(text)]
+        out.append(sorted(x for x in nums if sum(c.isdigit() for c in x) >= 2))
+    return out
+
+
+def _scan_print(doc: Any, *, ocr: bool = True) -> dict[str, Any] | None:
+    """Pictures of up to 16 pages AS THEY LOOK (rendered — not a logo or watermark that
+    happens to be embedded), and the numbers read off three of them."""
+    n = len(doc)
     if not n:
         return None
     picks = _picks(n)
     prints: list[str] = []
     for i in picks:
         try:
-            p = _page_print(reader.pages[i])
-        except Exception:  # noqa: BLE001 - an image PIL cannot read: no print for it
+            p = _print_of(doc[i].render(scale=40 / 72, grayscale=True).to_pil())
+        except Exception:  # noqa: BLE001 - a page that will not render: no print for it
             p = None
         prints.append("" if p is None else bytes(v & 0xFF for v in p).hex())
     if not any(prints):
         return None
-    return {"pages": n, "picks": picks, "p": prints}
+    out: dict[str, Any] = {"pages": n, "picks": picks, "p": prints}
+    if ocr:
+        ocr_picks = sorted({0, n // 2, n - 1})[:OCR_PAGES]
+        nums = _ocr_numbers(doc, ocr_picks)
+        if nums is not None:
+            out["ocr"] = {"picks": ocr_picks, "nums": nums}
+    return out
+
+
+def numbers_alike(a: dict[str, Any] | None, b: dict[str, Any] | None) -> tuple[float, int] | None:
+    """How many of the numbers read off two scans' pages agree: the LEAST agreeing page
+    (0–1), and how many numbers were read in all. ``None`` when either was not read."""
+    oa, ob = (a or {}).get("ocr"), (b or {}).get("ocr")
+    if not oa or not ob or oa.get("picks") != ob.get("picks"):
+        return None
+    from collections import Counter
+
+    worst, total = 1.0, 0
+    for x, y in zip(oa.get("nums") or [], ob.get("nums") or [], strict=False):
+        cx, cy = Counter(x), Counter(y)
+        union = sum((cx | cy).values())
+        total += union
+        if union:
+            worst = min(worst, sum((cx & cy).values()) / union)
+    return round(worst, 3), total
 
 
 def _unhex(h: str) -> list[int]:
@@ -358,11 +416,18 @@ def analyse(data: bytes, filename: str | None) -> dict[str, Any]:
                 return out                       # a password-protected statement: as it is
             out["modified"] = _pdf_modified(reader)
             text = _norm(_pdf_text(reader))
+            doc = None
+            if not _enough(text, MIN_PDF_TEXT):
+                try:
+                    doc = _pdfium(data)
+                    text = _norm(_pdfium_text(doc))   # fonts pypdf could not read
+                except Exception:  # noqa: BLE001 - PDFium could not open it either
+                    doc = None
             if _enough(text, MIN_PDF_TEXT):
                 out["content_key"] = _key(fam, text)
                 out["sig"] = _sketch(_shingles(text))
-            else:
-                out["scan"] = _scan_print(reader)
+            elif doc is not None:
+                out["scan"] = _scan_print(doc)
     except Exception:  # noqa: BLE001 - unreadable: kept, compared by bytes only
         pass
     prints = {**(out["scan"] or {}), **({"sig": out["sig"]} if out["sig"] else {})}

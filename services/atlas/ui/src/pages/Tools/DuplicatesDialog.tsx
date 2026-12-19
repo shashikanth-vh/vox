@@ -70,11 +70,11 @@ function GroupCard({ g, busy, onKeep, onNotSame, onError }: {
   return (
     <Paper variant="outlined" sx={{ borderRadius: 2, p: 1.5 }}>
       <Typography sx={{ fontSize: 13.5, fontWeight: 700 }}>
-        {scan ? 'These scans look the same' : 'Same name, different content — which one is current?'}
+        {scan ? 'Same name, and the scans look the same' : 'Same name — which one is current?'}
       </Typography>
       <Typography sx={{ fontSize: 12, color: tokens.muted, mb: 1 }}>
-        {scan ? 'The pages look alike, but not closely enough for PRISM to be sure (or it is a one-page form). Open them, pick the one to keep.'
-          : 'PRISM could not tell which is current (no saved date, or too different). Keep the current one — or say they are different documents.'}
+        {scan ? 'PRISM could not read enough of the numbers on the pages to be sure they say the same (a poor copy reads badly). Open both: if they say the same, keep one — otherwise say they are different.'
+          : 'Open them and keep the current one — or say they are different documents.'}
       </Typography>
       <Stack spacing={0.5}>
         {g.documents.map((d) => (
@@ -91,11 +91,6 @@ function GroupCard({ g, busy, onKeep, onNotSame, onError }: {
               </Typography>
               <Meta d={d} />
             </Box>
-            {scan && d.alike != null && (
-              <Typography sx={{ fontSize: 11.5, color: tokens.muted, whiteSpace: 'nowrap', display: { xs: 'none', sm: 'block' } }}>
-                {Math.round(d.alike * 100)}% alike
-              </Typography>
-            )}
             {!scan && d.similar != null && (
               <Typography sx={{ fontSize: 11.5, color: tokens.muted, whiteSpace: 'nowrap', display: { xs: 'none', sm: 'block' } }}
                 title="How much of its content it shares with the suggested one">
@@ -205,7 +200,7 @@ function CompanyPanel({ company, onChanged, onBack }: { company: DupCompany; onC
               To check ({check.length})
             </Typography>
             {check.length === 0
-              ? <Typography sx={{ fontSize: 13, color: tokens.muted }}>Nothing to check — no look-alike scans or same-name versions.</Typography>
+              ? <Typography sx={{ fontSize: 13, color: tokens.muted }}>Nothing to check.</Typography>
               : (
                 <Stack spacing={1.2}>
                   {check.map((g) => (
@@ -219,10 +214,10 @@ function CompanyPanel({ company, onChanged, onBack }: { company: DupCompany; onC
           </Box>
           <Box>
             <Typography sx={{ fontSize: 12, fontWeight: 700, letterSpacing: '.05em', textTransform: 'uppercase', color: tokens.muted, mb: 0.5 }}>
-              Copies and older versions put away ({folded.length})
+              Copies put away ({folded.length})
             </Typography>
             <Typography sx={{ fontSize: 12, color: tokens.muted, mb: 1 }}>
-              Exact copies, the same scan saved twice, and older versions of a file PRISM could date. Nothing is deleted — put one back if it should stay.
+              Each says exactly what the one kept says — the same text or cell values, or the same scan with the same numbers on its pages. Nothing is deleted — put one back if it should stay.
             </Typography>
             {folded.length === 0
               ? <Typography sx={{ fontSize: 13, color: tokens.muted }}>No copies removed.</Typography>
@@ -314,8 +309,9 @@ export default function DuplicatesDialog({ open, onClose }: { open: boolean; onC
         <Box sx={{ flex: 1 }}>
           <Typography sx={{ fontSize: 18, fontWeight: 700 }}>Duplicates</Typography>
           <Typography sx={{ fontSize: 12.5, color: tokens.muted }}>
-            PRISM keeps one copy of each document. Exact copies are removed on their own (and can be put back);
-            look-alike scans and same-name versions wait for you.
+            PRISM keeps one copy of each document: a file that says exactly the same as another is put away on its own
+            (and can be put back). A file whose content differs is never a duplicate. You are asked only about same-name
+            scans whose numbers PRISM could not read well enough.
             {totals.check || totals.folded ? ` ${totals.check} to check · ${totals.folded} copies removed.` : ''}
             {reading ? ` Still reading ${reading} older files — this list grows as it goes.` : ''}
           </Typography>

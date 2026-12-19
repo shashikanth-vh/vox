@@ -12,15 +12,20 @@ from __future__ import annotations
 import base64
 import io
 import json
+import os
+import shutil
 import random
 import re
 import uuid
 import zipfile
 
+import pytest
 from httpx import AsyncClient
 from openpyxl import Workbook
 
 from app.repositories import fingerprint
+
+OCR = pytest.mark.skipif(not shutil.which("tesseract"), reason="no OCR engine installed")
 
 ADMIN = {"X-User-Email": "admin@evamfinance.com", "X-User-Roles": "Admin"}
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -77,21 +82,32 @@ GSTR = [f"GSTR-3B return for April 2026 line {i}: taxable value {1000 + i} integ
         for i in range(8)]
 
 
-def _scan_pdf(seed: int, *, quality: int = 85, pages: int = 3) -> bytes:
-    """A 'scanned' PDF: pages that are pictures (no text), drawn from ``seed``."""
-    from PIL import Image, ImageDraw
+def _scan_pdf(seed: int, *, quality: int = 85, pages: int = 3, numbers: int | None = None,
+              logo: bool = False) -> bytes:
+    """A 'scanned' PDF: pages that are pictures (no text layer). The layout (boxes) comes
+    from ``seed``; ``numbers`` (default: the seed) decides the figures printed in it — the
+    same form filled in for another person or month keeps the layout, changes the numbers.
+    ``logo`` puts one big shared emblem on every page."""
+    from PIL import Image, ImageDraw, ImageFont
 
-    rnd = random.Random(seed)
+    font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 22) \
+        if os.path.exists("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf") else ImageFont.load_default()
+    rnd, nrnd = random.Random(seed), random.Random(seed if numbers is None else numbers)
     imgs = []
     for _ in range(pages):
-        im = Image.new("L", (600, 840), 255)
+        im = Image.new("L", (1200, 1680), 255)
         d = ImageDraw.Draw(im)
-        for _ in range(60):
-            x, y = rnd.randrange(40, 520), rnd.randrange(40, 780)
-            d.rectangle([x, y, x + rnd.randrange(20, 80), y + rnd.randrange(4, 12)], fill=rnd.randrange(0, 90))
+        if logo:
+            d.ellipse([350, 500, 850, 1000], outline=120, width=30)
+        for row in range(14):
+            y = 120 + row * 105
+            d.rectangle([80, y, 80 + rnd.randrange(150, 400), y + 14], fill=rnd.randrange(0, 90))
+            if numbers != 0:
+                d.text((620, y - 8), f"{nrnd.randrange(10_000, 99_999_999):,}", font=font, fill=0)
+                d.text((930, y - 8), f"{nrnd.randrange(10, 99)}-{nrnd.randrange(10, 99)}-2025", font=font, fill=0)
         imgs.append(im.convert("RGB"))
     buf = io.BytesIO()
-    imgs[0].save(buf, "PDF", save_all=True, append_images=imgs[1:], quality=quality, resolution=72)
+    imgs[0].save(buf, "PDF", save_all=True, append_images=imgs[1:], quality=quality, resolution=150)
     return buf.getvalue()
 
 
@@ -161,7 +177,7 @@ def test_content_key_ignores_bytes_but_not_format_or_content():
     assert s["content_key"] is None and s["scan"]["pages"] == 3 and len(s["scan"]["picks"]) == 3
 
 
-def test_scan_likeness_tells_a_resaved_scan_from_another_one():
+def test_pages_are_compared_as_they_look_not_by_an_embedded_picture():
     same = fingerprint.scan_alike(fingerprint.analyse(_scan_pdf(7, quality=90), "a.pdf")["scan"],
                                   fingerprint.analyse(_scan_pdf(7, quality=40), "b.pdf")["scan"])
     other = fingerprint.scan_alike(fingerprint.analyse(_scan_pdf(7), "a.pdf")["scan"],
@@ -170,6 +186,17 @@ def test_scan_likeness_tells_a_resaved_scan_from_another_one():
     assert other is not None and other < fingerprint.SAME_SCAN
     packed = fingerprint.pack_scan(fingerprint.analyse(_scan_pdf(7), "a.pdf")["scan"])
     assert fingerprint.unpack_scan(packed)["pages"] == 3
+
+
+@OCR
+def test_the_numbers_on_the_pages_tell_one_filled_in_form_from_another():
+    a = fingerprint.analyse(_scan_pdf(5, quality=90, logo=True), "ITRV Reeta.pdf")["scan"]
+    b = fingerprint.analyse(_scan_pdf(5, quality=60, logo=True), "ITRV Reeta (2).pdf")["scan"]
+    c = fingerprint.analyse(_scan_pdf(5, numbers=99, logo=True), "ITRV Sandeep.pdf")["scan"]
+    assert fingerprint.scan_alike(a, c) >= fingerprint.SAME_SCAN, "one form: the pages look the same"
+    same, read = fingerprint.numbers_alike(a, b)
+    assert same >= fingerprint.SAME_NUMBERS and read >= fingerprint.MIN_NUMBERS
+    assert fingerprint.numbers_alike(a, c)[0] < 0.5, "another person's figures: not the same"
 
 
 def test_name_key_drops_copy_marks_and_ignores_names_that_say_nothing():
@@ -278,45 +305,38 @@ async def test_a_copy_on_another_checklist_row_is_left_alone(client: AsyncClient
     assert docs[a]["status"] == docs[b]["status"] == "On File"
 
 
-async def test_the_same_scan_saved_twice_is_kept_once_but_look_alikes_are_asked(client: AsyncClient):
+@OCR
+async def test_scans_are_copies_only_when_their_numbers_match(client: AsyncClient):
     eid = await _entity(client)
-    # one 3-page scan saved twice (re-compressed for e-mail): every page matches
-    big = await _legacy(client, eid, _scan_pdf(3, quality=95), "Balance Sheet FY25 (2).pdf",
-                        section="fin", slot="x_s1", ctype="application/pdf")
-    small = await _legacy(client, eid, _scan_pdf(3, quality=30), "document (8).pdf",
-                          section="From Drive", slot="x_s2", ctype="application/pdf",
-                          meta={"sources": [{"kind": "drive", "label": "Drive: x"}]})
-    other_year = await _legacy(client, eid, _scan_pdf(4), "Balance Sheet FY24.pdf",
-                               section="fin", slot="x_s3", ctype="application/pdf")
-    # a one-page scan saved twice under different names: forms look alike — asked
-    f1 = await _legacy(client, eid, _scan_pdf(9, quality=95, pages=1), "PAN card.pdf",
-                       section="kyc", slot="x_f1", ctype="application/pdf")
-    f2 = await _legacy(client, eid, _scan_pdf(9, quality=40, pages=1), "scan_0042.pdf",
-                       section="kyc", slot="x_f2", ctype="application/pdf")
-    v1 = await _legacy(client, eid, _xlsx(DEBT), "Property Details.xlsx", section="proj", slot="x_p1")
-    v2 = await _legacy(client, eid, _xlsx([*DEBT, ["Axis", "TL", 3]]), "Property Details (2).xlsx",
-                       section="proj", slot="x_p2")
+    pdf = "application/pdf"
+    # one statement saved twice (re-compressed for e-mail): pages and numbers match
+    big = await _legacy(client, eid, _scan_pdf(3, quality=95), "UBI Apr-25.pdf", section="bank", slot="x_s1", ctype=pdf)
+    small = await _legacy(client, eid, _scan_pdf(3, quality=60), "UBI Apr-25_compressed.pdf", section="From Drive",
+                          slot="x_s2", ctype=pdf, meta={"sources": [{"kind": "drive", "label": "Drive: x"}]})
+    # the next month: same bank, same layout, other figures — a different document
+    may = await _legacy(client, eid, _scan_pdf(3, numbers=77), "UBI May-25.pdf", section="bank", slot="x_s3", ctype=pdf)
+    # two people's ITR-Vs: one form with a big emblem, other figures — different documents
+    r1 = await _legacy(client, eid, _scan_pdf(5, pages=1, logo=True), "ITRV Reeta AY 24-25.pdf",
+                       section="prom", slot="x_r1", ctype=pdf)
+    r2 = await _legacy(client, eid, _scan_pdf(5, pages=1, numbers=55, logo=True), "Sandeep ITRV AY 24-25.pdf",
+                       section="prom", slot="x_r2", ctype=pdf)
+    # the same name, pages alike, nothing readable on them: a person is asked
+    q1 = await _legacy(client, eid, _scan_pdf(9, pages=2, numbers=0), "Site plan.pdf", section="proj", slot="x_q1", ctype=pdf)
+    q2 = await _legacy(client, eid, _scan_pdf(9, pages=2, numbers=0, quality=50), "Site plan (2).pdf",
+                       section="proj", slot="x_q2", ctype=pdf)
     r = await client.post("/v1/documents/duplicates/check", params={"entity_id": eid}, headers=ADMIN)
-    assert r.json()["folded"] == 1, "only the same multi-page scan is kept once on its own"
+    assert r.json()["folded"] == 1, "only the statement saved twice"
     docs = await _docs(client, eid)
     assert docs[small]["status"] == "Superseded" and docs[small]["superseded_by"] == big
     assert docs[small]["meta"]["duplicate"]["how"] == "same scan"
-    assert docs[other_year]["status"] == "On File"
+    assert all(docs[i]["status"] == "On File" for i in (may, r1, r2, q1, q2))
 
     check = (await client.get(f"/v1/documents/duplicates/company/{eid}", headers=ADMIN)).json()["check"]
-    by_kind = {g["kind"]: g for g in check}
-    assert {d["id"] for d in by_kind["scan"]["documents"]} == {f1, f2}
-    assert {d["id"] for d in by_kind["version"]["documents"]} == {v1, v2}, "saved at the same moment: asked"
-
-    # the person's answers: keep one form; the versions are different
-    r = await client.post("/v1/documents/duplicates/keep", headers=ADMIN, json={"keep": f1, "remove": [f2]})
-    assert r.status_code == 200, r.text
-    r = await client.post("/v1/documents/duplicates/not-same", headers=ADMIN, json={"ids": [v1, v2]})
+    assert [{d["id"] for d in g["documents"]} for g in check] == [{q1, q2}], "only the unreadable same-name pair"
+    r = await client.post("/v1/documents/duplicates/keep", headers=ADMIN, json={"keep": q1, "remove": [q2]})
     assert r.status_code == 200, r.text
     after = (await client.get(f"/v1/documents/duplicates/company/{eid}", headers=ADMIN)).json()
-    assert after["check"] == []
-    assert {f["id"] for f in after["folded"]} == {small, f2}
-    assert next(f for f in after["folded"] if f["id"] == f2)["folded"]["how"] == "person"
+    assert after["check"] == [] and {f["id"] for f in after["folded"]} == {small, q2}
 
 
 async def test_duplicates_follow_the_company_scope(client: AsyncClient):
@@ -353,37 +373,22 @@ async def test_unread_files_are_never_asked_about(client: AsyncClient):
     assert after["check"] == [] and len(after["folded"]) == 1
 
 
-async def test_an_older_version_is_put_away_by_its_saved_date(client: AsyncClient):
+async def test_a_file_whose_content_differs_is_never_a_duplicate(client: AsyncClient):
+    """Same name, different cells (an older version, another month): not a duplicate —
+    never put away, never asked about."""
     eid = await _entity(client)
-    old = await _legacy(client, eid, _xlsx(LONG, saved="2026-03-01T09:00:00"), "Debt Profile.xlsx",
-                        section="bank", slot="x_v1")
-    new = await _legacy(client, eid, _xlsx([*LONG[:-1], ["Bank 19", "CC", 99]], saved="2026-03-20T09:00:00"),
-                        "Debt Profile (2).xlsx", section="From email", slot="x_v2")
-    other = await _legacy(client, eid, _xlsx([["Quite", "different", i] for i in range(20)], saved="2026-04-01T09:00:00"),
-                          "Debt Profile (3).xlsx", section="bank", slot="x_v3")
+    a = await _legacy(client, eid, _xlsx(LONG, saved="2026-03-01T09:00:00"), "Pending Data.xlsx",
+                      section="bank", slot="x_v1")
+    b = await _legacy(client, eid, _xlsx([*LONG[:-1], ["Bank 19", "CC", 99]], saved="2026-03-20T09:00:00"),
+                      "Pending Data (2).xlsx", section="bank", slot="x_v2")
+    c = await _legacy(client, eid, _xlsx(LONG, saved="2026-04-01T09:00:00", author="z"), "Pending Data (3).xlsx",
+                      section="From email", slot="x_v3")
     r = (await client.post("/v1/documents/duplicates/check", params={"entity_id": eid}, headers=ADMIN)).json()
-    assert r["folded"] == 1
+    assert r["folded"] == 1, "only (3), which says exactly what the first says"
     docs = await _docs(client, eid)
-    assert docs[old]["status"] == "Superseded" and docs[old]["superseded_by"] == new
-    assert docs[old]["meta"]["duplicate"]["how"] == "older version"
-    assert docs[new]["status"] == docs[other]["status"] == "On File", "too different: a person decides"
-    check = (await client.get(f"/v1/documents/duplicates/company/{eid}", headers=ADMIN)).json()["check"]
-    assert {d["id"] for g in check for d in g["documents"]} == {new, other}
-    assert check[0]["suggested_keep"] == other, "the newest saved is suggested"
-    assert any(d.get("similar") is not None for d in check[0]["documents"])
-
-
-async def test_versions_saved_at_the_same_moment_or_in_other_folders_are_asked(client: AsyncClient):
-    eid = await _entity(client)
-    a = await _legacy(client, eid, _xlsx(LONG), "Stock.xlsx", section="monitor", slot="x_t1")
-    b = await _legacy(client, eid, _xlsx([*LONG[:-1], ["Bank 19", "CC", 5]]), "Stock (2).xlsx",
-                      section="monitor", slot="x_t2")
-    c = await _legacy(client, eid, _xlsx([*LONG[:-1], ["Bank 19", "CC", 6]], saved="2026-05-01T00:00:00"),
-                      "Stock (3).xlsx", section="fin", slot="x_t3")
-    r = (await client.post("/v1/documents/duplicates/check", params={"entity_id": eid}, headers=ADMIN)).json()
-    assert r["folded"] == 0
-    docs = await _docs(client, eid)
-    assert all(docs[i]["status"] == "On File" for i in (a, b, c))
+    assert docs[c]["status"] == "Superseded" and docs[c]["meta"]["duplicate"]["how"] == "content"
+    assert docs[a]["status"] == docs[b]["status"] == "On File"
+    assert (await client.get(f"/v1/documents/duplicates/company/{eid}", headers=ADMIN)).json()["check"] == []
 
 
 async def test_a_file_that_stops_the_reader_is_tried_three_times_then_left(client: AsyncClient, db_session):
@@ -407,3 +412,32 @@ async def test_a_file_that_stops_the_reader_is_tried_three_times_then_left(clien
     meta = (await db_session.execute(text("SELECT meta FROM documents WHERE id = :i"), {"i": did})).scalar()
     assert meta["fp_note"] == "could not be read" and "fp_claim" not in meta
     await db_session.rollback()
+
+
+async def test_0038_puts_back_what_prism_folded_as_the_same_scan_or_an_older_version(client: AsyncClient, db_session):
+    import subprocess
+
+    from sqlalchemy import text
+
+    eid = await _entity(client)
+    keep = await _legacy(client, eid, _xlsx(DEBT), "A.xlsx", section="bank", slot="x_m0")
+    ids = {}
+    for how, by in (("same scan", "PRISM"), ("older version", "PRISM"), ("content", "PRISM"), ("same scan", "ravi")):
+        ids[(how, by)] = await _legacy(client, eid, _xlsx([[how, by, 1]]), f"{how} {by}.xlsx", section="bank",
+                                       slot=f"x_m{len(ids) + 1}")
+        await db_session.execute(text(
+            "UPDATE documents SET status = 'Superseded', superseded_by = CAST(:k AS uuid), meta = meta || "
+            "jsonb_build_object('duplicate', jsonb_build_object('of', CAST(:k AS text), 'was', 'On File', "
+            "'by', CAST(:by AS text), 'how', CAST(:how AS text))) WHERE id = CAST(:i AS uuid)"),
+            {"k": keep, "by": by, "how": how, "i": ids[(how, by)]})
+    await db_session.commit()
+    root = os.path.dirname(os.path.dirname(__file__))
+    for cmd in (["alembic", "downgrade", "0037"], ["alembic", "upgrade", "head"]):
+        res = subprocess.run(cmd, env={**os.environ}, capture_output=True, cwd=root)
+        assert res.returncode == 0, res.stderr.decode()[-1500:]
+    docs = await _docs(client, eid)
+    assert docs[ids[("same scan", "PRISM")]]["status"] == "On File"
+    assert docs[ids[("older version", "PRISM")]]["status"] == "On File"
+    assert docs[ids[("same scan", "PRISM")]]["meta"]["unfolded_by"] == "0038"
+    assert docs[ids[("content", "PRISM")]]["status"] == "Superseded", "same content stays put away"
+    assert docs[ids[("same scan", "ravi")]]["status"] == "Superseded", "a person's own choice stays"

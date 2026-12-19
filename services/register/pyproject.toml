@@ -28,6 +28,8 @@ dependencies = [
     "pypdf==5.1.0",
     "xlrd==2.0.1",
     "pillow==11.0.0",
+    # Release 405: draw a PDF's pages as they look (and read fonts pypdf cannot).
+    "pypdfium2==4.30.0",
 ]
 
 [project.optional-dependencies]
