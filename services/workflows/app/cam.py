@@ -15,8 +15,9 @@ without a vendor account. Adding a provider is one class + a config value.
 
 **Documents.** Text-like documents (markdown, txt, csv, json) are read whole; HTML
 is reduced to its text (a bureau report is mostly styles and inline images); DOCX
-is unzipped and stripped of markup (stdlib); PDF goes through pypdf. All per-doc
-bounded. A format that still cannot be read — or a scan with no text layer — is
+is unzipped and stripped of markup (stdlib); PDF goes through pypdf. A .zip on the
+Register is opened while the CAM is drafted and each file in it read as a document
+of its own (``app.archive``). All per-doc bounded. A format that still cannot be read — or a scan with no text layer — is
 SKIPPED AND SAID SO: the response names what went in and what did not, because a CAM
 that silently omits a document it claims to cover is worse than one that refuses.
 Extraction lives in ``extract_text``; adding a format is one branch there.
@@ -25,6 +26,7 @@ Extraction lives in ``extract_text``; adding a format is one branch there.
 from __future__ import annotations
 
 import datetime as _dt
+import hashlib
 import re
 import time as _time
 from typing import Any
@@ -32,7 +34,15 @@ from typing import Any
 from fastapi import Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.cam_pipeline import DigestCache, SourceDoc, draft_staged, parse_master_prompt
+from app.archive import is_zip, unpack_zip
+from app.cam_pipeline import (
+    DigestCache,
+    SourceDoc,
+    draft_staged,
+    failure_text,
+    parse_master_prompt,
+)
+from app.cam_run import OutOfCredit, RunStopped, RunStore, refusal
 from app.cam_telemetry import UsageMeter, metered, record_document, record_llm_call, stage
 from app.cam_telemetry import log as _tlog
 from app.docx_out import markdown_into_template, markdown_to_docx
@@ -486,8 +496,7 @@ class AnthropicEngine(CamEngine):
                     detail = ((_json.loads(body) or {}).get("error") or {}).get("message") or ""
                 except ValueError:
                     pass
-                raise RuntimeError(f"The drafting engine refused (HTTP {r.status_code})"
-                                   + (f": {detail}" if detail else "."))
+                raise refusal(r.status_code, detail)
             async for line in r.aiter_lines():
                 if not line.startswith("data: "):
                     continue
@@ -548,6 +557,11 @@ class OpenAICompatEngine(CamEngine):
     # length, it is asked to continue from where it stopped (bounded), and the pieces
     # are joined — a CAM missing its last sections is worse than one that took longer.
     max_continuations = 3
+    # The effort to ask again at when an answer is all reasoning and no text, for a model
+    # sent NO effort (its own default). "" = only an explicit effort above "low" falls
+    # back. Studio sets it for a model that takes "low" (23 Nov: DeepSeek V4.1 Flash at
+    # its default spent 32k tokens thinking, three times, on the dataset correction).
+    fallback_effort = ""
     _CONTINUE = ("Continue exactly where you stopped, mid-sentence if needed. Do not repeat "
                  "anything already written and do not add a preamble.")
 
@@ -562,12 +576,15 @@ class OpenAICompatEngine(CamEngine):
         current = (own or self.extra_body).get("reasoning_effort")
         for _ in range(self.max_continuations + 1):
             piece, finish = await self._complete(http, messages, own)
-            if finish == "length" and not piece.strip() and current not in (None, "low"):
+            if finish == "length" and not piece.strip() and (
+                    current not in (None, "low")
+                    or (current is None and self.fallback_effort)):
                 # A reasoning model that spent the whole budget thinking (Pulze: one
                 # 95-page bank statement at "high"): asked again at "low", which answers
                 # instead of deliberating. Only that request — the next keeps "high".
                 piece, finish = await self._complete(
-                    http, messages, extra={"reasoning_effort": "low"})
+                    http, messages,
+                    extra={"reasoning_effort": self.fallback_effort or "low"})
             if finish == "length" and not piece.strip():
                 # Still nothing: there is no answer to continue from, and asking again
                 # spends the same budget.
@@ -589,6 +606,8 @@ class OpenAICompatEngine(CamEngine):
                         extra: dict[str, Any] | None = None) -> tuple[str, str]:
         """One request: (text, finish_reason). Every request is recorded with the token
         usage the provider reports — failures too, since they cost time if not tokens."""
+        import httpx
+
         started = _time.monotonic()
         usage: dict[str, Any] | None = None
         finish = ""
@@ -596,7 +615,17 @@ class OpenAICompatEngine(CamEngine):
             text, finish, usage = await self._request(http, messages, extra)
         except Exception as exc:
             record_llm_call(engine=self.name, ok=False, started=started, usage=usage,
-                            error=str(exc))
+                            error=str(exc) or type(exc).__name__)
+            # A timeout, a dropped connection or a 200 that is not JSON is a provider blip
+            # like a 5xx: raised as one, the caller's retry meets it. Raised as itself it
+            # failed the whole job on one call ("stopped at 'Starting' on an internal error
+            # (ReadTimeout)"). A refusal (OutOfCredit included) is already a RuntimeError.
+            if isinstance(exc, httpx.HTTPError):
+                raise RuntimeError(f"The drafting engine could not be reached "
+                                   f"({type(exc).__name__}: {str(exc)[:200]})") from exc
+            if isinstance(exc, ValueError):
+                raise RuntimeError(f"The drafting engine's answer was not readable "
+                                   f"({str(exc)[:200]})") from exc
             raise
         record_llm_call(engine=self.name, ok=True, started=started, usage=usage,
                         finish=finish)
@@ -632,10 +661,11 @@ class OpenAICompatEngine(CamEngine):
                     detail = str(err.get("message") or "") if isinstance(err, dict) else str(err)
                 except ValueError:
                     detail = body[:300]
-                raise RuntimeError(f"The drafting engine refused (HTTP {r.status_code})"
-                                   + (f": {detail}" if detail else "."))
+                raise refusal(r.status_code, detail)
             if "text/event-stream" not in (r.headers.get("content-type") or ""):
                 data = _json.loads((await r.aread()).decode("utf-8", "ignore") or "{}")
+                if not isinstance(data, dict):
+                    raise ValueError(f"a JSON {type(data).__name__}, not an answer")
                 choice = (data.get("choices") or [{}])[0]
                 text_parts.append(((choice.get("message") or {}).get("content")) or "")
                 finish = choice.get("finish_reason") or ""
@@ -931,26 +961,63 @@ def mount_cam(app: Any, settings: Any, *, denied: Any, verified_email: Any,
     async def _read_docs(request: Request, caller: Any, who: str,
                          doc_ids: list[str]) -> list[dict[str, Any]]:
         """Fetch + extract several documents CONCURRENTLY (bounded), in input order.
-        Each row: doc_id, blob, ctype, text, reason (skip reason or None), info."""
+        Each row: doc_id, key, member, blob, ctype, text, reason (skip reason or None),
+        info. A zip on the Register is opened here and each file in it becomes a row of
+        its own — ``member`` is its path inside, ``key`` ("<doc_id>#n") tells the rows
+        of one archive apart — so the borrower's folders are read, not refused. A file
+        in a zip that is byte-identical to one already read is read once."""
         import asyncio as _asyncio
+        import hashlib as _hashlib
 
         gate = _asyncio.Semaphore(4)
 
-        async def one(doc_id: str) -> dict[str, Any]:
+        async def read(doc_id: str, key: str, member: str | None, blob: bytes,
+                       ctype: str) -> dict[str, Any]:
+            async with gate:
+                text, reason, info = await _extract(request, doc_id, blob, ctype)
+            info["figures"] = record_document(
+                doc_id=key, fmt=doc_format(ctype, blob), via=info.get("via", "basic"),
+                ok=bool(text.strip()), telemetry=info.get("telemetry"), reason=reason or "")
+            return {"doc_id": doc_id, "key": key, "member": member, "blob": blob,
+                    "ctype": ctype, "text": text, "reason": reason, "info": info}
+
+        async def one(doc_id: str) -> list[dict[str, Any]]:
             async with gate:
                 blob, ctype, err = await _doc_fetch(request, caller, who, doc_id)
-                if err is not None:
-                    return {"doc_id": doc_id, "blob": None, "ctype": "", "text": "",
-                            "reason": err, "info": {}}
-                text, reason, info = await _extract(request, doc_id, blob or b"", ctype)
-                info["figures"] = record_document(
-                    doc_id=doc_id, fmt=doc_format(ctype, blob or b""),
-                    via=info.get("via", "basic"), ok=bool(text.strip()),
-                    telemetry=info.get("telemetry"), reason=reason or "")
-                return {"doc_id": doc_id, "blob": blob, "ctype": ctype, "text": text,
-                        "reason": reason, "info": info}
+            if err is not None or blob is None:
+                return [{"doc_id": doc_id, "key": doc_id, "member": None, "blob": None,
+                         "ctype": "", "text": "", "reason": err or "empty", "info": {}}]
+            if not is_zip("", ctype, blob):
+                return [await read(doc_id, doc_id, None, blob, ctype)]
+            members, skips = unpack_zip(blob, doc_id)
+            rows: list[dict[str, Any]] = [
+                {"doc_id": doc_id, "key": f"{doc_id}#s{n}", "member": s["member"],
+                 "blob": None, "ctype": "", "text": "", "reason": s["reason"], "info": {}}
+                for n, s in enumerate(skips)]
+            rows += await _asyncio.gather(*(read(doc_id, f"{doc_id}#{n}", m.name, m.data,
+                                                 m.ctype) for n, m in enumerate(members)))
+            return rows or [{"doc_id": doc_id, "key": doc_id, "member": None, "blob": None,
+                             "ctype": "", "text": "", "reason": "the zip holds no files",
+                             "info": {}}]
 
-        return list(await _asyncio.gather(*(one(d) for d in doc_ids)))
+        rows = [r for group in await _asyncio.gather(*(one(d) for d in doc_ids))
+                for r in group]
+        seen: dict[str, dict[str, Any]] = {}
+        for r in rows:
+            if r["blob"] is None:
+                continue
+            first = seen.setdefault(_hashlib.sha256(r["blob"]).hexdigest(), r)
+            if first is not r and (r["member"] or first["member"]):
+                r.update(blob=None, text="", dup_of=first, reason=(
+                    f"the same file as {first['doc_id']}"
+                    + (f" / {first['member']}" if first["member"] else "") + " — read once"))
+        return rows
+
+    def _row_label(row: dict[str, Any], name: str | None = None) -> str:
+        """How a read row is named to the engine and the analyst: the document, and for
+        a file inside a zip its path there ("Bank Statements.zip / Kotak/April.pdf")."""
+        base = name or row["doc_id"]
+        return f"{base} / {row['member']}" if row.get("member") else base
 
     def _budgeted(text: str, used: int) -> tuple[str, str | None]:
         """Apply the per-document and per-request limits; (text, note)."""
@@ -987,7 +1054,10 @@ def mount_cam(app: Any, settings: Any, *, denied: Any, verified_email: Any,
                         doc_id: str) -> tuple[str, str | None]:
         """(text, skip_reason). Text-like content comes back whole (bounded);
         formats with no extractor are skipped WITH the reason."""
-        [row] = await _read_docs(request, caller, who, [doc_id])
+        rows = await _read_docs(request, caller, who, [doc_id])
+        if len(rows) != 1 or rows[0]["member"]:
+            return "", "a zip archive — pick the document itself, not the archive"
+        [row] = rows
         text, reason = row["text"], row["reason"]
         if reason is not None:
             return "", _why(reason, row["info"])
@@ -1150,6 +1220,9 @@ def mount_cam(app: Any, settings: Any, *, denied: Any, verified_email: Any,
         else:
             out.append("PULSE monitor findings (Register): none filed for this firm in the "
                        "last 12 months.")
+        # Studio's public-record agents: GST, EPFO, EPR, courts, CERSAI, customers … each
+        # with its status and source; a check left for a person is named as not performed.
+        out += await _public_record(request, caller, who, str(entity.get("id") or ""))
         pulse_url = (getattr(settings, "pulse_url", "") or "").rstrip("/")
         if not pulse_url:
             out.append("PULSE (live news search): not configured on this deployment.")
@@ -1226,6 +1299,15 @@ def mount_cam(app: Any, settings: Any, *, denied: Any, verified_email: Any,
                    "allegation is not a finding, a namesake is not the borrower, and a "
                    "sector story is context, not a fact about this firm.")
         return "\n".join(out)
+
+    async def _public_record(request: Any, caller: Any, who: str, entity_id: str) -> list[str]:
+        """The public-record dossier the Studio agents (and the people they handed
+        portals to) saved for this firm, read AS the caller."""
+        from app.public_record import saved_lines
+
+        return await saved_lines(
+            request.app.state.http, base,
+            lambda method, path: _reg_headers(request, caller, who, method, path), entity_id)
 
     async def _monitor_findings(request: Any, caller: Any, who: str, entity_id: str,
                                 since: str) -> tuple[list[tuple[str, str]], str | None]:
@@ -1560,22 +1642,24 @@ def mount_cam(app: Any, settings: Any, *, denied: Any, verified_email: Any,
         used = 0
         for row in await _read_docs(request, caller, who, payload.source_doc_ids):
             doc_id, blob, reason, info = row["doc_id"], row["blob"], row["reason"], row["info"]
+            label = _row_label(row)
+            inside = {"file": row["member"]} if row["member"] else {}
             if blob is None:
-                skipped.append({"doc_id": doc_id, "reason": reason})
+                skipped.append({"doc_id": doc_id, **inside, "reason": reason})
                 continue
             text = row["text"]
             if text.strip():
                 text, note = _budgeted(text, used)
                 if not text:
-                    skipped.append({"doc_id": doc_id, "reason": note})
+                    skipped.append({"doc_id": doc_id, **inside, "reason": note})
                     continue
                 used += len(text)
                 notes = [n for n in (note, info.get("note")) if n]
-                included.append({"doc_id": doc_id, "via": info.get("via", "basic"),
+                included.append({"doc_id": doc_id, **inside, "via": info.get("via", "basic"),
                                  **({"note": "; ".join(notes)} if notes else {}),
                                  **({"warnings": info["warnings"]}
                                     if info.get("warnings") else {})})
-                parts.append(f"\n\n===== DOCUMENT {doc_id} =====\n{text}")
+                parts.append(f"\n\n===== DOCUMENT {label} =====\n{text}")
                 continue
             # A SCAN has no text layer — but an engine with visual PDF support reads
             # the file itself, so hand it over instead of refusing.
@@ -1583,10 +1667,11 @@ def mount_cam(app: Any, settings: Any, *, denied: Any, verified_email: Any,
                     and len(blob) <= _PDF_ATTACH_MAX_BYTES
                     and len(attachments) < _PDF_ATTACH_MAX_DOCS):
                 attachments.append(_pdf_block(blob))
-                included.append({"doc_id": doc_id,
+                included.append({"doc_id": doc_id, **inside,
                                  "note": "scanned PDF — attached for the engine to read"})
                 continue
-            skipped.append({"doc_id": doc_id, "reason": _why(reason, info) or "empty"})
+            skipped.append({"doc_id": doc_id, **inside,
+                            "reason": _why(reason, info) or "empty"})
         if not included:
             return problem(422, "Validation failed",
                            "None of the selected documents could be read — "
@@ -1615,7 +1700,8 @@ def mount_cam(app: Any, settings: Any, *, denied: Any, verified_email: Any,
                      else "typed brief")
             await _record_turn(request, caller, who, report["id"], "user",
                                f"[generate] {brief}; "
-                               f"documents: {', '.join(d['doc_id'] for d in included)}"
+                               f"documents: "
+                               f"{', '.join(dict.fromkeys(d['doc_id'] for d in included))}"
                                + (f"; {len(attachments)} scanned PDF(s) attached"
                                   if attachments else ""))
             with metered() as meter:
@@ -1666,19 +1752,20 @@ def mount_cam(app: Any, settings: Any, *, denied: Any, verified_email: Any,
         used = 0
         for row in await _read_docs(request, caller, who, payload.source_doc_ids):
             doc_id, blob, reason, info = row["doc_id"], row["blob"], row["reason"], row["info"]
+            inside = {"file": row["member"]} if row["member"] else {}
             if blob is None:
-                doc_notes.append({"doc_id": doc_id, "reason": reason})
+                doc_notes.append({"doc_id": doc_id, **inside, "reason": reason})
                 continue
             text = row["text"]
             if text.strip():
                 text, note = _budgeted(text, used)
                 if not text:
-                    doc_notes.append({"doc_id": doc_id, "reason": note})
+                    doc_notes.append({"doc_id": doc_id, **inside, "reason": note})
                     continue
                 used += len(text)
-                extra_parts.append(f"\n\n===== DOCUMENT {doc_id} =====\n{text}")
+                extra_parts.append(f"\n\n===== DOCUMENT {_row_label(row)} =====\n{text}")
                 notes = [n for n in (note, info.get("note")) if n]
-                doc_notes.append({"doc_id": doc_id, "included": "text",
+                doc_notes.append({"doc_id": doc_id, **inside, "included": "text",
                                   "via": info.get("via", "basic"),
                                   **({"note": "; ".join(notes)} if notes else {}),
                                   **({"warnings": info["warnings"]}
@@ -1687,9 +1774,9 @@ def mount_cam(app: Any, settings: Any, *, denied: Any, verified_email: Any,
                     and len(blob) <= _PDF_ATTACH_MAX_BYTES
                     and len(turn_attachments) < _PDF_ATTACH_MAX_DOCS):
                 turn_attachments.append(_pdf_block(blob))
-                doc_notes.append({"doc_id": doc_id, "included": "attached"})
+                doc_notes.append({"doc_id": doc_id, **inside, "included": "attached"})
             else:
-                doc_notes.append({"doc_id": doc_id, "reason": (
+                doc_notes.append({"doc_id": doc_id, **inside, "reason": (
                     _why(reason, info) or "empty")})
         ask_text = payload.instruction + "".join(extra_parts)
         # The transcript stores text only, so the ORIGINAL scanned sources are
@@ -1703,7 +1790,7 @@ def mount_cam(app: Any, settings: Any, *, denied: Any, verified_email: Any,
             content = [*blocks, {"type": "text", "text": ask_text}]
         turns.append({"role": "user", "content": content})
         try:
-            sent = [d["doc_id"] for d in doc_notes if d.get("included")]
+            sent = list(dict.fromkeys(d["doc_id"] for d in doc_notes if d.get("included")))
             await _record_turn(request, caller, who, report["id"], "user",
                                payload.instruction
                                + (f"\n[documents sent: {', '.join(sent)}]" if sent else ""))
@@ -1851,6 +1938,8 @@ def mount_cam(app: Any, settings: Any, *, denied: Any, verified_email: Any,
     _jobs: dict[str, dict[str, Any]] = {}
     _job_tasks: set[Any] = set()
     _digests = DigestCache(directory=getattr(settings, "cam_digest_cache_dir", "") or None)
+    # What a run that stopped had already paid for, for the run that follows it.
+    _runs = RunStore(directory=getattr(settings, "cam_digest_cache_dir", "") or None)
     _SENT = _re.compile(r"\[documents sent: ([^\]]+)\]")
 
     def _owner(request: Request, who: str) -> str:
@@ -1891,11 +1980,13 @@ def mount_cam(app: Any, settings: Any, *, denied: Any, verified_email: Any,
         u = job["usage"]
         _tlog.info(
             "cam_draft_usage job=%s status=%s engine=%s llm_calls=%d failed=%d "
-            "input_tokens=%d output_tokens=%d documents_read=%d skipped=%d "
+            "input_tokens=%d cached_tokens=%d output_tokens=%d resumed_steps=%d "
+            "documents_read=%d skipped=%d "
             "sarvam_jobs=%d sarvam_pages=%d ocr_pages=%d seconds=%.0f",
             job["job_id"], job.get("status"), job.get("engine") or engine.name,
             u["llm"]["calls"], u["llm"]["failed"], u["llm"]["input_tokens"],
-            u["llm"]["output_tokens"], u["documents"]["read"], u["documents"]["skipped"],
+            u["llm"]["cached_tokens"], u["llm"]["output_tokens"],
+            int(job.get("resumed") or 0), u["documents"]["read"], u["documents"]["skipped"],
             u["documents"]["sarvam_jobs"], u["documents"]["sarvam_pages_submitted"],
             u["documents"]["ocr_pages"], (job.get("finished") or _t.time()) - job["started"],
             extra={"event": "cam_draft_usage", "job_id": job["job_id"],
@@ -1906,19 +1997,42 @@ def mount_cam(app: Any, settings: Any, *, denied: Any, verified_email: Any,
                            report: dict[str, Any], prompt_text: str, doc_ids: list[str],
                            titles: dict[str, str], turns: list[dict[str, Any]],
                            instruction: str, template_id: str | None, progress: Any) -> None:
+        from app import digital_presence as dp
+
+        researching: _aio.Task[dict[str, Any]] | None = None
+        resume = None
+        undrafted: list[str] = []
         try:
+            # One word asked of the engine before anything is read or spent: an account
+            # with no credit is said now, not after the documents (27 Oct, 20 Dec).
+            try:
+                with stage("preflight"):
+                    await engine.generate(ctx.app.state.http, "Answer in one word.",
+                                          [{"role": "user", "content": "Reply: ready"}])
+            except OutOfCredit as exc:
+                raise RunStopped(str(exc)) from exc
+            except RuntimeError:
+                pass                      # anything else is the run's to meet, with its retries
             progress("Reading documents", 0, len(doc_ids))
+            # The firm's public footprint is researched while its documents are read.
+            deal, entity = await _deal_context(ctx, caller, who, str(job["lending_id"]))
+            researching = _aio.create_task(dp.research(ctx.app.state.http, settings, entity))
             rows = await _read_docs(ctx, caller, who, doc_ids)
             docs: list[SourceDoc] = []
             notes: list[dict[str, Any]] = []
             for row in rows:
-                name = titles.get(row["doc_id"]) or row["doc_id"]
+                name = _row_label(row, titles.get(row["doc_id"]))
                 info = row["info"]
                 blob = row["blob"]
+                if row.get("dup_of") is not None:
+                    first = row["dup_of"]
+                    row["reason"] = (f"the same file as "
+                                     f"{_row_label(first, titles.get(first['doc_id']))}"
+                                     " — read once")
                 if row["text"].strip():
-                    docs.append(SourceDoc(row["doc_id"], name, row["text"],
+                    docs.append(SourceDoc(row["key"], name, row["text"],
                                           info.get("doc_type") or "", info.get("pages")))
-                    notes.append({"doc_id": row["doc_id"], "document": name,
+                    notes.append({"doc_id": row["key"], "document": name,
                                   "via": info.get("via", "basic"),
                                   **info.get("figures", {}),
                                   **({"note": info["note"]} if info.get("note") else {}),
@@ -1928,13 +2042,13 @@ def mount_cam(app: Any, settings: Any, *, denied: Any, verified_email: Any,
                       and len(blob) <= _PDF_ATTACH_MAX_BYTES):
                     # An engine that reads PDFs itself (Anthropic) gets the scan, as the
                     # single-call workbench always did.
-                    docs.append(SourceDoc(row["doc_id"], name, "", "", None,
+                    docs.append(SourceDoc(row["key"], name, "", "", None,
                                           blocks=[_pdf_block(blob)]))
-                    notes.append({"doc_id": row["doc_id"], "document": name,
+                    notes.append({"doc_id": row["key"], "document": name,
                                   "via": "attached scan"})
                 else:
                     reason = row["reason"]
-                    notes.append({"doc_id": row["doc_id"], "document": name,
+                    notes.append({"doc_id": row["key"], "document": name,
                                   "reason": _why(reason, info) or "empty",
                                   **{k: v for k, v in info.get("figures", {}).items()
                                      if k != "via"}})
@@ -1945,8 +2059,18 @@ def mount_cam(app: Any, settings: Any, *, denied: Any, verified_email: Any,
             analyst = _conversation_notes(turns)
             if instruction:
                 analyst = f"{analyst}\n\nAnalyst's instruction for this draft: {instruction}"
-            deal, entity = await _deal_context(ctx, caller, who, str(job["lending_id"]))
-            public = await _public_context(ctx, caller, who, entity)
+            if not researching.done():
+                progress(dp.STAGE, 0, 1)
+            presence = await researching
+            unsaved = await dp.save(
+                ctx.app.state.http, base,
+                lambda method, path: _reg_headers(ctx, caller, who, method, path),
+                str((entity or {}).get("id") or ""), presence)
+            job.update(digital_presence={
+                "state": presence["state"], "facts": len(presence.get("facts") or []),
+                "why": presence.get("why") or "", **({"not_saved": unsaved} if unsaved else {})})
+            public = "\n".join(filter(None, [await _public_context(ctx, caller, who, entity),
+                                             *dp.context_lines(presence)]))
             master = parse_master_prompt(prompt_text)
             http = ctx.app.state.http
             template_text = ""
@@ -1979,6 +2103,9 @@ def mount_cam(app: Any, settings: Any, *, denied: Any, verified_email: Any,
                 workpaper, calls = "", 1
             else:
                 job.update(mode="staged", sections=len(master.sections))
+                resume = _runs.open(str(report["id"]))
+                # A resumed run reads the context the stopped run read, so its answers match.
+                deal, public = resume.held("deal", deal), resume.held("public", public)
                 result = await draft_staged(
                     generate=lambda sys, t, **kw: engine.generate(http, sys, t, **kw),
                     system=_SYSTEM, prompt=master, docs=docs, analyst_notes=analyst,
@@ -1991,6 +2118,9 @@ def mount_cam(app: Any, settings: Any, *, denied: Any, verified_email: Any,
                     harness=str(job.get("harness") or "v1"),
                     critic=_critic(http), rubric_path=getattr(settings, "cam_rubric_path", ""),
                     signal_overrides=job.get("_overrides") or None,
+                    whole_review=bool(getattr(settings, "cam_whole_review", False)),
+                    resume=resume,
+                    repair_together=bool(getattr(settings, "cam_repair_together", False)),
                     # Only an engine that sends a reasoning effort has one to lower.
                     digest_effort=((getattr(settings, "cam_digest_reasoning_effort", "")
                                     or None)
@@ -2001,6 +2131,7 @@ def mount_cam(app: Any, settings: Any, *, denied: Any, verified_email: Any,
                                    if "reasoning_effort" in getattr(engine, "extra_body", {})
                                    else None))
                 draft, workpaper, calls = result.draft_md, result.workpaper_md, result.calls
+                undrafted = result.undrafted
                 # What the drafter could not read of a document joins that document's row.
                 rows_by_id = {n["doc_id"]: n for n in notes if n.get("doc_id")}
                 for n in result.notes:
@@ -2010,16 +2141,38 @@ def mount_cam(app: Any, settings: Any, *, denied: Any, verified_email: Any,
                     else:
                         notes.append(n)
                 job.update(qa=result.qa, figures=result.figures, findings=result.findings,
-                           reviews=result.reviews)
+                           reviews=result.reviews, resumed=result.resumed, whole=result.whole)
+            if annex := dp.annex_md(presence, "ANNEXURE"):
+                draft = f"{draft.rstrip()}\n\n{annex}\n"
             await _record_turn(ctx, caller, who, report["id"], "user",
                                f"[generate — {job.get('mode')}] documents: "
                                + ", ".join(d.name for d in docs))
             await _record_turn(ctx, caller, who, report["id"], "assistant", draft, draft=draft)
+            if undrafted:
+                # Filed with gaps: what was paid for stays for the regenerate, which asks only
+                # for the missing parts, and the job says the earlier memo was replaced.
+                earlier = bool((report.get("draft_md") or "").strip())
+                job.update(undrafted=undrafted, warning=(
+                    f"{len(undrafted)} part(s) could not be drafted: {'; '.join(undrafted)}. "
+                    + ("This draft replaced the memo saved before it. " if earlier else "")
+                    + (f"Generate again on the same documents: what was written is kept for "
+                       f"{resume.days} days and only these parts are asked again."
+                       if resume is not None else "Generate again to write them.")))
+            elif resume is not None:
+                resume.finish()           # filed whole: nothing is left for a later run to take
             job.update(status="done", stage="Done", draft_md=draft, workpaper_md=workpaper,
                        documents=notes, calls=calls, engine=engine.name,
                        finished=_t.time())
         except Exception as exc:  # noqa: BLE001 — the job reports it; nothing half-filed
-            job.update(status="failed", error=str(exc), finished=_t.time())
+            # The traceback goes to the log: "[<class 'decimal.InvalidOperation'>]" alone
+            # (23 Nov) said nothing of where it happened.
+            _tlog.exception("cam_draft_failed job=%s stage=%s", job.get("job_id"),
+                            job.get("stage"))
+            job.update(status="failed", error=failure_text(exc, str(job.get("stage") or "")),
+                       finished=_t.time())
+        finally:
+            if researching is not None:
+                researching.cancel()      # the wait only: what is found is kept in PULSE
 
     @app.post("/v1/cam/{lending_id}/draft", status_code=202, tags=["CAM"],
               summary="Generate the CAM in stages (digest → dataset → sections) as a job")
@@ -2105,6 +2258,36 @@ def mount_cam(app: Any, settings: Any, *, denied: Any, verified_email: Any,
                            "after a restart — generate again).")
         return _job_view(job)
 
+    async def _filed_copy(request: Request, caller: Any, who: str, lending_id: str,
+                          data: bytes) -> dict[str, Any] | None:
+        """The live document holding exactly these bytes for the line's company (or, with
+        no company, the line), read as the caller. The Register's duplicate refusal does
+        not name it, so it is found by checksum."""
+        want = hashlib.sha256(data).hexdigest()
+        line_path = f"/v1/lending/{lending_id}"
+        line = await request.app.state.http.get(
+            f"{base}{line_path}", headers=_reg_headers(request, caller, who, "GET", line_path))
+        entity = (line.json() or {}).get("entity_id") if line.status_code < 300 else None
+        params: dict[str, Any] = ({"entity_id": entity} if entity else
+                                  {"subject_type": "lending", "subject_id": lending_id})
+        path, cursor = "/v1/documents", None
+        for _ in range(20):                       # 2,000 documents, the API's 100 a page
+            q = {**params, "limit": 100, **({"cursor": cursor} if cursor else {})}
+            r = await request.app.state.http.get(
+                f"{base}{path}", params=q, headers=_reg_headers(request, caller, who, "GET", path))
+            if r.status_code >= 300:
+                return None
+            body = r.json() or {}
+            rows = body.get("items", []) if isinstance(body, dict) else body
+            hit = next((d for d in rows if d.get("checksum") == want and str(
+                d.get("status") or "") not in ("Superseded", "Removed", "Rejected")), None)
+            if hit is not None:
+                return dict(hit)
+            cursor = body.get("next_cursor") if isinstance(body, dict) else None
+            if not cursor:
+                return None
+        return None
+
     @app.post("/v1/cam/{lending_id}/finalise", tags=["CAM"],
               summary="File the draft to the Data Register and submit it to committee")
     async def cam_finalise(lending_id: str, payload: FinaliseIn, request: Request) -> Any:
@@ -2165,11 +2348,22 @@ def mount_cam(app: Any, settings: Any, *, denied: Any, verified_email: Any,
             data={"section": "Sanction", "title": title, "doc_type": "CAM",
                   "status": "On File"},
             headers=_reg_headers(request, caller, who, "POST", up_path))
-        if up.status_code >= 300:
+        if up.status_code == 409:
+            # The Register keeps one copy of each file a company holds. A finalise whose
+            # upload went through and whose submit failed is retried with the same bytes:
+            # the copy already on file is the one to submit, not a refusal to show.
+            found = await _filed_copy(request, caller, who, lending_id, draft.encode("utf-8"))
+            if found is None:
+                return problem(502, "Filing failed",
+                               f"The register holds this CAM text already but PRISM could not "
+                               f"find which document it is: {up.text[:300]}")
+            doc = found
+        elif up.status_code >= 300:
             return problem(502, "Filing failed",
                            f"The register refused the CAM document (HTTP "
                            f"{up.status_code}): {up.text[:300]}")
-        doc = up.json()
+        else:
+            doc = up.json()
         # …then submit that version to the committee, carrying the document id.
         sub_path = f"/v1/internal/cam-reports/{report['id']}/submit"
         sub = await request.app.state.http.post(

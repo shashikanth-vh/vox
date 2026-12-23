@@ -34,6 +34,7 @@ from app.mail.match import Firm, Match, match_thread, meeting_outsiders
 from app.mail.privacy import mask, mask_deep
 from app.mail.store import MailStore
 from app.mail.threads import PUBLIC_DOMAINS, SERVICE_SUBJECT_RX, Thread, parse_thread, skip_reason
+from app.news import grokmail
 from app.reading_schedule import describe as describe_schedule
 from app.reading_schedule import next_run
 
@@ -54,6 +55,9 @@ SubjectFn = Callable[[str, str], Awaitable[tuple[str, str]]]
 FileFn = Callable[[str, str, dict[str, Any]], Awaitable[dict[str, Any]]]
 IntelFn = Callable[[str, str, dict[str, Any]], Awaitable[Any]]
 DomainFn = Callable[[str, str, str], Awaitable[None]]
+# The news monitor's reader of the Grok app's e-mailed sweep: (tenant, RFC Message-ID,
+# sender, the whole text) → what was filed, or None when the text carries no sweep block.
+NewsFn = Callable[[str, str, str, str], Awaitable["dict[str, Any] | None"]]
 # (tenant, entity_id, bytes, filename, mime, fields) -> the Register's ingest answer
 IngestFn = Callable[[str, str, bytes, str, str, dict[str, Any]], Awaitable[dict[str, Any]]]
 DOC_OUTCOMES = ("new", "duplicate", "version", "seen", "left out", "failed")
@@ -75,6 +79,9 @@ class MailConfig:
     attachment_backfill_threads: int = 300   # per pass, re-reading already-filed threads once
     service_domains: set[str] = field(default_factory=set)   # vendors: unmatched mail is left out
     lender_domains: set[str] = field(default_factory=set)    # lenders: unmatched mail is low priority
+    # Who may send the news sweep (a domain covers its subdomains). The internal domains
+    # count too, so a sweep forwarded by one of the desk is read.
+    news_senders: frozenset[str] = frozenset({"x.ai", "grok.com"})
 
 
 class MailError(RuntimeError):
@@ -113,7 +120,7 @@ class MailReader:
                  firms: FirmsFn, subject: SubjectFn, file: FileFn, intel: IntelFn,
                  config: MailConfig, tenants: list[str], *, add_domain: DomainFn | None = None,
                  ingest: IngestFn | None = None, links: DriveLinkFetcher | None = None,
-                 workspace: Workspace | None = None) -> None:
+                 workspace: Workspace | None = None, news: NewsFn | None = None) -> None:
         self.store = store
         self.workspace = workspace
         self.google = google
@@ -127,6 +134,7 @@ class MailReader:
         self._links = links
         self._extra_subjects = (re.compile(config.exclude_subjects, re.I)
                                 if config.exclude_subjects.strip() else None)
+        self._news = news
         self.config = config
         self.tenants = [t.upper() for t in tenants]
         self.running: dict[str, asyncio.Task] = {}
@@ -254,7 +262,8 @@ class MailReader:
         task = asyncio.current_task()
         if task is not None:
             self.running[key] = task
-        stats: dict[str, Any] = {"seen": 0, "filed": 0, "queued": 0, "skipped": {}, "errors": 0, "note": "",
+        stats: dict[str, Any] = {"seen": 0, "filed": 0, "queued": 0, "skipped": {}, "errors": 0,
+                                 "news_sweeps": 0, "note": "",
                                  "documents": {}}
         rec["last_run"] = time.time()
         try:
@@ -360,7 +369,7 @@ class MailReader:
                                                             "error": why})
         finally:
             c = rec.setdefault("counts", {"seen": 0, "filed": 0, "queued": 0, "skipped": {}, "errors": 0})
-            for k in ("seen", "filed", "queued", "errors"):
+            for k in ("seen", "filed", "queued", "errors", "news_sweeps"):
                 c[k] = c.get(k, 0) + stats[k]
             for why, n in stats["skipped"].items():
                 c.setdefault("skipped", {})[why] = c["skipped"].get(why, 0) + n
@@ -425,6 +434,9 @@ class MailReader:
         t = parse_thread(raw)
         if t is None:
             self._skip(stats, "no text")
+            return
+        if self._news is not None and any(grokmail.BEGIN in m.body for m in t.messages):
+            await self._news_sweep(tenant, t, stats)
             return
         why = skip_reason(t, self.config.internal_domains, self.config.excluded_labels,
                           self._extra_subjects)
@@ -697,13 +709,39 @@ class MailReader:
         stats["filed"] += 1
         stats["meetings"] = int(stats.get("meetings") or 0) + 1
 
+    def _sweep_sender(self, email: str) -> bool:
+        domain = email.rpartition("@")[2].lower()
+        return any(domain == d or domain.endswith("." + d)
+                   for d in (*self.config.news_senders, *self.config.internal_domains))
+
+    async def _news_sweep(self, tenant: str, t: Thread, stats: dict[str, Any]) -> None:
+        """A thread carrying the Grok app's news sweep: handed to the news monitor, never
+        filed as a conversation. The daily e-mails may thread together; each message is
+        read once (the monitor keeps their ids). A sweep from anyone else is not read and
+        is counted, so a spoofed or mis-sent one is seen, not silently dropped."""
+        assert self._news is not None
+        for m in t.messages:
+            if grokmail.BEGIN not in m.body:
+                continue
+            if not self._sweep_sender(m.sender.email):
+                self._skip(stats, "news sweep from an unexpected sender")
+                log.warning("pulse_mail_sweep_sender", extra={
+                    "tenant": tenant, "domain": m.sender.email.rpartition("@")[2]})
+                continue
+            out = await self._news(tenant, m.message_id or m.id, m.sender.email, m.body)
+            if out is None or out.get("already"):
+                self._skip(stats, "news sweep already read")
+            else:
+                stats["news_sweeps"] = int(stats.get("news_sweeps") or 0) + 1
+
     @staticmethod
     def _skip(stats: dict[str, Any], why: str) -> None:
         stats["skipped"][why] = stats["skipped"].get(why, 0) + 1
 
     @staticmethod
     def _firm(firms: list[Firm], known: dict[str, Any]) -> Firm:
-        return next((f for f in firms if f.id == known["entity_id"]), None) or Firm(
+        found: Firm | None = next((f for f in firms if f.id == known["entity_id"]), None)
+        return found if found is not None else Firm(
             id=known["entity_id"], name=known.get("entity_name") or "")
 
     # ------------------------------------------------------------------ attachments

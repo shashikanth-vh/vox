@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from app.cam_facts import Ledger
+from app.cam_facts import Ledger, doc_label
 from app.cam_facts import _latest as _latest_debts
 from app.cam_ratios import Figures, compute
 
@@ -126,13 +126,82 @@ def assess(ledger: Ledger | None, fig: Figures | None, facility_lakh: float | No
         ours = (facility_lakh or 0) * (facility_rate or 0) / 100
         service = 12 * sum(emis) + wc_int + ours
         if service > 0:
-            out.update(dscr=(pat + dep + it) / service, emi_month=sum(emis),
-                       debt_profile=got[0] if got else "", dscr_conservative=itd is None,
+            out.update(dscr=(pat + dep + it) / service, dscr_cash=pat + dep + it,
+                       service_before=service - ours, emi_month=sum(emis),
+                       debt_profile=doc_label(got[0]) if got else "", dscr_conservative=itd is None,
                        facility_interest=ours, facility_rate=facility_rate)
     return out
 
 
-def limit_table(a: dict[str, Any]) -> str:
+def at_amount(a: dict[str, Any], amount: float) -> dict[str, float]:
+    """The sizing at another amount than the one asked for: the recommendation is often
+    lower, and a cover, an interest bill or a DSCR worked on the full amount is then not
+    this facility's (a draft recommended 75 and argued on the cover at 100)."""
+    out: dict[str, float] = {"amount": amount}
+    if "cover_value" in a:
+        owed = sum(a["limits"].values()) + amount
+        if owed > 0:
+            out.update(owed=owed, cover=a["cover_value"] / owed)
+    if a.get("facility_rate"):
+        out["interest"] = round(amount * a["facility_rate"] / 100 + 1e-9, 4)
+        if "dscr_cash" in a:
+            out["dscr"] = a["dscr_cash"] / (a["service_before"] + out["interest"])
+    return out
+
+
+def most_covered(a: dict[str, Any]) -> float | None:
+    """The largest facility the current assets after haircuts cover at the term sheet's
+    minimum security cover, never below nil; None when either is not on record."""
+    if not a.get("covenant") or "cover_value" not in a:
+        return None
+    return max(0.0, float(a["cover_value"] / a["covenant"] - sum(a["limits"].values())))
+
+
+def sizing_block(a: dict[str, Any], decided: float | None = None) -> str:
+    """What the recommendation is written from: the sizing at each amount in play, and what
+    the term sheet's security cover allows."""
+    if "cover_value" not in a:
+        return ""
+    most = most_covered(a)
+    amounts = {round(x, 1): why for x, why in (
+        (a.get("facility"), "asked for"), (most, "the most the minimum cover allows"),
+        (decided, "recommended")) if x}
+    out = ["===== SIZING AT EACH AMOUNT (computed by PRISM — quote exactly, and say which amount "
+           "a cover, an interest bill or a DSCR is for) =====",
+           "| Facility (Rs lakh) | | Working-capital lending with it | Current-asset cover | "
+           "Interest a year | DSCR (est.) |", "| --- | --- | --- | --- | --- | --- |"]
+    for x in sorted(amounts, reverse=True):
+        s = at_amount(a, x)
+        out.append(f"| {x:,.1f} | {amounts[x]} | {s['owed']:,.1f} | {s['cover']:.2f}x | "
+                   + (f"{s['interest'] + 1e-6:,.1f}" if "interest" in s else "not on record") + " | "
+                   + (f"{s['dscr']:.2f}x" if "dscr" in s else "not computable") + " |")
+    if most is not None:
+        out.append(
+            f"The term sheet requires a security cover of at least {a['covenant']:.2f}x throughout. "
+            f"On stock and debtors after haircuts (Rs. {a['cover_value']:,.1f} lakh) beside the "
+            f"existing limits, "
+            + (f"that is met up to Rs. {most:,.1f} lakh" if most > 0 else
+               "no facility meets it") + ". A larger amount breaches the covenant on the first "
+            "day: recommend within it, or name — with the figures on file — the further security "
+            "(movable fixed assets, cash collateral) that closes the gap, and make that a "
+            "condition BEFORE the first disbursement. Where that security has no value on file, "
+            "say so.")
+    return "\n".join(out)
+
+
+def shortfall(a: dict[str, Any], amount: float) -> str:
+    """The covenant a recommended amount would breach from the first day, in words."""
+    most = most_covered(a)
+    if most is None or amount <= most + 0.05:
+        return ""
+    return (f"Rs. {amount:,.1f} lakh leaves current assets after haircuts covering "
+            f"{at_amount(a, amount)['cover']:.2f}x of working-capital lending, under the term "
+            f"sheet's minimum {a['covenant']:.2f}x from the first day"
+            + (f" (met up to Rs. {most:,.1f} lakh)" if most > 0 else
+               " (no amount meets it)"))
+
+
+def limit_table(a: dict[str, Any], decided: float | None = None) -> str:
     """The sizing above as a table, every step shown."""
     if "gap" not in a and "cover" not in a:
         return ""
@@ -154,13 +223,21 @@ def limit_table(a: dict[str, Any]) -> str:
                      f"| **Working-capital gap ({a['proj_period']}, projected)** | "
                      f"**{a['proj_gap']:,.1f}** |"]
         if a.get("facility"):
-            rows.append(f"| Facility proposed | {a['facility']:,.1f} |")
+            rows.append(f"| Facility asked for | {a['facility']:,.1f} |")
     if "cover" in a:
         rows += [f"| Stock {a['stock']:,.1f} at {a['stock_haircut']:.0%} haircut + debtors "
                  f"{a['debtors']:,.1f} at {a['debtor_haircut']:.0%} | {a['cover_value']:,.1f} |",
-                 f"| Working-capital lending (existing limits + this facility) | "
+                 f"| Working-capital lending (existing limits + the facility asked for) | "
                  f"{a['cover_owed']:,.1f} |",
-                 f"| **Current-asset cover** | **{a['cover']:.2f}x** |"]
+                 f"| **Current-asset cover, at the amount asked for** | **{a['cover']:.2f}x** |"]
+        if decided and abs(decided - (a.get("facility") or 0)) > 0.05:
+            s = at_amount(a, decided)
+            rows += [f"| Facility recommended | {decided:,.1f} |",
+                     f"| **Current-asset cover, at the amount recommended** | "
+                     f"**{s['cover']:.2f}x** |"]
+        if (most := most_covered(a)) is not None:
+            rows.append(f"| Largest facility covered {a['covenant']:.2f}x, the term sheet's minimum | "
+                        f"{most:,.1f} |")
     return "\n".join(rows)
 
 
@@ -186,8 +263,9 @@ def metrics(ledger: Ledger | None, fig: Figures | None, *, statements_tie: bool 
         extra["total"] = sum(after)
         if any(g.bureau is not None for g in gs) and sum(after) < sum(nets) - 0.5:
             extra["guarantor_note"] = (
-                f" — after the partners' own bureau balances (Rs. {sum(nets):,.1f} lakh as "
-                "declared); some of those balances may be the firm's loans they co-signed")
+                f" — that is the Rs. {sum(nets):,.1f} lakh of net assets they declared, less "
+                "the balances on their own bureau reports; some of those balances may be the "
+                "firm's loans they co-signed")
         off = [f"{g.person}: {c}" for g in gs for c in g.checks]
         if off:
             m["guarantor_form_off"] = 1.0
@@ -221,9 +299,13 @@ def metrics(ledger: Ledger | None, fig: Figures | None, *, statements_tie: bool 
         then = lev * adj
         if owed.value > then * 1.1:
             m["Total Debt / Adj. TNW"] = owed.value / adj
-            extra["leverage_note"] = (f" — on the Rs. {owed.value:,.1f} lakh the company bureau "
-                                      f"report shows outstanding now (Rs. {then:,.1f} lakh in "
-                                      f"the {period} statements)")
+            # Two dates in one ratio: labelled plainly "FY26" it read as the year-end figure,
+            # and the gap was explained by loans the year-end balance already held.
+            extra["period_leverage"] = f"{period}, with debt as the company bureau reports it now"
+            extra["leverage_note"] = (f" — Rs. {owed.value:,.1f} lakh outstanding on the bureau "
+                                      f"report against Rs. {then:,.1f} lakh in the {period} "
+                                      f"statements ({lev:.2f}x); the Rs. {owed.value - then:,.1f} "
+                                      "lakh difference is to be reconciled lender by lender")
     a = assess(ledger, fig, facility_lakh, params, facility_rate)
     if "gap" in a and facility_lakh:
         m["wc_gap_cover"] = a["gap"] / facility_lakh
@@ -235,6 +317,8 @@ def metrics(ledger: Ledger | None, fig: Figures | None, *, statements_tie: bool 
     if "cover" in a:
         m["ca_cover"] = a["cover"]
         extra.update(cover_value=a["cover_value"], cover_owed=a["cover_owed"])
+        if facility_lakh:
+            extra["cover_note"] = f", at the full Rs. {facility_lakh:,.1f} lakh asked for"
     if "dscr" in a and m.get("DSCR") is None:
         m["DSCR"] = a["dscr"]
         extra["dscr_note"] = (f" — estimated: Rs. {a['emi_month']:,.2f} lakh a month of "
@@ -242,7 +326,7 @@ def metrics(ledger: Ledger | None, fig: Figures | None, *, statements_tie: bool 
                               "capital" + (" (all interest counted — conservative)"
                                            if a["dscr_conservative"] else "")
                               + (f" plus Rs. {a['facility_interest']:,.1f} lakh a year on this "
-                                 f"facility at {a['facility_rate']:g}%"
+                                 f"facility at {a['facility_rate']:g}%, drawn in full"
                                  if a.get("facility_interest") else
                                  " — interest on this facility not included (no rate on "
                                  "record)"))
@@ -276,7 +360,8 @@ def evaluate(rubric: dict[str, Any], ledger: Ledger | None, fig: Figures | None,
         if band is None:
             continue
         try:
-            says = str(band["says"]).format(v=v, a=abs(v), p=period, **extra)
+            says = str(band["says"]).format(
+                v=v, a=abs(v), p=extra.get(f"period_{rule['id']}", period), **extra)
         except (KeyError, ValueError, IndexError):
             says = str(band["says"])
         signal = band["signal"]

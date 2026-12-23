@@ -92,8 +92,18 @@ _RAW: list[tuple[str, str, str]] = [
     ("GET",    r"^/pulse/v1/news/(search|config|schedules|monitor)$", "run_news_scan"),
     ("POST",   r"^/pulse/v1/news/(email|email-digest|email-test)$", "run_news_scan"),
     ("POST",   r"^/pulse/v1/news/schedules(/(delete|run|update))?$", "run_news_scan"),
-    # The monitor: its coverage, and "Scan all now" / one firm's scan.
-    ("POST",   r"^/pulse/v1/news/monitor/scan$", "run_news_scan"),
+    # The monitor: its coverage, and "Scan all now" / one firm's scan. Judging every
+    # filed story again DISMISSES stories for the whole desk, so it is behind the same
+    # gate and not open to whoever is signed in.
+    ("POST",   r"^/pulse/v1/news/monitor/(scan|recheck)$", "run_news_scan"),
+    # The rest of the radar's screen reads firm names and what was caught for them: the
+    # live channel, the search agents' runs, the all-firms sweep, the stored digest and
+    # the reachability probe. The agents' Run and Sweep buttons and the Grok prompt are
+    # narrowed further inside PULSE (Admin or Management); this is the floor under them.
+    ("GET",    r"^/pulse/v1/news/(live|agents|diagnostics|grok-task)$", "run_news_scan"),
+    ("GET",    r"^/pulse/v1/digest$", "run_news_scan"),
+    ("POST",   r"^/pulse/v1/news/sweep$", "run_news_scan"),
+    ("POST",   r"^/pulse/v1/news/agents/[^/]+/(run|sweep)$", "run_news_scan"),
     # The mailbox reader. A person's own connection (/mail/me, connect, disconnect,
     # read-now) is unmapped on purpose: every signed-in person may manage their own
     # mailbox, and PULSE checks the identity headers itself. Placing a queued

@@ -36,7 +36,7 @@ class _RegisterStub:
     """The register as the workbench sees it: documents with content, cam-report rows."""
 
     def __init__(self) -> None:
-        self.docs: dict[str, tuple[str, str]] = {   # id -> (content_type, body)
+        self.docs: dict[str, tuple[str, str | bytes]] = {   # id -> (content_type, body)
             "prompt-1": ("text/markdown", "# CAM prompts\nAssess the borrower."),
             "fin-1": ("text/csv", "year,revenue\n2025,120"),
             "pdf-1": ("application/pdf", "%PDF-1.4 binary"),
@@ -56,7 +56,7 @@ class _RegisterStub:
             if doc_id not in self.docs:
                 return httpx.Response(404, request=httpx.Request("GET", u))
             ctype, body = self.docs[doc_id]
-            return httpx.Response(200, content=body.encode(),
+            return httpx.Response(200, content=body if isinstance(body, bytes) else body.encode(),
                                   headers={"content-type": ctype},
                                   request=httpx.Request("GET", u))
         if u.endswith("/v1/internal/cam-reports"):
@@ -722,3 +722,51 @@ async def test_letter_renders_into_the_template_package():
 
     fallback = markdown_into_template("# X", b"not a zip at all")
     assert fallback[:2] == b"PK"                  # standalone package fallback
+
+
+async def test_a_finalise_retried_after_a_failed_submit_submits_the_copy_on_file(monkeypatch):
+    import hashlib
+
+    app = _app(monkeypatch)
+    stub = _RegisterStub()
+    app.state.http = stub
+    stub.records[f"/v1/lending/{LENDING}"] = {"id": LENDING, "entity_id": "e-1"}
+    draft = "# CAM\n\nAcme Solar Private Limited: recommended."
+    stub.reports["cam-1"] = {"id": "cam-1", "lending_id": LENDING, "report_version": 1,
+                             "status": "Draft", "draft_md": draft, "source_doc_ids": []}
+    filed: list[dict] = []
+    failing = [True]
+    post, get = stub.post, stub.get
+
+    async def register_post(url, **kw):  # noqa: ANN001, ANN003, ANN202
+        u = str(url)
+        if "/documents/upload" in u:
+            data = kw["files"]["file"][1]
+            req = httpx.Request("POST", u)
+            if any(d["checksum"] == hashlib.sha256(data).hexdigest() for d in filed):
+                return httpx.Response(409, json={"detail": "This file is already on file as "
+                                                 "“CAM v1” in Deal Documents."}, request=req)
+            filed.append({"id": f"doc-{len(filed) + 1}", "status": "On File",
+                          "checksum": hashlib.sha256(data).hexdigest()})
+            return httpx.Response(201, json=filed[-1], request=req)
+        if "/submit" in u and failing[0]:
+            failing[0] = False
+            return httpx.Response(502, text="upstream down", request=httpx.Request("POST", u))
+        return await post(url, **kw)
+
+    async def register_get(url, **kw):  # noqa: ANN001, ANN003, ANN202
+        if str(url).endswith("/v1/documents"):
+            assert (kw.get("params") or {}).get("entity_id") == "e-1"
+            other = {"id": "doc-0", "status": "On File", "checksum": "0" * 64}
+            return httpx.Response(200, json={"items": [other, *filed], "next_cursor": None},
+                                  request=httpx.Request("GET", str(url)))
+        return await get(url, **kw)
+
+    stub.post, stub.get = register_post, register_get
+    first = await _call(app, "POST", f"/v1/cam/{LENDING}/finalise", json={})
+    assert first.status_code == 502 and "Submit failed" in first.text
+    again = await _call(app, "POST", f"/v1/cam/{LENDING}/finalise", json={})
+    assert again.status_code == 200, again.text
+    assert again.json()["document_id"] == "doc-1" and len(filed) == 1
+    assert stub.reports["cam-1"]["status"] == "Submitted"
+    assert stub.reports["cam-1"]["document_id"] == "doc-1"

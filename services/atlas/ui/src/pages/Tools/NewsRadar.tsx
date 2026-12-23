@@ -1,14 +1,19 @@
 import { useState, useRef, useMemo, useEffect, useCallback } from 'react';
-import { Box, Button, Chip, Typography, Paper, TextField, Accordion, AccordionSummary, AccordionDetails, Alert, Link, LinearProgress } from '@mui/material';
+import { Box, Button, Chip, Typography, Paper, TextField, Accordion, AccordionSummary, AccordionDetails, Alert, Link, LinearProgress, Menu, MenuItem, ListItemText } from '@mui/material';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import { useSearch } from '../../context/SearchContext';
 import { CodeText } from '../../components/common/Pills';
 import { db } from '../../api/atlasStore';
 import { useAuth } from '../../auth/AuthContext';
+import { can, whoCan } from '../../auth/rbac';
+import { apiErr } from '../../api/http';
+import ConfirmDialog from '../../components/common/ConfirmDialog';
 import { tokens } from '../../theme';
-import { newsService, monitorService, linkedFirms, evidenceText, news, watch, classify, fetchTerm, lastFailure, contextReason, isLiveBorrower, tradingName, SEV_LABEL, type Severity, type NewsItem, type Evidence, type MonitorStatus } from '../../services/newsService';
+import { newsService, monitorService, linkedFirms, evidenceText, news, watch, classify, fetchTerm, lastFailure, contextReason, isLiveBorrower, tradingName, safeUrl, SEV_LABEL, sevLabel, type Severity, type NewsItem, type Evidence, type MonitorStatus, type FoundBy } from '../../services/newsService';
 import { EmailNewsDialog, EmailAllFirmsDialog } from './EmailDialogs';
 import SchedulesDialog from './SchedulesDialog';
+import { AgentLogo } from './AgentLogo';
+import NewsBrief, { lagText, mirrorNotice, mirrorWhy, Because, readLead } from './NewsBrief';
 
 export interface AdhocState {
   term: string; running: boolean; items: { headline: string; url: string; source: string; when: string; severity: Severity }[];
@@ -23,31 +28,30 @@ const SEV_BG: Record<Severity, string> = {
   BLUE: '#1F6FA8',
 };
 
-const RUN_LABEL: Record<string, string> = {
-  hourly: 'Hourly batch', full: 'Scanning all firms', history: '12-month history',
-  official: 'Insolvency records check',
-};
-
-function SevPill({ s }: { s: Severity }) {
+function SevPill({ s, category }: { s: Severity; category?: string }) {
   return (
     <Box component="span" sx={{ flex: '0 0 auto', fontSize: 10, fontWeight: 800, borderRadius: '99px',
-      px: '9px', py: '2px', color: '#fff', bgcolor: SEV_BG[s] }}>{SEV_LABEL[s]}</Box>
+      px: '9px', py: '2px', color: '#fff', bgcolor: SEV_BG[s] }}>{sevLabel(s, category)}</Box>
   );
 }
 
 // One headline row — click anywhere opens the source article.
-function NewsLine({ severity, headline, url, meta, onOpen, actions, flag, evidence, about, official, seen }: {
-  severity: Severity; headline: string; url?: string; meta: string;
+function NewsLine({ severity, category, unconfirmed, headline, url, meta, onOpen, actions, flag, evidence, about, official, seen, agent, channel, lagMin, capped, quote, readBy, readNote, readHow, notRead, hint }: {
+  severity: Severity; category?: string; unconfirmed?: string; headline: string; url?: string; meta: string;
   onOpen: () => void; actions?: React.ReactNode; flag?: string;
-  evidence?: Evidence; about?: string; official?: boolean; seen?: boolean;
+  evidence?: Evidence; about?: string; official?: boolean; seen?: boolean; agent?: string;
+  channel?: string; lagMin?: number; capped?: boolean; quote?: string;
+  readBy?: string; readNote?: string; readHow?: 'opened' | 'headline_only';
+  notRead?: string; hint?: string;
 }) {
   const ev = evidenceText(evidence);
+  const link = safeUrl(url);
   return (
     <Box onClick={onOpen} title="Open the source article"
       sx={{ display: 'flex', alignItems: 'flex-start', gap: 1, py: 0.8, px: 1, cursor: 'pointer',
         borderTop: `1px solid ${tokens.line}`, borderLeft: `3px solid ${SEV_BG[severity]}`,
         '&:hover': { bgcolor: '#F7FAFB' } }}>
-      <SevPill s={severity} />
+      <SevPill s={severity} category={category} />
       <Box sx={{ flex: 1, minWidth: 0, opacity: seen ? 0.7 : 1 }}>
         {/* Who it is about, when it was found through a director or promoter. */}
         {about && (
@@ -59,10 +63,52 @@ function NewsLine({ severity, headline, url, meta, onOpen, actions, flag, eviden
               sx={{ fontSize: 10, fontWeight: 800, color: tokens.navy, border: `1px solid ${tokens.navy}`,
                 borderRadius: '4px', px: '4px', mr: 0.6, verticalAlign: 'middle' }}>RECORD</Box>
           )}
-          {url ? <Link href={url} target="_blank" rel="noopener" underline="hover"
+          {agent && (
+            <Box component="span" sx={{ mr: 0.6, verticalAlign: 'middle', display: 'inline-flex' }}>
+              <AgentLogo agent={agent}
+                title={`Found by the ${agent} search agent — PULSE opened the link and checked it names the firm`} />
+            </Box>
+          )}
+          {channel && (
+            <Box component="span"
+              title={`A ${channel} post, read by the agent through a search index — PULSE cannot open ${channel}; the post's words are quoted below. A claim, not a finding${capped ? '; held at amber until a second source says it' : ''}`}
+              sx={{ fontSize: 10, fontWeight: 800, color: '#0A66C2', border: '1px solid #0A66C2',
+                borderRadius: '4px', px: '4px', mr: 0.6, verticalAlign: 'middle' }}>{channel.toUpperCase()}</Box>
+          )}
+          {link ? <Link href={link} target="_blank" rel="noopener" underline="hover"
             onClick={(e) => e.stopPropagation()} sx={{ color: tokens.navy }}>{headline} ↗</Link> : headline}
+          {lagMin !== undefined && (
+            <Box component="span" title="Filed by the live channel this long after the story was published"
+              sx={{ fontSize: 10.5, fontWeight: 700, color: tokens.ok, ml: 0.6, whiteSpace: 'nowrap' }}>
+              live · {lagText(lagMin)}
+            </Box>
+          )}
         </Typography>
         <Typography sx={{ fontSize: 11.5, color: tokens.muted }}>{meta}{seen ? ' · ✓ seen' : ''}</Typography>
+        {quote && (
+          <Typography sx={{ fontSize: 11.3, fontStyle: 'italic', color: '#3A4A5A', mt: 0.2 }}>
+            “{quote}”{capped ? ' — red once a second source says it' : ''}
+          </Typography>
+        )}
+        {unconfirmed && (
+          <Typography sx={{ fontSize: 11.3, color: tokens.muted, mt: 0.2 }}>Not confirmed: {unconfirmed}</Typography>
+        )}
+        {/* WHAT THE AGENT ACTUALLY READ. "Claude read it" over a judgement made from the
+            headline alone (the page would not open) claims a reading that did not happen. */}
+        {readBy && readNote && (
+          <Typography title={readHow === 'opened'
+            ? `${readBy} opened the story and judged it by the desk's rules after PULSE filed it on the headline`
+            : readHow === 'headline_only'
+              ? `${readBy} could not open the page, so it judged the headline and snippet only. Open the source before acting`
+              : `${readBy}'s reading, filed before PULSE recorded whether the page was opened`}
+            sx={{ fontSize: 11.3, color: readHow === 'opened' ? '#2F4A3A' : '#5A4A1F', mt: 0.2 }}>
+            <b>{readLead(readBy, readHow)}:</b> {readNote}</Typography>
+        )}
+        {notRead && (
+          <Typography sx={{ fontSize: 11.3, color: tokens.muted, mt: 0.2 }}>
+            Graded by the headline rules; no agent read it ({notRead}).
+          </Typography>
+        )}
         {/* AN ALLEGATION IS NOT AN ORDER. Both are Ugly; the desk has to tell a probe
             from a ban before it acts, and the line says which this story is. */}
         {ev && (
@@ -75,6 +121,14 @@ function NewsLine({ severity, headline, url, meta, onOpen, actions, flag, eviden
         {flag && (
           <Typography title={flag} sx={{ fontSize: 11.3, fontWeight: 600, color: tokens.warn, mt: 0.2 }}>
             ⚠ good-news check — live borrower: {flag}
+          </Typography>
+        )}
+        {/* The browser's keyword rules, offered as a second look. The grade on the left
+            is PULSE's and stays PULSE's. */}
+        {!flag && hint && (
+          <Typography title="The browser's headline rules, not the grade: the grade is PULSE's"
+            sx={{ fontSize: 11.3, color: tokens.muted, mt: 0.2 }}>
+            Worth a second look, as we lend to this firm: {hint}
           </Typography>
         )}
       </Box>
@@ -97,6 +151,12 @@ export default function NewsRadar() {
      with Ugly, which is the opposite of how it is used, so it is its own toggle and it
      combines with whatever colour is selected. */
   const [liveOnly, setLiveOnly] = useState(false);
+  const [agentsOnly, setAgentsOnly] = useState(false);
+  // The proof panel's tiles: only the stories one finder had first.
+  const [finder, setFinder] = useState<FoundBy | ''>('');
+  // "Waiting for a look": ugly and bad stories nobody has marked seen.
+  const [waitingOnly, setWaitingOnly] = useState(false);
+  const [moreAt, setMoreAt] = useState<HTMLElement | null>(null);
   const [scan, setScan] = useState({ running: false, done: 0, total: 0, found: 0, failTerms: 0, why: '', firms: 0 });
   const [adhoc, setAdhoc] = useState<AdhocState>(BLANK_ADHOC);
   const [qBox, setQBox] = useState('');
@@ -112,33 +172,71 @@ export default function NewsRadar() {
      signed-in user. "Scan all now" is there for when the desk wants it this minute. */
   const [findings, setFindings] = useState<NewsItem[]>([]);
   const [days, setDays] = useState(30);
+  /* THE LAST READ THAT WORKED, and what it could not cover. `days` is the window it
+     was for: after the window changes, the list on screen belongs to the old one until
+     the new read lands, and the brief must not call it this window's answer. */
+  const [read, setRead] = useState<{ at: number; days: number; gaps: string[] } | null>(null);
   const [mstat, setMstat] = useState<MonitorStatus | null>(null);
+  /* The monitor's status, when the last ask failed: the error, when, and how many in a
+     row (for the backoff). The last good status stays on screen, marked as stale. */
+  const [sErr, setSErr] = useState<{ text: string; at: number; fails: number } | null>(null);
+  const [statusAt, setStatusAt] = useState(0);
   const [mErr, setMErr] = useState('');
   const [loading, setLoading] = useState(false);
-  const [showGaps, setShowGaps] = useState(false);
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState<{ sev: 'info' | 'error'; text: string } | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const readSeq = useRef(0);
 
   const loadFindings = useCallback(async () => {
+    const seq = ++readSeq.current;
     setLoading(true);
-    try { setFindings(await monitorService.findings(days)); setMErr(''); }
-    catch (e: any) { setMErr('Could not read the findings — ' + String(e?.message || e)); }
-    finally { setLoading(false); }
+    try {
+      const r = await monitorService.findings(days);
+      if (seq !== readSeq.current) return;      // a newer read (another window) is on its way
+      setFindings(r.items); setRead({ at: Date.now(), days, gaps: r.gaps }); setMErr('');
+    } catch (e: any) {
+      if (seq !== readSeq.current) return;
+      setMErr('Could not read the findings from the Register: ' + String(e?.message || e));
+    } finally { if (seq === readSeq.current) setLoading(false); }
   }, [days]);
   const loadStatus = useCallback(async () => {
-    try { setMstat(await monitorService.status()); }
-    catch { setMstat(null); }   // no monitor here: the screen falls back to browser scans
+    try {
+      setMstat(await monitorService.status());
+      setSErr(null); setStatusAt(Date.now());
+    } catch (e: any) {
+      // Never blank the brief for one failed call: keep the last good status and say it
+      // is stale. With no status ever, the screen says the monitor is not answering;
+      // it does not quietly turn into a browser-only radar.
+      setSErr((p) => ({ text: String(e?.message || e), at: Date.now(), fails: (p?.fails || 0) + 1 }));
+    }
   }, []);
   useEffect(() => { loadFindings(); }, [loadFindings]);
   useEffect(() => { loadStatus(); }, [loadStatus]);
-  // While a pass runs: its progress every 10 s, the findings it has filed every minute,
-  // and once more when it ends.
   const running = Boolean(mstat?.run?.running);
+  /* The status is asked for all the time: every 10 s while a pass runs, every minute
+     otherwise, and after a failure 15 s, 30 s, 1 min … up to 5 min apart. Each answer
+     (or failure) sets new state, which schedules the next ask. */
+  const fails = sErr?.fails || 0;
+  const nextIn = fails ? Math.min(300_000, 15_000 * 2 ** (fails - 1)) : running ? 10_000 : 60_000;
+  useEffect(() => {
+    const t = setTimeout(loadStatus, nextIn);
+    return () => clearTimeout(t);
+  }, [nextIn, loadStatus, mstat, sErr]);
+  // While a pass runs: the findings it has filed every minute, and once more when it ends.
   useEffect(() => {
     if (!running) return undefined;
-    const st = setInterval(loadStatus, 10_000);
     const fi = setInterval(loadFindings, 60_000);
-    return () => { clearInterval(st); clearInterval(fi); loadFindings(); };
-  }, [running, loadStatus, loadFindings]);
+    return () => { clearInterval(fi); loadFindings(); };
+  }, [running, loadFindings]);
+
+  /* A COPY OF ANOTHER SERVER'S RADAR (the test box mirroring production) runs nothing:
+     every control that would start work is off, and says why. */
+  const mirror = mstat?.mirror || null;
+  const offWhy = mirror ? mirrorWhy(mirror) : '';
+  // "Seen" and "Not relevant" are Register writes gated on edit_intel; offered only to
+  // the roles that hold it, so a credit reader is not handed a button that 403s.
+  const canTriage = can(user.roles, 'editIntel');
+  const refreshAll = () => { loadFindings(); loadStatus(); setRefreshKey((k) => k + 1); };
 
   // The local store still holds what this browser scanned itself (policy sweeps, and
   // the fallback when no monitor answers); a story already among the findings is shown once.
@@ -151,11 +249,15 @@ export default function NewsRadar() {
   const greens = all.filter((n) => n.severity === 'GREEN').length;
   const codes = Object.keys(db().clients || {});
   const lives = all.filter((n) => isLiveBorrower(n.code)).length;
+  const byAgents = all.filter((n) => n.agent).length;
 
   const q = search.trim().toLowerCase();
   const shown = all.filter((n) =>
     (!sev || n.severity === sev)
     && (!liveOnly || isLiveBorrower(n.code))
+    && (!agentsOnly || Boolean(n.agent))
+    && (!finder || (n.foundBy || 'search') === finder)
+    && (!waitingOnly || ((n.severity === 'RED' || n.severity === 'AMBER') && !n.acknowledged && Boolean(n.intelId)))
     && (!q || [n.headline, db().clients?.[n.code]?.name, n.code, n.term, n.source]
       .some((x) => String(x || '').toLowerCase().includes(q))));
 
@@ -186,15 +288,24 @@ export default function NewsRadar() {
   /* ---------------- scans ---------------- */
   /** Scan every firm now — on the server, in the background, paced for Google. The
    *  browser sweep below is kept only for a deployment with no monitor. */
+  const [askBrowser, setAskBrowser] = useState(false);
   const scanAllNow = async (mode: 'all' | 'history' | 'official' = 'all') => {
-    if (!mstat) { await scanAll(); return; }
+    if (mirror) return;
+    if (!mstat) {
+      // NO SILENT FALLBACK. With no answer from the monitor, a browser sweep is a
+      // different thing (slower, this tab only, kept in this browser), so the desk is
+      // asked first rather than given one under the server's button.
+      if (mode === 'all') setAskBrowser(true);
+      else setNotice({ sev: 'error', text: 'PULSE’s news monitor is not answering, so this cannot be started now.' });
+      return;
+    }
     const r = await monitorService.scanAll(user.full, mode);
-    setNotice(r.message);
+    setNotice({ sev: r.ok ? 'info' : 'error', text: r.message });
     await loadStatus();
   };
 
   const scanAll = async () => {
-    if (scan.running) return;
+    if (scan.running || mirror) return;
     // total 0 until the sweep knows its term list — an honest "reading the register…"
     // beats a fake denominator taken from the firm count.
     setScan({ running: true, done: 0, total: 0, found: 0, failTerms: 0, why: '', firms: codes.length });
@@ -239,26 +350,53 @@ export default function NewsRadar() {
 
   const [busyFirm, setBusyFirm] = useState('');
   const scanOne = async (code: string) => {
+    if (mirror) return;
+    const name = db().clients?.[code]?.name || code;
     setBusyFirm(code);
     try {
       if (mstat && (db().clients as any)?.[code]?.entityId) {
         const r = await monitorService.scanFirm(code, user.full);
-        setNotice(`${db().clients?.[code]?.name || code}: ${r.message}`);
+        setNotice({ sev: r.ok ? 'info' : 'error', text: `${name}: ${r.message}` });
         await loadFindings();
       } else {
-        await newsService.scanCompany(code, user.full);
+        // Said, not done quietly: this search ran in the browser, and its stories stay here.
+        const r = await newsService.scanCompany(code, user.full);
+        setNotice({ sev: r.fails ? 'error' : 'info',
+          text: `${name}: searched from this browser, as ${mstat ? 'the firm is not on the Register yet' : 'PULSE’s monitor is not answering'}. `
+            + `${r.added} new ${r.added === 1 ? 'story' : 'stories'}, kept in this browser only`
+            + (r.fails ? `; ${r.fails} search${r.fails === 1 ? '' : 'es'} failed (${lastFailure() || 'no reason given'})` : '') + '.' });
       }
     } finally { setBusyFirm(''); bump(); }
   };
 
+  /** The Register's refusal, in words the desk can act on. */
+  const triageErr = (e: any, what: string) => (e?.response?.status === 403
+    ? `The Register would not let you ${what}: you can mark stories only on firms you cover (${apiErr(e, what)}).`
+    : `Could not ${what}: ${apiErr(e, what)}`);
+
+  // The story just set aside, so it can be brought back. The Register's acknowledge
+  // clears the dismissal (custom.py acknowledge_intel), so Undo returns it marked seen.
+  const [undo, setUndo] = useState<NewsItem | null>(null);
   const triage = async (n: NewsItem, how: 'seen' | 'dismiss') => {
     try {
       if (how === 'seen') await monitorService.acknowledge(n, user.full);
       else await monitorService.dismiss(n, user.full);
       setFindings((fs) => how === 'dismiss' ? fs.filter((f) => f.id !== n.id)
         : fs.map((f) => (f.id === n.id ? { ...f, acknowledged: true } : f)));
+      if (how === 'dismiss') setUndo(n);
     } catch (e: any) {
-      setNotice('Could not record that — ' + String(e?.response?.data?.error?.detail || e?.message || e));
+      setNotice({ sev: 'error', text: triageErr(e, how === 'seen' ? 'mark this story seen' : 'set this story aside') });
+    }
+  };
+  const undoDismiss = async () => {
+    const n = undo;
+    if (!n) return;
+    try {
+      await monitorService.acknowledge(n, user.full);
+      setFindings((fs) => [{ ...n, acknowledged: true }, ...fs.filter((f) => f.id !== n.id)]);
+      setUndo(null);
+    } catch (e: any) {
+      setNotice({ sev: 'error', text: triageErr(e, 'bring this story back') });
     }
   };
 
@@ -374,6 +512,30 @@ export default function NewsRadar() {
 
   return (
     <>
+      {mirror && (
+        <Alert severity="info" sx={{ fontSize: 12.5, mb: 1 }}>{mirrorNotice(mirror)}</Alert>
+      )}
+      {/* ---- today on the book: what is waiting, and how the book is watched ---- */}
+      {mstat ? (
+        <NewsBrief findings={findings} loading={loading} error={mErr}
+          read={read}
+          days={days} onDays={setDays} onRefresh={refreshAll} refreshKey={refreshKey}
+          mstat={mstat} running={running}
+          statusErr={sErr ? { text: sErr.text, at: sErr.at, retryAt: sErr.at + nextIn, okAt: statusAt } : null}
+          picked={finder} onPick={setFinder}
+          waitingOnly={waitingOnly} onWaitingOnly={setWaitingOnly}
+          onTriage={triage} canTriage={canTriage} triageWho={whoCan('editIntel')}
+          onOpen={(n) => newsService.open(n, user.full)}
+          by={user.full}
+          oversees={(user.roles as string[]).some((r) => r === 'Admin' || r === 'Management')} />
+      ) : sErr ? (
+        <Alert severity="error" sx={{ fontSize: 12.5, mb: 1 }}
+          action={<Button color="inherit" size="small" onClick={refreshAll}>Try again</Button>}>
+          PULSE’s news monitor is not answering ({sErr.text}), so this screen cannot say how the book is
+          being watched or start a search on the server. Trying again at {new Date(sErr.at + nextIn)
+            .toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.
+        </Alert>
+      ) : null}
       {/* THE FILTER BAR SITS ABOVE EVERYTHING IT FILTERS.
           It used to live below the search box and its results, which read as though the
           colours belonged to the firm list alone — so a desk searching one company saw
@@ -384,7 +546,7 @@ export default function NewsRadar() {
         {stat('items', all.length, { filter: '', title: 'Everything on file — clears the filter' })}
         {stat('good', greens, { color: tokens.ok, filter: 'GREEN' })}
         {stat('ugly', reds, { color: tokens.bad, filter: 'RED' })}
-        {stat('bad', ambs, { color: tokens.warn, filter: 'AMBER' })}
+        {stat('bad or to check', ambs, { color: tokens.warn, filter: 'AMBER', title: 'Bad, watch, group and verify: the label on each story says which' })}
         {blues > 0 && stat('policy', blues, { color: SEV_BG.BLUE, filter: 'BLUE' })}
         {stat('firms watched', codes.length)}
         {/* A SECOND AXIS, set apart by a rule: exposure is not a colour, and it
@@ -394,118 +556,89 @@ export default function NewsRadar() {
         {lives > 0 && (
           <>
             <Box sx={{ width: '1px', height: 24, bgcolor: tokens.line, mx: 0.2 }} />
-            <Chip label={`💰 Live exposure (${lives})`} clickable size="small"
+            <Chip label={`Money out (${lives})`} clickable size="small"
               variant={liveOnly ? 'filled' : 'outlined'} color={liveOnly ? 'primary' : 'default'}
               title="Only firms we already have money out to — combines with the colour"
               onClick={() => setLiveOnly((v) => !v)} />
           </>
         )}
+        {/* What the search agents (Claude, Grok) added beyond PULSE's own name search —
+            combines with the colour and with Live exposure. */}
+        {byAgents > 0 && (
+          <Chip label={`Found by agents (${byAgents})`} clickable size="small"
+            variant={agentsOnly ? 'filled' : 'outlined'} color={agentsOnly ? 'primary' : 'default'}
+            title="Only stories the Claude or Grok search agent found — combines with the colour"
+            onClick={() => setAgentsOnly((v) => !v)} />
+        )}
+        {/* Filters set from the brief above, shown where the list is, so a narrowed
+            list always says why it is narrow. */}
+        {waitingOnly && (
+          <Chip size="small" color="primary" label="Waiting for a look" onDelete={() => setWaitingOnly(false)} />
+        )}
+        {finder && (
+          <Chip size="small" color="primary" onDelete={() => setFinder('')}
+            label={`Found first by ${{ search: 'the name search', live: 'a live feed', official: 'an official record', agent: 'an agent' }[finder]}`} />
+        )}
         <Box sx={{ flex: 1 }} />
-        <Button onClick={() => setSched('all')}>⏰ Schedule scan</Button>
-        {/* The question a search cannot answer: no articles reads the same whether the
-            company is quiet or this deployment has no way out to the internet. */}
-        <Button onClick={runProbe}>🩺 Check sources</Button>
-        {all.length > 0 && <Button onClick={() => setEmailAll(true)}>📧 Email firms’ news</Button>}
-        {/* Clears only what THIS browser scanned; the monitor's findings are the
-            Register's, and are set aside one by one ("Not relevant"), shared. */}
-        {news().length > 0 && <Button color="error" onClick={clearAll}>🗑 Clear browser scans</Button>}
-        {mstat && (
-          <Button disabled={running}
-            title="Every firm against ~2,000 past IBBI insolvency announcements (about 19 months), the SEBI orders feed and a fortnight of NSE filings — a few minutes, no news search"
-            onClick={() => scanAllNow('official')}>🏛 Insolvency records</Button>
-        )}
-        {mstat && (
-          <Button disabled={running}
-            title="Every firm and its promoters, 12 months back, plus the official records — hours, at Google's pace"
-            onClick={() => scanAllNow('history')}>📜 12-month history</Button>
-        )}
-        <Button variant="contained" disabled={scan.running || running} onClick={() => scanAllNow('all')}>
-          {scan.running || running ? 'Scanning…' : '📡 Scan all now'}
-        </Button>
+        <Because why={offWhy}>
+          <Button variant="contained" disabled={Boolean(mirror) || scan.running || running} onClick={() => scanAllNow('all')}
+            title={offWhy ? undefined : "Search every firm and its promoters now, in the background, at Google's pace"}>
+            {scan.running || running ? 'Searching…' : 'Search all firms now'}
+          </Button>
+        </Because>
+        <Button onClick={(e) => setMoreAt(e.currentTarget)} aria-haspopup="menu"
+          aria-expanded={Boolean(moreAt)} endIcon={<ExpandMoreIcon fontSize="small" />}>More</Button>
+        <Menu anchorEl={moreAt} open={Boolean(moreAt)} onClose={() => setMoreAt(null)}
+          MenuListProps={{ dense: true, sx: { maxWidth: 360 } }}>
+          {all.length > 0 && (
+            <MenuItem onClick={() => { setMoreAt(null); setEmailAll(true); }}>
+              <ListItemText primary="Email firms’ news" secondary="Send each firm’s stories to whoever covers it" />
+            </MenuItem>
+          )}
+          <MenuItem disabled={Boolean(mirror)} onClick={() => { setMoreAt(null); setSched('all'); }}>
+            <ListItemText primary="Schedule a search" secondary={offWhy || 'Search every firm at a set time and email the result'} />
+          </MenuItem>
+          {mstat && (
+            <MenuItem disabled={Boolean(mirror) || running} onClick={() => { setMoreAt(null); scanAllNow('official'); }}>
+              <ListItemText primary="Check the official records now"
+                secondary={offWhy || 'Every firm against IBBI insolvency notices, SEBI orders, NSE filings, rating actions and NCLT lists: a few minutes'} />
+            </MenuItem>
+          )}
+          {mstat && (
+            <MenuItem disabled={Boolean(mirror) || running} onClick={() => { setMoreAt(null); scanAllNow('history'); }}>
+              <ListItemText primary="Search 12 months back"
+                secondary={offWhy || "Every firm and its promoters, a year back, plus the official records' history: hours"} />
+            </MenuItem>
+          )}
+          <MenuItem onClick={() => { setMoreAt(null); runProbe(); }}>
+            <ListItemText primary="Test the news sources" secondary="Is it a quiet week, or can this server not reach the news?" />
+          </MenuItem>
+          {news().length > 0 && (
+            <MenuItem onClick={() => { setMoreAt(null); clearAll(); }} sx={{ color: tokens.bad }}>
+              <ListItemText primary="Clear this browser’s own scans" secondary="The monitor’s findings are kept" />
+            </MenuItem>
+          )}
+        </Menu>
       </Box>
 
-      {/* ---- the monitor: what has been searched, what has not, and why ---- */}
-      {mstat && (
-        <Paper variant="outlined" sx={{ borderColor: tokens.line, px: 1.2, py: 0.8, mb: 1, fontSize: 12 }}>
-          <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, alignItems: 'center' }}>
-            <Typography sx={{ fontSize: 12, fontWeight: 700 }}>🛰 Monitor</Typography>
-            <Typography sx={{ fontSize: 12, color: tokens.muted }}>
-              {mstat.enabled
-                ? <>{mstat.searched_fresh} of {mstat.firms} firms searched in the last {mstat.refresh_hours} h
-                  {mstat.next_batch && !running
-                    ? <> · next batch {new Date(mstat.next_batch * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</>
-                    : null}
-                  {' '}· Google {mstat.google_per_hour}/h
-                  {mstat.hours ? <> · searches nightly {mstat.hours}</> : null}</>
-                : 'off — searches run only when asked'}
-            </Typography>
-            {/* Promoters are where adverse news usually is; say how many firms have
-                theirs searched, so "nothing ugly" is read for what it covers. */}
-            {mstat.people && (
-              <Typography sx={{ fontSize: 12, color: mstat.people.firms_with_people < mstat.firms / 2 ? tokens.warn : tokens.muted }}
-                title="Key people set on the firm, plus lead contacts whose designation is a promoter or leadership role (full names only). Add people on the firm to widen this.">
-                · promoters searched for {mstat.people.firms_with_people} of {mstat.firms} firms
-                {mstat.people.from_leads ? ` (${mstat.people.from_leads} from leads)` : ''}
-              </Typography>
-            )}
-            {Object.entries(mstat.official || {}).map(([src, o]) => (
-              <Chip key={src} size="small" variant="outlined"
-                color={o.ok ? 'default' : 'error'}
-                title={`${o.detail}${o.at ? ' · read ' + new Date(o.at * 1000).toLocaleString() : ''}`}
-                label={`${o.ok ? '✓' : '⚠'} ${src}${o.ok && o.matched ? ` · ${o.matched} on our firms` : ''}`}
-                sx={{ height: 20, fontSize: 10.5 }} />
-            ))}
-            <Typography title={Object.entries(mstat.not_covered || {}).map(([k, v]) => `${k}: ${v}`).join('\n')}
-              sx={{ fontSize: 11, color: tokens.muted, cursor: 'help' }}>
-              not covered: {Object.keys(mstat.not_covered || {}).join(', ')}
-            </Typography>
-            <Box sx={{ flex: 1 }} />
-            {[7, 30, 90].map((d) => (
-              <Chip key={d} size="small" label={`${d} days`} clickable
-                variant={days === d ? 'filled' : 'outlined'} color={days === d ? 'primary' : 'default'}
-                onClick={() => setDays(d)} sx={{ height: 22 }} />
-            ))}
-            <Button onClick={() => { loadFindings(); loadStatus(); }} disabled={loading}>
-              {loading ? 'loading…' : '↻ Refresh'}
-            </Button>
-          </Box>
-          {running && (
-            <Box sx={{ mt: 0.6 }}>
-              <Typography sx={{ fontSize: 11.5, color: tokens.muted }}>
-                {RUN_LABEL[mstat.run.kind || ''] || 'Hourly batch'} — {mstat.run.done || 0} / {mstat.run.total || '…'} firms
-                {' '}· {mstat.run.filed || 0} new findings · {mstat.run.note}
-              </Typography>
-              <LinearProgress variant={mstat.run.total ? 'determinate' : 'indeterminate'}
-                value={mstat.run.total ? Math.round(((mstat.run.done || 0) / mstat.run.total) * 100) : undefined}
-                sx={{ mt: 0.4, height: 4, borderRadius: 99 }} />
-            </Box>
-          )}
-          {!running && mstat.run?.note && (
-            <Typography sx={{ fontSize: 11.5, color: tokens.muted, mt: 0.4 }}>
-              Last {(RUN_LABEL[mstat.run.kind || ''] || 'hourly batch').toLowerCase()}
-              {mstat.run.finished ? ` (${new Date(mstat.run.finished * 1000).toLocaleString()})` : ''}: {mstat.run.note}
-            </Typography>
-          )}
-          {/* NO SILENT GAPS: a firm the monitor could not completely search is named,
-              with the source that failed it, until it has been. */}
-          {mstat.gap_count > 0 && (
-            <Typography sx={{ fontSize: 11.5, mt: 0.4 }}>
-              <Link component="button" onClick={() => setShowGaps((v) => !v)} sx={{ fontSize: 11.5 }}>
-                {mstat.gap_count} firm{mstat.gap_count === 1 ? '' : 's'} not completely searched in the last day
-              </Link>
-              {showGaps && (
-                <Box component="span" sx={{ display: 'block', color: tokens.muted, mt: 0.3 }}>
-                  {mstat.gaps.map((g) => `${g.name} — ${Object.entries(g.down || {}).map(([s, w]) => `${s}: ${w}`).join('; ')
-                    || (g.last_ok ? 'last searched ' + new Date(g.last_ok * 1000).toLocaleString() : 'not reached yet')}`).join(' · ')}
-                  {mstat.gap_count > mstat.gaps.length ? ` · and ${mstat.gap_count - mstat.gaps.length} more` : ''}
-                </Box>
-              )}
-            </Typography>
-          )}
-        </Paper>
+      {/* Not dismissable: it is the state of the list below, not a message about it. With
+          the brief on screen, the brief says it, once. */}
+      {mErr && !mstat && (
+        <Alert severity="warning" sx={{ py: 0, fontSize: 12, mb: 1 }}
+          action={<Button color="inherit" size="small" onClick={loadFindings} disabled={loading}>Try again</Button>}>
+          {mErr}{read ? `. The list below is the read from ${new Date(read.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}${read.days !== days ? `, for the last ${read.days} days` : ''}.` : '. No findings from the monitor are shown.'}
+        </Alert>
       )}
-      {mErr && <Alert severity="warning" onClose={() => setMErr('')} sx={{ py: 0, fontSize: 12, mb: 1 }}>{mErr}</Alert>}
-      {notice && <Alert severity="info" onClose={() => setNotice('')} sx={{ py: 0, fontSize: 12, mb: 1 }}>{notice}</Alert>}
+      {notice && (
+        <Alert severity={notice.sev} onClose={() => setNotice(null)} sx={{ py: 0, fontSize: 12, mb: 1 }}>{notice.text}</Alert>
+      )}
+      {undo && (
+        <Alert severity="info" onClose={() => setUndo(null)} sx={{ py: 0, fontSize: 12, mb: 1 }}
+          action={<Button color="inherit" size="small" onClick={undoDismiss}
+            title="Brings the story back for the whole desk, marked seen">Undo</Button>}>
+          “{undo.headline.slice(0, 90)}{undo.headline.length > 90 ? '…' : ''}” is hidden for the whole desk.
+        </Alert>
+      )}
 
       {probe && (
         <Alert severity={/^NO source|could not reach/.test(probe) ? 'error' : 'info'}
@@ -535,7 +668,7 @@ export default function NewsRadar() {
         <Typography sx={{ fontSize: 11.5, color: tokens.muted }}>leave blank = last 3 months</Typography>
         <Box sx={{ flex: 1 }} />
         {(adhoc.term || adhoc.items.length) ? <Button onClick={searchClear}>↺ New search</Button> : null}
-        <Button onClick={() => setSched('plain')}>⏰ Schedules</Button>
+        <Button onClick={() => setSched('plain')}>Schedules</Button>
       </Box>
 
       {adhoc.term && (
@@ -598,9 +731,11 @@ export default function NewsRadar() {
         <Paper variant="outlined" sx={{ borderColor: tokens.line, p: 3, textAlign: 'center' }}>
           <Typography sx={{ color: tokens.muted, fontSize: 12.5 }}>
             {loading ? 'Reading the monitor’s findings…'
-              : mstat ? <>No findings in the last {days} days{mstat.searched_fresh ? '' : ' — the monitor has not searched yet'}.
-                Hit <b>📡 Scan all now</b> to search every firm this minute (only real articles are stored).</>
-                : <>No news on file — hit <b>📡 Scan all now</b> (requires internet; only real articles are stored).</>}
+              : mErr ? 'The monitor’s findings could not be read, so this list may be missing stories.'
+                : read && read.gaps.length ? `Nothing could be shown from what was read; part of the read failed: ${read.gaps.join('; ')}.`
+                  : mstat ? <>No findings in the last {days} days{mstat.searched_fresh ? '' : ' — the monitor has not searched yet'}.
+                    {!mirror && <> Use <b>Search all firms now</b> to search every firm this minute (only real articles are stored).</>}</>
+                    : <>No news on file from this browser’s own searches.</>}
           </Typography>
         </Paper>
       ) : !groups.length ? (
@@ -640,16 +775,22 @@ export default function NewsRadar() {
                     title="Our money is out to this firm, so good-looking news is flagged for review rather than filed as a win."
                     sx={{ height: 20, fontSize: 10.5 }} />
                 )}
-                <Button disabled={busyFirm === code}
-                  onClick={(e) => { e.stopPropagation(); scanOne(code); }}>
-                  {busyFirm === code ? 'searching…' : '↻ Scan'}
-                </Button>
-                {c.state && (
-                  <Button disabled={policyBusy === code}
-                    title={`Policy sweep: tariff / ALMM / payment-security / net-metering × ${c.state} — these never name the firm`}
-                    onClick={(e) => { e.stopPropagation(); policyScan(code); }}>
-                    {policyBusy === code ? 'sweeping…' : '⚡ Policy'}
+                <Because why={offWhy}>
+                  <Button disabled={Boolean(mirror) || busyFirm === code}
+                    aria-label={`Search ${c.name || code} now`}
+                    onClick={(e) => { e.stopPropagation(); scanOne(code); }}>
+                    {busyFirm === code ? 'searching…' : '↻ Scan'}
                   </Button>
+                </Because>
+                {c.state && (
+                  <Because why={offWhy}>
+                    <Button disabled={Boolean(mirror) || policyBusy === code}
+                      aria-label={`Policy sweep for ${c.state}`}
+                      title={offWhy ? undefined : `Policy sweep: tariff / ALMM / payment-security / net-metering × ${c.state} — these never name the firm`}
+                      onClick={(e) => { e.stopPropagation(); policyScan(code); }}>
+                      {policyBusy === code ? 'sweeping…' : '⚡ Policy'}
+                    </Button>
+                  </Because>
                 )}
               </Box>
             </AccordionSummary>
@@ -663,8 +804,11 @@ export default function NewsRadar() {
                 {terms.map((t, i) => (
                   <Typography key={i} sx={{ fontSize: 11.5, color: tokens.muted }}>
                     · {t}{' '}
-                    <Box component="span" onClick={() => delTerm(code, i)}
-                      sx={{ cursor: 'pointer', color: tokens.bad, fontWeight: 700 }}>×</Box>
+                    <Box component="button" type="button" onClick={() => delTerm(code, i)}
+                      aria-label={`Stop watching “${t}”`} title={`Stop watching “${t}”`}
+                      sx={{ font: 'inherit', border: 0, bgcolor: 'transparent', p: 0, cursor: 'pointer',
+                        color: tokens.bad, fontWeight: 700,
+                        '&:focus-visible': { outline: `2px solid ${tokens.teal}`, outlineOffset: 1 } }}>×</Box>
                   </Typography>
                 ))}
                 <Button onClick={() => addTerm(code)}>＋ owner / term</Button>
@@ -687,19 +831,23 @@ export default function NewsRadar() {
                 ) : null;
               })()}
               {items.map((n) => (
-                <NewsLine key={n.id} severity={n.severity} headline={n.headline} url={n.url}
+                <NewsLine key={n.id} severity={n.severity} category={n.category} unconfirmed={n.unconfirmed} headline={n.headline} url={n.url}
                   meta={`${n.source || ''} · ${n.when || ''}`
                     + (n.official || n.about || !n.term ? '' : ` · matched “${n.term}”`)}
                   about={n.about} evidence={n.evidence} official={n.official} seen={n.acknowledged}
+                  agent={n.agent} channel={n.channel} lagMin={n.lagMin} capped={n.capped} quote={n.quote}
+                  readBy={n.readBy} readNote={n.readNote} readHow={n.readHow} notRead={n.notRead} hint={n.hint}
                   flag={n.category === 'context-review'
                     ? (n.reason || contextReason(n.headline)) : undefined}
-                  actions={n.intelId ? (
+                  actions={n.intelId && canTriage ? (
                     <>
                       {!n.acknowledged && (
                         <Button size="small" title="Mark as read — shared with the desk"
+                          aria-label={`Mark seen: ${n.headline}`}
                           onClick={() => triage(n, 'seen')}>✓ Seen</Button>
                       )}
-                      <Button size="small" color="inherit" title="Not about this firm, or not material — hidden for everyone"
+                      <Button size="small" color="inherit" title="Not about this firm, or not material — hidden for everyone (Undo is offered)"
+                        aria-label={`Not relevant: ${n.headline}`}
                         onClick={() => triage(n, 'dismiss')}>✕ Not relevant</Button>
                     </>
                   ) : undefined}
@@ -710,6 +858,13 @@ export default function NewsRadar() {
         );
       })}
 
+      <ConfirmDialog open={askBrowser} title="Search from this browser?"
+        message={`PULSE’s news monitor is not answering${sErr ? ` (${sErr.text})` : ''}, so the server cannot search the book. `
+          + 'This browser can search every firm itself instead: it is slower, it runs only while this page stays open, '
+          + 'and what it finds is kept in this browser, not filed in the Register.'}
+        confirmLabel="Search from this browser" confirmColor="primary"
+        onCancel={() => setAskBrowser(false)}
+        onConfirm={() => { setAskBrowser(false); scanAll(); }} />
       <EmailNewsDialog open={emailNews} onClose={() => setEmailNews(false)} adhoc={adhoc} />
       <EmailAllFirmsDialog open={emailAll} onClose={() => setEmailAll(false)} items={all} />
       <SchedulesDialog open={sched !== false} prefillAll={sched === 'all'} onClose={() => setSched(false)} />

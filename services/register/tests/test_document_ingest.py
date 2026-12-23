@@ -116,6 +116,21 @@ async def test_an_edited_drive_file_is_a_new_version_not_a_second_document(clien
     assert old.json()["superseded_by"] == v2["document"]["id"]
 
 
+async def test_a_drive_file_moved_to_another_company_is_never_filed_on_the_first(
+        client: AsyncClient):
+    """The same Drive file (item drive:f9) first filed for company A, then handed in for
+    company B with changed bytes — it moved between customer folders. B gets its own new
+    paper; A's copy stays live and untouched."""
+    a, b = await _entity(client), await _entity(client)
+    first = await _ingest(client, a, b"%PDF stock statement A", "Stock.pdf", kind="drive",
+                          ref="drive:f9:r1", item="drive:f9", section="fin")
+    moved = await _ingest(client, b, b"%PDF stock statement B", "Stock.pdf", kind="drive",
+                          ref="drive:f9:r2", item="drive:f9", section="fin")
+    assert (first["outcome"], moved["outcome"]) == ("new", "new")
+    assert [d["id"] for d in await _live(client, a)] == [first["document"]["id"]]
+    assert [d["id"] for d in await _live(client, b)] == [moved["document"]["id"]]
+
+
 async def test_a_removed_document_is_not_brought_back_by_another_source(client: AsyncClient):
     eid = await _entity(client)
     a = await _ingest(client, eid, b"%PDF stale note", "note.pdf", kind="email", ref="email:m:1")

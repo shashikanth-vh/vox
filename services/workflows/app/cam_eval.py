@@ -66,7 +66,10 @@ def _has_value(text: str, value: float, tol: float) -> bool:
         places = len(raw.split(".")[1]) if "." in raw else 0
         step = Decimal(1).scaleb(-places)
         for scale in (Decimal(1), Decimal(100), Decimal("0.00001")):
-            want = (Decimal(str(value)) / scale).quantize(step)
+            try:
+                want = (Decimal(str(value)) / scale).quantize(step)
+            except ArithmeticError:
+                continue      # no rounding holds it (infinite, 28+ digits)
             if want == x or (scale == 1 and abs(float(x) - value) <= tol):
                 return True
     return False

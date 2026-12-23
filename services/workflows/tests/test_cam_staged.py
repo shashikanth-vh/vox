@@ -276,7 +276,8 @@ async def test_a_custom_prompt_still_gets_the_template_structure(monkeypatch):
         "source_doc_ids": ["fin-1"]})
     job = await _poll(app, start.json()["job_id"])
     assert job["mode"] == "single"
-    [(_sys, user)] = eng.fake.calls
+    # (the one word asked before the run, to learn the engine will answer, aside)
+    [(_sys, user)] = [c for c in eng.fake.calls if c[1] != "Reply: ready"]
     assert "CAM TEMPLATE (reproduce its structure" in user and "# CAM template" in user
 
 
@@ -628,3 +629,16 @@ def test_a_check_cannot_be_verified_by_a_source_prism_did_not_have():
     out = unverify_unavailable(table).splitlines()
     assert "NOT PERFORMED — the source was not available to PRISM" in out[2]
     assert "Partly verified via PULSE" in out[3]          # a real finding stands
+
+
+async def test_a_figure_a_line_break_cut_is_read_whole_and_said_on_its_row():
+    docs = [SourceDoc("d1", "Sanction letter.pdf", "[page 1]\nLimit Rs 2,50,\n00,000\n"
+                      "Processing fee of Rs. 1,25,000.\n3. Security", "sanction_letter", 1)]
+    fake = _Fake()
+    res = await draft_staged(generate=fake, system="S", prompt=parse_master_prompt(MASTER),
+                             docs=docs, analyst_notes="", cache=DigestCache(), model_id="m",
+                             progress=lambda *a: None)
+    sheet = next(u for _s, u in fake.calls if "Produce the FACT SHEET" in u)
+    assert "Rs 2,50,00,000" in sheet and "1,25,000.\n3. Security" in sheet
+    assert {"doc_id": "d1", "document": "Sanction letter.pdf",
+            "note": "1 figure(s) cut by a line break read whole"} in res.notes

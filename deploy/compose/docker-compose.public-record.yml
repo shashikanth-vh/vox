@@ -1,0 +1,99 @@
+# The public-record agents' two helpers, on a network of their own ("fetch") whose only
+# other member is the orchestrator — neither can reach the Register, Postgres or MinIO:
+#
+#   fetcher  — downloads and parses pages from the open web (python -m app.fetch_service),
+#              and carries the headless browser for pages built by scripts
+#              (Dockerfile.fetcher). Holds no credential of ours.
+#   searxng  — the agents' web search, self-hosted: no search API key, no per-query bill.
+#
+# No host ports. Merge after the base files:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod-posture.yml \
+#     -f docker-compose.public-record.yml up -d --build fetcher searxng orchestrator
+#
+# FIRST, once per host: sudo ./public-record-firewall.sh apply, and install
+# public-record-firewall.service so it survives a reboot. Without it the browser
+# refuses to start (the fetcher checks that it cannot reach the metadata service).
+#
+# Needs in .env: PUBLIC_RECORD_FETCH_KEY and SEARXNG_SECRET (openssl rand -hex 32 each),
+# and WORKFLOWS_PUBLIC_RECORD_ENABLED=true. Pin the search image you deploy:
+# SEARXNG_IMAGE=searxng/searxng@sha256:<digest of the tag you tested>.
+services:
+  fetcher:
+    build:
+      context: ../..
+      dockerfile: services/workflows/Dockerfile.fetcher
+    command: ["python", "-m", "app.fetch_service"]
+    environment:
+      FETCHER_API_KEY: "${PUBLIC_RECORD_FETCH_KEY:?Set PUBLIC_RECORD_FETCH_KEY}"
+      FETCHER_MAX_MB: "${WORKFLOWS_PUBLIC_RECORD_FETCH_MAX_MB:-3}"
+      # The headless browser (false = plain fetching only).
+      FETCHER_BROWSER: "${PUBLIC_RECORD_BROWSER:-true}"
+      # The browser stays off until this container is proved unable to reach the cloud
+      # metadata service — i.e. until public-record-firewall.sh has been applied.
+      FETCHER_REQUIRE_EGRESS_GUARD: "${PUBLIC_RECORD_REQUIRE_EGRESS_GUARD:-true}"
+      FETCHER_BLOCKED_HOSTS: "${WORKFLOWS_PUBLIC_RECORD_BLOCKED_HOSTS:-}"
+      # Chromium's own sandbox needs user namespaces, which Docker's default seccomp
+      # profile (and Ubuntu's AppArmor) deny an unprivileged container. So the browser
+      # runs without it and THIS CONTAINER is the sandbox: not root, read-only, every
+      # capability dropped, no new privileges, no credential, and a network whose only
+      # neighbours are the orchestrator and the search. Set false on a host whose
+      # seccomp/AppArmor profile allows user namespaces.
+      FETCHER_BROWSER_NO_SANDBOX: "${PUBLIC_RECORD_BROWSER_NO_SANDBOX:-true}"
+    networks: [fetch]
+    restart: unless-stopped
+    init: true                 # reaps the browser's child processes
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=512m"]
+    shm_size: 256m
+    mem_limit: 2g
+    cpus: 2
+    pids_limit: 400
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz')"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+  searxng:
+    image: ${SEARXNG_IMAGE:-searxng/searxng:latest}
+    environment:
+      SEARXNG_SECRET: "${SEARXNG_SECRET:?Set SEARXNG_SECRET}"
+      SEARXNG_BASE_URL: "http://searxng:8080/"
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+    networks: [fetch]
+    restart: unless-stopped
+    cap_drop: ["ALL"]
+    cap_add: ["CHOWN", "SETGID", "SETUID"]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=64m"]
+    mem_limit: 512m
+    cpus: 1
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+
+  orchestrator:
+    environment:
+      WORKFLOWS_PUBLIC_RECORD_FETCH_URL: "http://fetcher:8000"
+      WORKFLOWS_PUBLIC_RECORD_FETCH_KEY: "${PUBLIC_RECORD_FETCH_KEY:?Set PUBLIC_RECORD_FETCH_KEY}"
+      WORKFLOWS_PUBLIC_RECORD_SEARCH_KIND: "${WORKFLOWS_PUBLIC_RECORD_SEARCH_KIND:-searxng}"
+      WORKFLOWS_PUBLIC_RECORD_SEARCH_URL: "${WORKFLOWS_PUBLIC_RECORD_SEARCH_URL:-http://searxng:8080}"
+    networks: [default, fetch]
+    depends_on:
+      fetcher:
+        condition: service_healthy
+      searxng:
+        condition: service_healthy
+
+networks:
+  # The bridge is NAMED so the host firewall (public-record-firewall.sh) can hold to it
+  # whatever subnet Docker hands out: no metadata service, no private range, no host.
+  fetch:
+    driver_opts:
+      com.docker.network.bridge.name: br-prfetch

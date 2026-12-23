@@ -49,7 +49,7 @@ def test_guarantor_cover_is_graded_after_the_person_s_own_bureau_balances():
     assert g.bureau == 444.9 and round(g.net_after_bureau or 0, 1) == 25.1    # 470 − 444.9
     gc = _by(led)["guarantor_cover"]
     assert gc.signal == "AMBER" and "Rs. 25.1 lakh" in gc.evidence
-    assert "Rs. 272.5 lakh as declared" in gc.evidence
+    assert "Rs. 272.5 lakh of net assets they declared" in gc.evidence
     table = cam_facts.guarantor_table(led)
     assert "| 444.90 | 25.10 |" in table and "does not add up" in table
     # Liabilities above assets: RED.

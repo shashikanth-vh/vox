@@ -34,10 +34,7 @@ const LIFE_STAGES = ['Prospect', 'Onboarded', 'Active', 'Serviced', 'Vistaar —
 // Field-lock triggers (Forms spec v2.1). Syndication amt/type lock once the deal is
 // sanctioned / the mandate is executed; lending amount + sanction date lock on Sanctioned.
 const SYN_SANCTIONED = ['Sanctioned', 'Disbursed'];
-
-// The funnel terminals. A deal that has already ended has nothing left to close, so the
-// action is withdrawn rather than offered and then refused. Mirrors the register's
-// ALLOWED_TRANSITIONS, where all three are final.
+// A deal at one of the funnel's three ends has nothing left to close.
 const CLOSED_STAGES = new Set(['Closed Won', 'Closed Lost', 'Dropped']);
 
 /**
@@ -168,14 +165,12 @@ export default function CompanyDrawer({ code, onClose, onChanged, onAddProduct, 
   // scoped PER LINE: a desk asks about its own line only (an AM RM never requests a
   // lending stage move; review feedback).
   const canRequest = can(user.roles, 'requestStageChange');
-  // Closing a deal is a stage-change AUTHORITY action, never an RM convenience — the
-  // register gates /close on approve_stage_change, so the button is offered to exactly
-  // the roles whose click will succeed.
-  const canClose = can(user.roles, 'approveRequest');
   const canRequestFor = (line: StageLine) => canRequest && canRequestLine(user.roles, line);
   // Assigning the Deal Analyst is Credit Head's action (Admin/Mgmt override) — not the
   // BD Head who owns the rest of the Ownership section.
   const canAssign = can(user.roles, 'assignAnalystLending');
+  // Closing a deal records how it ended; it is the approving authority's call.
+  const canClose = can(user.roles, 'approveRequest');
   // Post-lock override: only Admin / Management may edit a locked (sanctioned/executed)
   // field; sanction-date edits after the 24h stamp are Admin-only (Forms spec).
   const adminOverride = user.roles.includes('Admin') || user.roles.includes('Management');
@@ -639,8 +634,9 @@ export default function CompanyDrawer({ code, onClose, onChanged, onAddProduct, 
         {/* Close discards whatever is staged — exactly what the header's × does, and it
             sits three inches from this one. Save is the only thing that writes. */}
         {/* Only once the company HAS a deal to close, and only for the authority that may.
-            A deal already at a funnel terminal has nothing left to close. */}
-        {canClose && (d as any)?.apiId && !CLOSED_STAGES.has(String((d as any)?.stage || '')) && (
+            A deal already at a funnel terminal has nothing left to close. The SAVED stage
+            decides, not an edit still staged in this drawer. */}
+        {canClose && (dSaved as any)?.apiId && !CLOSED_STAGES.has(String((dSaved as any)?.stage || '')) && (
           <Button variant="outlined" color="warning" onClick={() => setCloseOpen(true)}>Close deal</Button>
         )}
         <Button variant="outlined" onClick={requestClose}>Close</Button>
@@ -663,10 +659,10 @@ export default function CompanyDrawer({ code, onClose, onChanged, onAddProduct, 
 
       <LogInteractionDialog code={code} refType={refType} entityId={((db().clients[code] || {}) as any).entityId} open={logOpen} onClose={() => setLogOpen(false)} onDone={bump} />
       <DataRegisterDialog code={code} open={regOpen} onClose={() => setRegOpen(false)} />
-      <CloseDealDialog open={closeOpen} code={code} apiId={(d as any)?.apiId}
-        currentStage={(d as any)?.stage} onClose={() => setCloseOpen(false)}
-        onDone={() => { bump(); onChanged(); }} />
       <StageChangeDialog open={!!stageReq} code={code} presetLine={stageReq?.line} refId={stageReq?.refId} currentStage={stageReq?.current} onClose={() => setStageReq(null)} onDone={bump} />
+      <CloseDealDialog open={closeOpen} code={code} apiId={(dSaved as any)?.apiId}
+        currentStage={(dSaved as any)?.stage} onClose={() => setCloseOpen(false)}
+        onDone={bump} />
       <Company360Dialog open={c360} entityId={((db().clients[code] || {}) as any).entityId}
         company={c.name} onClose={() => setC360(false)} />
     </Drawer>

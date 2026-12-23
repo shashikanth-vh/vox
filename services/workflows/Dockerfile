@@ -22,8 +22,10 @@ FROM python:3.12-slim AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PATH="/opt/venv/bin:$PATH"
 # /data/cam-cache: the CAM's fact sheets on a volume (compose mounts one) — owned by the
 # worker here so a fresh named volume inherits that ownership.
-RUN groupadd -r worker && useradd -r -g worker worker && mkdir -p /app /data/cam-cache \
- && chown worker:worker /app /data/cam-cache
+# /data/studio: Studio's chats and their versions (compose mounts the studiodata volume;
+# a fresh named volume takes this folder's owner, so the worker can write it).
+RUN groupadd -r worker && useradd -r -g worker worker && mkdir -p /app /data/cam-cache /data/studio \
+ && chown worker:worker /app /data/cam-cache /data/studio
 COPY --from=builder /opt/venv /opt/venv
 WORKDIR /app
 COPY --chown=worker:worker services/workflows/app ./app

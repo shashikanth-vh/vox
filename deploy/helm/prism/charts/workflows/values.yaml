@@ -132,6 +132,10 @@ api:
     repairReasoningEffort: "low"
     # v1 | v2 (PRISM reads known layouts into a fact ledger and renders their tables)
     harness: "v1"
+    # v2: read the finished memo end to end and correct what contradicts itself
+    wholeReview: false
+    # v2: correct a part's sub-sections in one call (fewer tokens; compare a memo before use)
+    repairTogether: false
     # v2 reviewer engine ("" = the CAM engine) and the credit rubric ("" = packaged A3 bands)
     criticEngine: ""
     rubricPath: ""
@@ -151,8 +155,43 @@ api:
         existingSecretKey: sarvam-api-key
     docragUrl: ""           # e.g. http://prism-docrag ; empty = basic in-process extraction
     docragApiKey: ""        # must be one of DocRAG's config.apiKeys
+  # Studio: the Admin-only chat bench over Sarvam's APIs (uses cam.sarvam.apiKey).
+  studio:
+    enabled: false
+    # Studio → CAM: the largest single upload in MB (the edge caps a request at 64 MB).
+    camMaxFileMb: 45
+    # Studio chats kept on the server with versions: a path on a mounted, backed-up
+    # volume — the chart does not create one; mount it yourself, or leave this empty
+    # and chats stay in the Admin's browser.
+    dataDir: ""
+    # Public-record agents in Studio (needs studio.enabled too). search.kind: "brave"
+    # (key from existingSecret) or "searxng" (url); empty = checks go to a person.
+    publicRecord:
+      enabled: false
+      notifyEmail: false
+      exploreSteps: 8       # model turns per question; 0 = no exploring
+      leads: 3              # companies a run may follow up
+      runMaxTokens: 600000  # tokens one run may spend
+      runsPerHour: 12       # runs one Admin may start in an hour
+      blockedHosts: ""      # comma list of sources switched off
+      fetch:                # the isolated fetch service (python -m app.fetch_service)
+        url: ""
+        existingSecret: ""
+        existingSecretKey: fetch-key
+      search:
+        kind: ""
+        url: ""
+        existingSecret: ""
+        existingSecretKey: search-api-key
+  # A CAM or an IRG report has the firm's digital presence researched through PULSE.
+  digitalPresence:
+    enabled: false
+    waitSeconds: 1500       # the longest a report waits for the research
+    maxAgeDays: 14          # a dossier this recent is reused
   # Company 360 risk grade: computed by Chitti (POST /v1/risk-grade). Empty URL = off.
   riskGrade:
+    docSections: "all"      # Data Register sections read ("all" or codes: fin,bank,comp…)
+    sectionReasoningEffort: "low"
     chittiUrl: ""           # e.g. http://prism-chitti
     chittiApiKey:           # one of Chitti's gateway keys
       existingSecret: ""

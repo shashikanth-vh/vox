@@ -111,9 +111,12 @@ def trace(fig: Figures, workpaper: str) -> list[str]:
             continue
 
     def found(x: float) -> bool:
-        d = Decimal(str(abs(x)))
-        return any(d.quantize(Decimal(1).scaleb(-max(0, -v.as_tuple().exponent)),  # type: ignore[operator]
-                              ROUND_HALF_UP) == v for v in shown)
+        try:
+            d = Decimal(str(abs(x)))
+            return any(d.quantize(Decimal(1).scaleb(-max(0, -v.as_tuple().exponent)),  # type: ignore[operator]
+                                  ROUND_HALF_UP) == v for v in shown)
+        except ArithmeticError:
+            return False      # no rounding holds it (infinite, 28+ digits): not shown
 
     dropped = []
     for p in fig.periods:
@@ -235,6 +238,14 @@ def compute(fig: Figures) -> list[Ratio]:
         promoter = p["promoter_unsecured_loans"] or 0
         a = p["tnw"] - ded + (promoter if fig.subordinated else 0)
         adj.values[p.label] = a
+        # Said line by line: a draft explained a 5.6 lakh deduction by an unsecured loan,
+        # which no net worth turns on.
+        steps = [f"less {k.replace('_', ' ')} {p[k]:,.1f}" for k in
+                 ("intangibles", "related_party_advances", "group_investments") if p[k]]
+        if promoter and fig.subordinated:
+            steps.append(f"plus subordinated promoter loans {promoter:,.1f}")
+        if steps:
+            adj.notes.append(f"{p.label}: TNW {p['tnw']:,.1f} {', '.join(steps)} = {a:,.1f}")
         if p["term_debt"] is None and p["wc_debt"] is None:
             lev.values[p.label] = None
             continue

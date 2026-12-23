@@ -217,8 +217,14 @@ function NeedsYou() {
           onIgnore={(g) => void ignoreDomain(g.key, g.count)}
           onLender={(g) => void markLender(g.key)} />
       )}
-      {error && <Alert severity="error" sx={{ fontSize: 12.5, mb: 1 }}>{String((error as Error).message)}</Alert>}
-      {!isLoading && main.length === 0 && (
+      {error && (
+        <Alert severity="error" sx={{ fontSize: 12.5, mb: 1 }}>
+          The mail queue could not be read, so conversations may be waiting that are not shown here: {String((error as Error).message)}
+        </Alert>
+      )}
+      {isLoading && <Typography sx={{ fontSize: 13, color: tokens.muted }}>Reading the mail queue…</Typography>}
+      {/* "Nothing waiting" only after a read that worked: a failed read is not an empty queue. */}
+      {!isLoading && !error && main.length === 0 && (
         <Typography sx={{ fontSize: 13, color: tokens.muted }}>Nothing waiting. Conversations the reader can place go straight to the timelines.</Typography>
       )}
       <Stack spacing={1}>
@@ -257,11 +263,19 @@ function DriveFolders({ companies, byId, oversees, onToast }: {
   const qc = useQueryClient();
   const [picks, setPicks] = useState<Record<string, Pick | null>>({});
   const [busy, setBusy] = useState<string | null>(null);
-  const { data: folders = [] } = useQuery({
+  const { data: folders = [], error } = useQuery({
     queryKey: ['drive', 'queue'],
     queryFn: async () => { const r = await driveService.queue(); if (!r.ok) throw new Error(r.error); return r.data!.items; },
     refetchInterval: 60_000,
   });
+  // A failed read says so; it used to return nothing, which reads as "no folder waiting".
+  if (error) {
+    return (
+      <Alert severity="error" sx={{ fontSize: 12.5, mb: 2.5 }}>
+        The Drive folders waiting for a company could not be read: {String((error as Error).message)}
+      </Alert>
+    );
+  }
   if (folders.length === 0) return null;
 
   const pickFor = (f: DriveFolder): Pick | null => {
@@ -361,7 +375,7 @@ function DriveFolders({ companies, byId, oversees, onToast }: {
                 {f.book && <Chip size="small" variant="outlined" color={f.book === 'own_book' ? 'success' : 'info'} label={BOOK[f.book]} />}
                 <Typography sx={{ fontSize: 12, color: tokens.muted }}>
                   {oversees ? `in ${f.owner}'s Drive` : 'in your Drive'}
-                  {f.link ? <> · <a href={f.link} target="_blank" rel="noreferrer">open in Drive</a></> : null}
+                  {/^https?:\/\//i.test(f.link || '') ? <> · <a href={f.link || undefined} target="_blank" rel="noreferrer">open in Drive</a></> : null}
                 </Typography>
               </Stack>
               {f.suggested && (

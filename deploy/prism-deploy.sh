@@ -20,6 +20,11 @@
 #   ./prism-deploy.sh restore-secrets <secrets-*.tar.gz> # .env + VocX secrets + TLS certs
 #   ./prism-deploy.sh restore-plan                   # what protects this system, what exists,
 #                                                    # and exactly which files to restore from
+#   ./prism-deploy.sh mirror-send ubuntu@<test-box>  # production: send the Register + news
+#                                                    # memory to the test box (one way)
+#   ./prism-deploy.sh mirror-receive                 # test box: apply the newest copy (checked,
+#                                                    # swapped in, swapped back if unhealthy)
+#   ./prism-deploy.sh mirror-undo | mirror-status    # back to the data before the last copy
 #
 # THE RULES THIS SCRIPT EXISTS TO ENFORCE
 #
@@ -131,6 +136,12 @@ compose_files() {           # in a given tree, the -f flags that tree supports
   elif [[ -f "$tree/deploy/compose/docker-compose.chitti-grader.yml" ]] &&
        grep -qE '^CHITTI_GATEWAY_KEY=.+' "$tree/deploy/compose/.env" 2>/dev/null; then
     files+=(-f "$tree/deploy/compose/docker-compose.chitti-grader.yml")
+  fi
+  # The public-record agents' fetcher and search (test box), the same way: only when
+  # .env carries the fetcher's key. Left out, a scripted upgrade dropped them silently.
+  if [[ -f "$tree/deploy/compose/docker-compose.public-record.yml" ]] &&
+     grep -qE '^PUBLIC_RECORD_FETCH_KEY=.+' "$tree/deploy/compose/.env" 2>/dev/null; then
+    files+=(-f "$tree/deploy/compose/docker-compose.public-record.yml")
   fi
   printf '%s\n' "${files[@]}"
 }
@@ -1249,6 +1260,214 @@ cmd_verify() {
   if health_once; then say "${c_grn}healthy${c_off}"; else wait_healthy || die "not healthy"; fi
 }
 
+# ── mirror: production's data copied to a test box, nothing run twice ───────────
+# One box (production) searches, files and mails; a second (the test box) only RECEIVES
+# a copy of its Register database and PULSE's news memory, so the two never run the same
+# work twice. The copy goes one way: the source pushes over SSH with a key that reaches
+# the test box only; the test box holds no key to production.
+#
+#   on production (cron):  prism-deploy.sh mirror-send ubuntu@<test box>
+#   on the test box (cron): prism-deploy.sh mirror-receive
+#
+# What travels: the `register` database (pg_dump -Fc) and PULSE's monitor.json and
+# presence.json. What never travels: the access database (who may sign in here), the
+# Temporal databases, PULSE's mail tokens and digest schedules, VocX recordings, the
+# document files (MinIO), .env and every other secret. So on the copy a document's row
+# is there but its file is not, and the people who can sign in are the copy's own.
+#
+# The receive step restores into a side database, checks it, and only then swaps it in
+# (the old one kept as register_prev); a stack that does not come back healthy is
+# swapped back by itself. `mirror-undo` swaps back by hand; a PAUSE file in the mirror
+# folder stops receiving; `mirror-status` says what was applied when.
+MIRROR_DIR="${PRISM_MIRROR_DIR:-$ROOT/mirror}"
+MIRROR_REMOTE_DIR="${PRISM_MIRROR_REMOTE_DIR:-/opt/prism/mirror}"
+MIRROR_SSH_KEY="${PRISM_MIRROR_SSH_KEY:-}"
+MIRROR_KEEP="${PRISM_MIRROR_KEEP:-3}"
+MIRROR_NAME="${PRISM_MIRROR_NAME:-$(hostname -f 2>/dev/null || hostname)}"
+PULSE_MIRRORED=(monitor.json presence.json)
+
+pulse_volume() { docker volume ls -q | grep -x "${PROJECT}_pulsedata" || true; }
+
+register_revision() {        # $1: database name
+  dc "$LIVE" exec -T postgres psql -U prism -d "$1" -Atc \
+    "select version_num from alembic_version" 2>>"$LOG" < /dev/null | head -1
+}
+register_tables() {          # $1: database name — tables in the public schema
+  dc "$LIVE" exec -T postgres psql -U prism -d "$1" -Atc \
+    "select count(*) from information_schema.tables where table_schema='public'" 2>>"$LOG" < /dev/null
+}
+# Every exec here reads /dev/null: run from a script fed on stdin, `exec -T` would
+# otherwise swallow the rest of that script.
+psql_admin() { dc "$LIVE" exec -T postgres psql -U prism -d postgres -v ON_ERROR_STOP=1 -Atc "$1" >>"$LOG" 2>&1 < /dev/null; }
+
+cmd_mirror_send() {
+  local target="${1:-}"
+  [[ "$target" == *@* ]] || die "usage: $0 mirror-send <user@test-box>   (PRISM_MIRROR_SSH_KEY: the key)"
+  preflight
+  local out="$MIRROR_DIR/out/$STAMP"; mkdir -p "$out"
+  step "Taking the Register (register) → $out/register.dump"
+  dc "$LIVE" exec -T postgres pg_dump -U prism -Fc register > "$out/register.dump" 2>>"$LOG" < /dev/null ||
+    die "pg_dump failed"
+  dc "$LIVE" exec -T postgres pg_restore -l < "$out/register.dump" >/dev/null 2>>"$LOG" ||
+    die "the dump does not read back (pg_restore -l) — not sent"
+  local rev tables; rev="$(register_revision register)"; tables="$(register_tables register)"
+  [[ -n "$rev" ]] || die "could not read the Register's migration revision — not sent"
+  say "  $(du -h "$out/register.dump" | cut -f1), revision $rev, $tables tables"
+
+  step "Taking PULSE's news memory (${PULSE_MIRRORED[*]})"
+  local vol; vol="$(pulse_volume)"
+  [[ -n "$vol" ]] || die "no ${PROJECT}_pulsedata volume here — is this the box that runs PULSE?"
+  mkdir -p "$out/pulse"
+  local f
+  for f in "${PULSE_MIRRORED[@]}"; do
+    docker run --rm -v "$vol":/data:ro -v "$out/pulse":/out alpine \
+      sh -c "[ -f /data/$f ] && cp /data/$f /out/$f || true" 2>>"$LOG"
+    [[ -s "$out/pulse/$f" ]] && say "  $f: $(du -h "$out/pulse/$f" | cut -f1)" ||
+      warn "$f is missing or empty here — the copy keeps its own"
+  done
+
+  printf 'taken_at=%s\nsource=%s\nrevision=%s\ntables=%s\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$MIRROR_NAME" "$rev" "$tables" > "$out/manifest"
+  (cd "$out" && find . -type f ! -name SHA256SUMS | sort | xargs sha256sum > SHA256SUMS)
+
+  step "Sending to $target:$MIRROR_REMOTE_DIR/incoming/$STAMP"
+  local -a ssh_opts=(-o BatchMode=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=accept-new)
+  [[ -n "$MIRROR_SSH_KEY" ]] && ssh_opts+=(-i "$MIRROR_SSH_KEY")
+  # Unpacked under a .part name and renamed when whole: the rename is the ready signal,
+  # so the receiver never reads a copy still arriving.
+  tar -C "$out" -czf - . | ssh "${ssh_opts[@]}" "$target" \
+    "set -e; d='$MIRROR_REMOTE_DIR/incoming'; mkdir -p \"\$d/$STAMP.part\";
+     tar -xzf - -C \"\$d/$STAMP.part\"; mv \"\$d/$STAMP.part\" \"\$d/$STAMP\";
+     ls -1d \"\$d\"/*/ 2>/dev/null | grep -v '\\.part/\$' | head -n -$MIRROR_KEEP | xargs -r rm -rf" \
+    2>>"$LOG" || die "sending failed — nothing changed on $target (see $LOG)"
+  say "  sent"
+  ls -1d "$MIRROR_DIR"/out/*/ 2>/dev/null | head -n -"$MIRROR_KEEP" | xargs -r rm -rf
+  say "${c_grn}mirror sent${c_off}: revision $rev, taken $(sed -n 's/^taken_at=//p' "$out/manifest")"
+}
+
+mirror_put_pulse() {         # $1: folder holding the copied files — keeps *.before-mirror
+  local src="$1" vol; vol="$(pulse_volume)"
+  [[ -n "$vol" ]] || { warn "no ${PROJECT}_pulsedata volume — news memory not replaced"; return 0; }
+  local f
+  for f in "${PULSE_MIRRORED[@]}"; do
+    [[ -s "$src/$f" ]] || { warn "the copy has no $f — this box keeps its own"; continue; }
+    docker run --rm -v "$vol":/data -v "$(readlink -f "$src")":/in:ro alpine sh -c "
+      set -e; own=\$(stat -c %u:%g /data 2>/dev/null || echo 0:0)
+      [ -f /data/$f ] && cp -p /data/$f /data/$f.before-mirror
+      cp /in/$f /data/$f.incoming && mv /data/$f.incoming /data/$f && chown \$own /data/$f" \
+      2>>"$LOG" || die "could not put $f in place"
+  done
+}
+
+mirror_note() {              # $1: manifest — the note PULSE shows (PULSE_MIRROR_FILE)
+  local vol; vol="$(pulse_volume)"; [[ -n "$vol" ]] || return 0
+  local json
+  json="$(printf '{"source": "%s", "taken_at": "%s", "applied_at": "%s", "revision": "%s"}' \
+    "$(sed -n 's/^source=//p' "$1")" "$(sed -n 's/^taken_at=//p' "$1")" \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(sed -n 's/^revision=//p' "$1")")"
+  docker run --rm -v "$vol":/data alpine sh -c \
+    "own=\$(stat -c %u:%g /data); printf '%s' '$json' > /data/mirror.json; chown \$own /data/mirror.json" \
+    2>>"$LOG" || warn "could not write the copy's note — the screen will not know its age"
+}
+
+mirror_swap_back() {         # put register_prev and the .before-mirror files back
+  step "Putting the previous data back"
+  run dc "$LIVE" stop pulse register || true
+  psql_admin "select pg_terminate_backend(pid) from pg_stat_activity where datname in ('register','register_prev') and pid <> pg_backend_pid()" || true
+  psql_admin "drop database if exists register_failed" || true
+  psql_admin "alter database register rename to register_failed" ||
+    die "could not move the failed copy aside — fix by hand (register_prev holds the old data)"
+  psql_admin "alter database register_prev rename to register" ||
+    die "could not rename register_prev back — fix by hand"
+  local vol f; vol="$(pulse_volume)"
+  if [[ -n "$vol" ]]; then
+    for f in "${PULSE_MIRRORED[@]}"; do
+      docker run --rm -v "$vol":/data alpine sh -c \
+        "[ -f /data/$f.before-mirror ] && cp -p /data/$f.before-mirror /data/$f || true" 2>>"$LOG"
+    done
+  fi
+  run dc "$LIVE" up -d --no-deps register pulse || true
+  wait_healthy || warn "not healthy after putting the previous data back — check by hand"
+  reload_edge
+}
+
+cmd_mirror_receive() {
+  local quiet="${MIRROR_QUIET:-0}"
+  [[ -f "$MIRROR_DIR/PAUSE" ]] && { [[ "$quiet" == 1 ]] || say "paused ($MIRROR_DIR/PAUSE)"; return 0; }
+  local newest; newest="$( (ls -1d "$MIRROR_DIR"/incoming/*/ 2>/dev/null || true) | (grep -v '\.part/$' || true) | sort | tail -1)"
+  newest="${newest%/}"
+  if [[ -z "$newest" || "$(cat "$MIRROR_DIR/applied" 2>/dev/null || true)" == "$(basename "$newest")" ]]; then
+    [[ "$quiet" == 1 ]] && { [[ "$LOG" != /dev/null ]] && rm -f "$LOG"; return 0; }
+    say "nothing new to apply"; return 0
+  fi
+  preflight
+  step "Checking the copy $newest"
+  (cd "$newest" && sha256sum -c --quiet SHA256SUMS >>"$LOG" 2>&1) ||
+    die "the copy does not match its checksums — not applied"
+  local rev tables
+  rev="$(sed -n 's/^revision=//p' "$newest/manifest")"; tables="$(sed -n 's/^tables=//p' "$newest/manifest")"
+  compgen -G "$LIVE/services/register/migrations/versions/${rev}_*.py" >/dev/null ||
+    die "the copy is at Register revision $rev, which this box's code does not have — upgrade this box first"
+  grep -qE '^PULSE_MIRROR_OF=.+' "$LIVE/deploy/compose/.env" 2>/dev/null ||
+    warn "PULSE_MIRROR_OF is not set in .env — this PULSE will search and file on its own too"
+
+  step "Restoring into register_incoming (the live database is untouched)"
+  psql_admin "drop database if exists register_incoming" || die "could not clear register_incoming"
+  psql_admin "create database register_incoming owner prism" || die "could not create register_incoming"
+  dc "$LIVE" exec -T postgres pg_restore -U prism -d register_incoming --no-owner --no-acl \
+    < "$newest/register.dump" >>"$LOG" 2>&1 || die "the restore failed — not applied (see $LOG)"
+  [[ "$(register_revision register_incoming)" == "$rev" ]] ||
+    die "the restored copy is not at revision $rev — not applied"
+  [[ "$(register_tables register_incoming)" == "$tables" ]] ||
+    die "the restored copy has $(register_tables register_incoming) tables, not $tables — not applied"
+  say "  restored and checked: revision $rev, $tables tables"
+
+  step "Swapping it in (Register and PULSE stop for a minute)"
+  run dc "$LIVE" stop pulse register || die "could not stop pulse and register"
+  psql_admin "select pg_terminate_backend(pid) from pg_stat_activity where datname in ('register','register_incoming') and pid <> pg_backend_pid()" || true
+  psql_admin "drop database if exists register_prev" || die "could not clear register_prev"
+  psql_admin "alter database register rename to register_prev" || {
+    run dc "$LIVE" up -d --no-deps register pulse; die "could not move the live database aside — nothing changed"; }
+  psql_admin "alter database register_incoming rename to register" || {
+    psql_admin "alter database register_prev rename to register"
+    run dc "$LIVE" up -d --no-deps register pulse; die "could not swap the copy in — nothing changed"; }
+  mirror_put_pulse "$newest/pulse"
+  mirror_note "$newest/manifest"
+  run dc "$LIVE" up -d --no-deps register pulse || true
+  if ! wait_healthy; then
+    warn "the stack did not come back healthy on the copy — putting the previous data back"
+    mirror_swap_back
+    die "copy $(basename "$newest") not applied"
+  fi
+  reload_edge
+  basename "$newest" > "$MIRROR_DIR/applied"
+  say "${c_grn}copy applied${c_off}: $(sed -n 's/^source=//p' "$newest/manifest"), taken $(sed -n 's/^taken_at=//p' "$newest/manifest"), revision $rev"
+  say "  the previous data is register_prev (and *.before-mirror in PULSE): $0 mirror-undo"
+}
+
+cmd_mirror_undo() {
+  preflight
+  dc "$LIVE" exec -T postgres psql -U prism -d postgres -Atc \
+    "select 1 from pg_database where datname='register_prev'" 2>>"$LOG" < /dev/null | grep -qx 1 ||
+    die "there is no register_prev to go back to"
+  mirror_swap_back
+  rm -f "$MIRROR_DIR/applied"
+  touch "$MIRROR_DIR/PAUSE"
+  say "${c_grn}back on the previous data${c_off}; receiving is paused (rm $MIRROR_DIR/PAUSE to resume)"
+}
+
+cmd_mirror_status() {
+  preflight
+  step "Mirror ($MIRROR_DIR)"
+  [[ -f "$MIRROR_DIR/PAUSE" ]] && say "  receiving is PAUSED"
+  say "  applied : $(cat "$MIRROR_DIR/applied" 2>/dev/null || echo none)"
+  say "  waiting : $(ls -1 "$MIRROR_DIR"/incoming 2>/dev/null | tr '\n' ' ' || true)"
+  say "  sent    : $(ls -1 "$MIRROR_DIR"/out 2>/dev/null | tr '\n' ' ' || true)"
+  local vol; vol="$(pulse_volume)"
+  [[ -n "$vol" ]] && say "  PULSE   : $(docker run --rm -v "$vol":/data:ro alpine cat /data/mirror.json 2>/dev/null || echo 'no copy note')"
+  say "  Register: revision $(register_revision register)"
+}
+
 # ── entry ────────────────────────────────────────────────────────────────────
 # THE DIAGNOSIS MUST SURVIVE THE FAULT IT IS DIAGNOSING. Running as a user who cannot
 # write $ROOT means the log file cannot be opened either — and `say` piping into a dead
@@ -1284,7 +1503,11 @@ case "${1:-}" in
               backup_vocx >/dev/null; backup_pulse >/dev/null; backup_docrag >/dev/null
               backup_secrets >/dev/null; snapshot_images >/dev/null
               say "${c_grn}backup complete${c_off} → $BACKUPS" ;;
+  mirror-send)    shift; cmd_mirror_send "$@" ;;
+  mirror-receive) shift; cmd_mirror_receive "$@" ;;
+  mirror-undo)    cmd_mirror_undo ;;
+  mirror-status)  cmd_mirror_status ;;
   status)     cmd_status ;;
   verify)     cmd_verify ;;
-  *) sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \?//'; exit 1 ;;
+  *) sed -n '2,27p' "${BASH_SOURCE[0]}" | sed 's/^# \?//'; exit 1 ;;
 esac

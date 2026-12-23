@@ -236,3 +236,22 @@ async def test_apply_rls_provisions_login_and_is_tenant_isolated(monkeypatch):
             await s.execute(text("DROP ROLE IF EXISTS register_app"))
             await s.commit()
         await dispose_engine()
+
+
+async def test_every_tenant_policy_reads_an_empty_setting_as_no_tenant():
+    """A pooled connection that once held a transaction-local tenant reads the setting
+    as '' (not NULL), and ``''::uuid`` raises. Every tenant policy must cast through
+    NULLIF(…, '') — 0026 repaired the enquiry tables; 0039 repairs document_sources."""
+    # Its own engine, disposed at the end: a pooled connection left on this test's event
+    # loop breaks the next test that draws from the pool.
+    init_engine(get_settings())
+    try:
+        async with get_sessionmaker()() as s:
+            rows = (await s.execute(text(
+                "SELECT tablename, qual FROM pg_policies "
+                "WHERE schemaname = 'public' AND qual LIKE '%app.current_tenant%'"))).all()
+    finally:
+        await dispose_engine()
+    bare = sorted(t for t, qual in rows
+                  if "::uuid" in qual and "NULLIF" not in qual.upper())
+    assert "document_sources" not in bare, bare

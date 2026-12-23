@@ -34,6 +34,7 @@ import asyncio
 import json
 import re
 import time
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -46,7 +47,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.cam import extract_text, image_suffix, is_pdf
 from app.cam_pipeline import _uniq, claims_missing, focus_workbook, summarise_ledgers
 from app.docx_out import markdown_to_docx
-from app.panorama_bridge import unpack_zip
+from app.archive import is_zip, unpack_zip
 from app.risk_facts import coverage, facts_of, flags_from, key_figures, mask_ids
 
 log = get_logger("panorama.risk_grade")
@@ -95,26 +96,6 @@ _KIND_OF_NAME = (("bank statement analysis", r"\bbsa\b|statement analysis"),
                  ("constitution / registration", r"deed|registration certificate|incorporation"
                                                  r"|msme|udyam|gst certificate"),
                  ("KYC", r"\bpan\b|aadha?a?r|kyc|passport|voter"))
-# A desk zip's members, typed by suffix for the reader (unpack_zip keeps only these).
-_MEMBER_CTYPE = {".pdf": "application/pdf", ".xls": "application/vnd.ms-excel",
-                 ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                 ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-                 ".webp": "image/webp", ".tif": "image/tiff", ".tiff": "image/tiff"}
-
-
-def is_zip(name: str, ctype: str, blob: bytes) -> bool:
-    """A zip ARCHIVE of documents — not an .xlsx/.docx/.pptx, which are zips too and
-    carry [Content_Types].xml at their root. (Sniffing for "xl/" in the first bytes
-    mistook an archive holding an uncompressed .xlsx for a workbook.)"""
-    if not blob.startswith(b"PK"):
-        return False
-    import io
-    import zipfile
-    try:
-        names = zipfile.ZipFile(io.BytesIO(blob)).namelist()
-    except zipfile.BadZipFile:
-        return False
-    return "[Content_Types].xml" not in names
 # The Data Register stores a section as the UI's short code (documentsService.ts);
 # settings and reports use the names people see. Both are accepted.
 SECTION_NAMES = {"kyc": "Company KYC & Corporate Documents", "prom": "Promoters & Management",
@@ -180,13 +161,16 @@ def read_order(d: dict[str, Any]) -> tuple[int, int, str]:
 
 def fingerprint(panorama: dict[str, Any], news: list[dict[str, Any]],
                 rows: list[dict[str, Any]], day: str,
-                records: dict[str, list[dict[str, Any]]] | None = None) -> str:
+                records: dict[str, list[dict[str, Any]]] | None = None,
+                dossier: str = "") -> str:
     """What a grade would be computed from: the records, the Data Register LISTING
     (each file's id and checksum — a replaced file changes it), the news, the day
     (days-in-stage moves daily). Equal fingerprints → the same grade.
 
     Built from the listing, not the files' text, so a regrade with nothing new is
-    answered before any file is downloaded or read — seconds, not minutes."""
+    answered before any file is downloaded or read — seconds, not minutes. ``dossier`` is
+    the digital-presence dossier on file ("none", "done:<request>"): a report written
+    without it is kept, and a finished one, once on file, supersedes it."""
     import hashlib
     import json as _json
 
@@ -197,6 +181,8 @@ def fingerprint(panorama: dict[str, Any], news: list[dict[str, Any]],
                                  str(d.get("updated_at") or ""), str(d.get("section")),
                                  str(d.get("title") or ""), str(d.get("status") or ""))
                                 for d in rows or [])}
+    if dossier:
+        body["dossier"] = dossier
     return hashlib.sha256(_json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()
 
 
@@ -679,7 +665,10 @@ def mount_risk_grade(app: Any, settings: Any, *, denied: Any, verified_email: An
             if err is not None:
                 notes.append(f"{kind}: {err}")
             if kind == "intelligence":
-                rows = [r for r in rows if not r.get("is_dismissed")]
+                # The digital-presence dossier reaches the full report fact by fact, with
+                # each one's standing (app.digital_presence); its summary is not evidence.
+                rows = [r for r in rows if not r.get("is_dismissed")
+                        and r.get("intel_type") != "digital_presence"]
             stamp = {"interactions": "occurred_at", "intelligence": "observed_at",
                      "financials": "period_end", "monitoring": "due_date"}[kind]
             rows.sort(key=lambda r: str(r.get(stamp) or r.get("created_at") or ""), reverse=True)
@@ -753,12 +742,12 @@ def mount_risk_grade(app: Any, settings: Any, *, denied: Any, verified_email: An
                 if not is_zip(name, ctype, got.content):
                     return [await read_one(fate, str(d.get("id")), got.content, ctype, name)]
                 members, skips = unpack_zip(got.content, name)
-                out = [{**fate, "name": s["file"].replace(f"{name}/", f"{name} / ", 1),
-                        "in_zip": name, "reason": s["reason"]} for s in skips]
-                for i, (member, data, suffix) in enumerate(members):
+                out = [{**fate, "name": s["file"], "in_zip": name, "reason": s["reason"]}
+                       for s in skips]
+                for i, m in enumerate(members):
                     out.append(await read_one(
-                        {**fate, "name": f"{name} / {member}", "in_zip": name},
-                        f"{d.get('id')}-{i}", data, _MEMBER_CTYPE.get(suffix, ""), member))
+                        {**fate, "name": f"{name} / {m.name}", "in_zip": name},
+                        f"{d.get('id')}-{i}", m.data, m.ctype, m.name))
                 return out or [{**fate, "reason": "the zip holds no files"}]
 
         fates = [f for group in await asyncio.gather(*(one(d) for d in rows)) for f in group]
@@ -1129,14 +1118,39 @@ def mount_risk_grade(app: Any, settings: Any, *, denied: Any, verified_email: An
 
     async def _run_full(job: dict[str, Any], ctx: Any, caller: Any, who: str,
                         p: dict, company: str, entity_id: str | None,
-                        gathered: tuple, fp: str) -> None:
+                        gathered: tuple, fp_of: Callable[[str], str], dossier: str) -> None:
         from app import irg
         from app.cam import _SYSTEM, build_engine
+        from app import digital_presence as dp
         from app.cam_pipeline import DigestCache, SourceDoc, draft_staged, qa_markdown
+        from app.public_record import saved_lines
+
+        http = ctx.app.state.http
+
+        def as_caller(method: str, path: str) -> dict[str, str]:
+            return reg_headers(ctx, caller, who, method, path)
+
+        async def look() -> dict[str, Any]:
+            """The firm's public footprint, researched while the file is read."""
+            if not getattr(settings, "digital_presence_enabled", False):
+                return dp.off("")
+            entity = None
+            if entity_id:
+                path = f"/v1/entities/{entity_id}"
+                try:
+                    r = await http.get(f"{base}{path}", headers=as_caller("GET", path))
+                except httpx.HTTPError as exc:
+                    return dp.off("the company's record could not be read "
+                                  f"({type(exc).__name__})")
+                if r.status_code >= 300:
+                    return dp.off(f"the company's record could not be read (HTTP {r.status_code})")
+                entity = r.json()
+            return await dp.research(http, settings, entity)
 
         def progress(stage: str, done: int, total: int) -> None:
             job.update(stage=stage, done=done, total=total, updated=time.time())
 
+        researching = asyncio.create_task(look())
         try:
             progress("Reading the file", 0, 1)
             (rows, doc_note), (news, news_note), (records, record_notes) = gathered
@@ -1173,6 +1187,13 @@ def mount_risk_grade(app: Any, settings: Any, *, denied: Any, verified_email: An
                 res.extra["grade"] = g
                 return irg.grade_context(g)
 
+            if not researching.done():
+                progress(dp.STAGE, 0, 1)
+            presence = await researching
+            unsaved = await dp.save(http, base, as_caller, entity_id or "", presence)
+            job.update(digital_presence={
+                "state": presence["state"], "facts": len(presence.get("facts") or []),
+                "why": presence.get("why") or "", **({"not_saved": unsaved} if unsaved else {})})
             public = "\n".join(
                 [f"PULSE news (12 months): {len(news)} headline(s) naming the firm or its "
                  "people" + (f" — {news_note}" if news_note else "")]
@@ -1181,12 +1202,13 @@ def mount_risk_grade(app: Any, settings: Any, *, denied: Any, verified_email: An
                 + ["Intelligence on the Register (not dismissed):"]
                 + [f"  - {r.get('observed_at') or '?'} · {r.get('source') or '?'} · "
                    f"{r.get('signal') or '—'} · {r.get('title')}"
-                   for r in records.get("intelligence") or []][:60])
+                   for r in records.get("intelligence") or []][:60]
+                + await saved_lines(http, base, as_caller, entity_id or "")
+                + dp.context_lines(presence))
             notes = json.dumps({"interactions": records.get("interactions") or [],
                                 "monitoring": records.get("monitoring") or [],
                                 "financials_on_register": records.get("financials") or []},
                                ensure_ascii=False, default=str)[:60_000]
-            http = ctx.app.state.http
             effort = (getattr(settings, "cam_digest_reasoning_effort", "") or None
                       if "reasoning_effort" in getattr(engine, "extra_body", {}) else None)
             res = await draft_staged(
@@ -1214,6 +1236,8 @@ def mount_risk_grade(app: Any, settings: Any, *, denied: Any, verified_email: An
             md = irg.assemble(res.draft_md, g, flags, irg.appendix_md(
                 g, fates, kinds, {k: len(v) for k, v in records.items()},
                 qa_markdown(res.qa), workpaper))
+            if annex := dp.annex_md(presence, "APPENDIX E"):
+                md = f"{md.rstrip()}\n\n{annex}\n"
             said_missing = grade_claims_missing(g, kinds)
             inputs = {**(g.get("inputs") or {}), "documents": fates, "news_note": news_note,
                       "records": {k: len(v) for k, v in records.items()},
@@ -1227,16 +1251,23 @@ def mount_risk_grade(app: Any, settings: Any, *, denied: Any, verified_email: An
             cache[_key(entity_id, company, p.get("restricted") or [])] = (time.monotonic(), grade)
             job.update(status="done", stage="Done", grade=grade, report_md=md, qa=res.qa,
                        calls=res.calls, notes=res.notes, finished=time.time())
+            # Nothing on file changes → the next request is answered from this. One written
+            # without the research is kept too (each click rebuilt it with three fresh
+            # readings), under the dossier as it stood; a finished dossier saved now, or
+            # later, makes a new fingerprint, so the report with it supersedes this one.
             if not any(f.get("transient") for f in fates):
-                # Nothing on file changes → the next request is answered from this.
-                _store(fp, {"grade": grade, "report_md": md, "qa": res.qa,
-                            "generated": time.time()})
+                now = (f"done:{presence.get('id')}" if presence.get("state") == "done"
+                       and entity_id and not unsaved else dossier)
+                _store(fp_of(now), {"grade": grade, "report_md": md, "qa": res.qa,
+                                    "generated": time.time()})
             log.info("irg_report", extra={"company": company, "rating": g.get("label"),
                                           "score": g.get("score"), "calls": res.calls,
                                           "seconds": round(time.time() - job["started"])})
         except Exception as exc:  # noqa: BLE001 — the job reports it; nothing half-filed
             log.warning("irg_report_failed", extra={"company": company, "error": str(exc)})
             job.update(status="failed", error=str(exc), finished=time.time())
+        finally:
+            researching.cancel()          # the wait only: what is found is kept in PULSE
 
     def _full_view(job: dict[str, Any]) -> dict[str, Any]:
         return {k: v for k, v in job.items() if not k.startswith("_")}
@@ -1269,8 +1300,17 @@ def mount_risk_grade(app: Any, settings: Any, *, denied: Any, verified_email: An
                                         _pulse(request, p, company),
                                         _records(request, caller, who, entity_id))
         (rows, _dn), (news, _nn), (records, _rn) = gathered
-        fp = fingerprint(trim_panorama(p), news, rows, datetime.now(UTC).date().isoformat(),
-                         records)
+        day = datetime.now(UTC).date().isoformat()
+
+        def fp_of(dossier: str) -> str:
+            return fingerprint(trim_panorama(p), news, rows, day, records, dossier=dossier)
+
+        from app import digital_presence as dp
+        dossier = (await dp.on_file(request.app.state.http, base,
+                                    lambda m, path: reg_headers(request, caller, who, m, path),
+                                    entity_id)
+                   if getattr(settings, "digital_presence_enabled", False) and entity_id else "")
+        fp = fp_of(dossier)
         if not payload.refresh and (hit := _stored(fp)) is not None:
             job.update(status="done", stage="Done", grade=hit["grade"],
                        report_md=hit["report_md"], qa=hit.get("qa"), reused=True,
@@ -1284,7 +1324,7 @@ def mount_risk_grade(app: Any, settings: Any, *, denied: Any, verified_email: An
         full_jobs[job_id] = job
         ctx = SimpleNamespace(headers=dict(request.headers), app=request.app)
         task = asyncio.create_task(_run_full(job, ctx, caller, who, p, company, entity_id,
-                                             gathered, fp))
+                                             gathered, fp_of, dossier))
         full_tasks.add(task)
         task.add_done_callback(full_tasks.discard)
         return {k: v for k, v in _full_view(job).items() if k != "report_md"}

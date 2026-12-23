@@ -498,7 +498,8 @@ def _zip_register() -> _Register:
                            "title": "GST returns", "original_filename": "GSTR3B Reports.zip"}])
     CONTENT["z1"] = ("application/x-zip-compressed", _zip({
         "BOI - a_BSA_Report.xlsx": b"PK\x03\x04xl/ workbook", "BOB Apr-Jun.pdf": b"%PDF-1.4",
-        "readme.txt": b"hello"}))
+        "readme.txt": b"hello",
+        "Kotak Apr.html": b"<html><style>p{x:y}</style><body><p>Kotak statement April</p></body></html>"}))
     CONTENT["z2"] = ("application/zip", _zip({"notes.docx": b"x"}))
     return reg
 
@@ -510,8 +511,11 @@ async def test_a_zip_is_opened_and_each_file_in_it_read_on_its_own(monkeypatch):
     fates = {d["name"]: d for d in g["inputs"]["documents"]}
     assert fates["Bank Statements.zip / BOI - a_BSA_Report.xlsx"]["used"]
     assert fates["Bank Statements.zip / BOB Apr-Jun.pdf"]["used"]
-    assert "not readable" in fates["Bank Statements.zip / readme.txt"]["reason"]
-    assert "not readable" in fates["GSTR3B Reports.zip / notes.docx"]["reason"]
+    # Text and Word inside a zip are read in-process, not refused for DocRAG's sake;
+    # a broken .docx is named with why.
+    assert "reason" not in fates["Bank Statements.zip / readme.txt"]
+    assert "reason" not in fates["Bank Statements.zip / Kotak Apr.html"]
+    assert ".docx" in fates["GSTR3B Reports.zip / notes.docx"]["reason"]
     sent = ai.grades[0][1]["json"]
     assert "Bank Statements.zip / BOB Apr-Jun.pdf" in [d["name"] for d in sent["documents"]]
 

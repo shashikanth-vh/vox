@@ -161,7 +161,7 @@ def _ordinary(raw: str) -> bool:
             or len(w) < 3)
 
 
-# A GROUP is searched whole. "Pashupati Group" shortened to "Pashupati" found a temple in
+# A GROUP is searched whole. "Kailash Group" shortened to "Kailash" found a mountain in
 # Kathmandu and an unrelated listed company (cipher-test, 16 Oct): the word in front of
 # "Group" is a family, a deity or a place far more often than a brand.
 _KEEP_WHOLE = frozenset({"group", "groups"})

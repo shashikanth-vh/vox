@@ -4,6 +4,7 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { NAV, type NavItem } from './navConfig';
 import { useAuth } from '../../auth/AuthContext';
 import { canSee } from '../../auth/rbac';
+import { useStudioAvailable } from '../../services/studioService';
 import { tokens } from '../../theme';
 
 const MOBILE = '@media (max-width:760px)';
@@ -26,7 +27,8 @@ export default function BottomNav() {
   // route means the bar cannot disagree with the page, however you arrived.
   const [sticky, setSticky] = useState<NavItem | null>(null);
 
-  const visible = NAV.filter((n) => canSee(user.roles, n.tab));
+  const studioOn = useStudioAvailable(canSee(user.roles, 'studio'));
+  const visible = NAV.filter((n) => canSee(user.roles, n.tab) && (n.tab !== 'studio' || studioOn));
   const defaults = visible.slice(0, 4);
   const here = visible.find((n) => n.path === loc.pathname);
   const offStrip = here && !defaults.some((d) => d.path === here.path) ? here : null;

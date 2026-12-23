@@ -35,6 +35,10 @@ scan:
   schedule: "30 1 * * *"
   tenants: [EVAM]
 
+# A copy of another PRISM's radar: the name of the box it copies. Set, PULSE runs none
+# of its loops and refuses work with the reason (see docs/NEWS_RADAR.md, "Mirror").
+mirrorOf: ""
+
 # The news monitor (searches the book a slice an hour overnight, files findings in the
 # Register). hours: when batches may start, desk time ("0-6"; "all" = all day).
 # Off by default here: this chart mounts no persistent volume, so its memory lives in
@@ -48,6 +52,9 @@ monitor:
   sebi: true
   ibbi: true
   nse: true
+  # CRISIL, ICRA and CARE rating actions; NCLT's daily cause lists.
+  ratings: true
+  nclt: true
 
 service:
   type: ClusterIP
@@ -77,10 +84,70 @@ nodeSelector: {}
 tolerations: []
 affinity: {}
 
+# The analyst: a model that reads each new story before it is filed and, for a few firms
+# a night, searches for what the headline search misses. Off until existingSecret names
+# a Secret holding the key. Only public identity and the public story are sent out.
+analyst:
+  existingSecret: ""            # Secret with the provider key; blank = analyst off
+  existingSecretKey: grok-api-key
+  model: grok-4.7
+  dailyUsd: 1                   # the day's spend cap, in dollars (the Bot does the bulk)
+  discoverPerNight: 0           # firms it searches for itself each night; 0 = reads only
+  firstSweepDays: 30            # a firm's first search looks back this far
+  discoverWindowDays: 2         # later searches: from the last good one, at least this far
+  discoverDesks: news,ratings,filings   # which of the search desk's desks run
+  effort: low                   # how hard it reasons
+  readToolCalls: 6              # pages it may open for one story
+  discoverToolCalls: 14         # pages it may open searching for one firm
+  xSearch: true                 # the search desk also checks X
+  baseUrl: https://api.x.ai/v1
+
+# The live channel: publishers' feeds and sector-wide searches read all day; a story
+# naming a watched firm is filed within minutes and becomes a lead for the agents.
+live:
+  enabled: true
+  everySeconds: 300
+  googlePerCycle: 4             # sector searches per cycle, in turn (48 an hour)
+  officialEverySeconds: 3600    # SEBI, IBBI, NSE re-read all day
+  maxAgeDays: 3                 # older stories are left to the night's search
+  extraFeeds: ""                # "name|url,name|url"
+
+# The outside search agent (a Grok Bot routine on a monthly seat) that does the nightly
+# searching instead of the paid API. Off until existingSecret names a Secret holding its
+# key (32+ characters); the gateway lets /pulse/v1/news/bot/* through and PULSE checks it.
+bot:
+  existingSecret: ""
+  existingSecretKey: bot-key
+  tenant: EVAM
+  baseUrl: ""                   # https://<edge>/pulse/v1/news/bot, for the Bot's instructions
+  dailyOnly: true               # every firm daily at the short depth; false = full method first
+  quietEveryDays: 1             # 2 = a firm with no bad news, lead or loan every second night
+  quietWeekdays: ""             # or once a week on these nights, e.g. "sun,mon" (overrules the above)
+  deepPerNight: 15              # weekly deep checks handed each night (0 = off)
+  deepEveryDays: 7              # a client or recently flagged firm is checked deeply this often
+  firmsPerNight: 0              # 0 = every firm every day; a number is an emergency brake
+
+# News Radar's "Run Claude now" button: the Claude Code scheduled task's API trigger.
+# Off unless a secret holds the trigger token.
+claudeAgent:
+  existingSecret: ""
+  existingSecretKey: fire-token
+  fireUrl: ""                   # https://api.anthropic.com/v1/claude_code/routines/trig_…/fire
+  firmsPerRun: 50               # PULSE hands one run no more firms than this
+# Digital presence research for a CAM or an IRG report: a second scheduled task's trigger.
+# Off unless a secret holds its token; needs bot.existingSecret too.
+claudeResearch:
+  existingSecret: ""
+  existingSecretKey: fire-token
+  fireUrl: ""
+  runsPerDay: 20                # 0 = no limit
+
 # The mailbox reader (opt-in per person). The Google client SECRET, the model keys and
 # PULSE_MAIL_TOKEN_KEY are secrets: supply them through the chart's secret, not here.
 mail:
   enabled: true
   engine: auto            # auto | anthropic:<model> | sarvam:<model> | stub
   internalDomains: evamfinance.com
+  # The Grok app's scheduled sweep e-mailed to a connected mailbox: read only from these.
+  grokSenders: "x.ai,grok.com"
   googleClientId: ""

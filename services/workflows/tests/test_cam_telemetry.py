@@ -128,8 +128,10 @@ async def test_a_staged_job_reports_what_it_spent(monkeypatch):
 
     usage = job["usage"]
     llm, docs = usage["llm"], usage["documents"]
-    assert llm["calls"] == job["calls"]
-    assert llm["input_tokens"] == 100 * job["calls"] and llm["output_tokens"] == 10 * job["calls"]
+    # One call more than the draft's own: the word asked of the engine before it starts.
+    spent = job["calls"] + 1
+    assert llm["calls"] == spent and llm["by_stage"]["preflight"]["calls"] == 1
+    assert llm["input_tokens"] == 100 * spent and llm["output_tokens"] == 10 * spent
     assert {"digest", "dataset", "public_checks", "section", "final_section"} <= set(
         llm["by_stage"])
     assert (docs["read"], docs["skipped"], docs["via_docrag"], docs["docrag_cache_hits"]) == (

@@ -25,6 +25,10 @@ os.environ["PULSE_SOURCES"] = '[{"name": "sample", "kind": "sample"}]'
 _MAIL_DIR = tempfile.mkdtemp(prefix="pulse-mail-")
 os.environ["PULSE_MAIL_FILE"] = os.path.join(_MAIL_DIR, "mail.json")
 os.environ["PULSE_MAIL_ENGINE"] = "stub"
+# No test reaches a model: the analyst is exercised through a fake transport.
+os.environ["PULSE_GROK_API_KEY"] = ""
+# The live channel reads publishers' feeds every few minutes: never from a test run.
+os.environ["PULSE_LIVE_ENABLED"] = "false"
 os.environ.setdefault("PULSE_GOOGLE_CLIENT_ID", "")
 os.environ.setdefault("PULSE_GOOGLE_CLIENT_SECRET", "")
 

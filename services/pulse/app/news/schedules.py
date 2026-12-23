@@ -18,8 +18,10 @@ import os
 import re
 import threading
 import time
+import unicodedata
+from collections.abc import Callable
 from datetime import datetime, timedelta
-from typing import Any, Callable
+from typing import Any
 
 from evam_backend_core.logging import get_logger
 
@@ -303,8 +305,16 @@ def _person_label(person: dict[str, Any]) -> str:
 
 def story_key(article: dict[str, Any]) -> str:
     """One story, however many sources carry it: the normalised headline. Used to say
-    an article was already sent, and to spot two firms reporting the same story."""
-    return re.sub(r"[^a-z0-9]+", "", str(article.get("title") or "").lower())[:80] \
+    an article was already sent, and to spot two firms reporting the same story.
+
+    The letters of every script are kept, with their vowel signs: an Indic headline that
+    prints the firm's Latin name would otherwise reduce to that name alone, and every
+    later story about the firm in that language would be "already on file". An all-ASCII
+    headline keeps exactly the key it always had (a-z and 0-9) — the digest's "already
+    sent" memory and the filed-story memory are keyed on it."""
+    title = str(article.get("title") or "").lower()
+    return "".join(c for c in title
+                   if c.isalnum() or unicodedata.category(c)[0] == "M")[:80] \
         or str(article.get("url") or "")
 
 

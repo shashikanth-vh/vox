@@ -95,6 +95,14 @@ class Settings(BaseServiceSettings):
     # tables that carry those figures, and the model writes around them — the weaker the
     # engine, the more this matters. A draft request may ask for either.
     cam_harness: str = "v1"
+    # v2: once every part is written, the memo is read end to end and what contradicts itself
+    # or cannot be understood is rewritten where it stands (cam_whole). Two reads of the
+    # whole memo and one call per sub-section corrected.
+    cam_whole_review: bool = False
+    # v2: the sub-sections of a part that were sent back are corrected in ONE call for the
+    # part, not one each (36 calls on a 13-part memo, each re-sending the part's sources).
+    # Each rewrite is still checked on its own, and what still fails goes back once more.
+    cam_repair_together: bool = False
     # v2's reviewer: "" = the CAM engine reviews its own parts; "provider:model" (as
     # cam_engine) = a stronger engine for the few review calls only, the writing staying
     # on the CAM engine.
@@ -138,8 +146,72 @@ class Settings(BaseServiceSettings):
     risk_grade_doc_sections: str = "all"
     risk_grade_doc_max_chars: int = 40_000
     risk_grade_docs_total_chars: int = 280_000
+
+    # Studio (app.studio): an Admin-only chat bench over Sarvam's APIs — its chat models
+    # (GLM 5.3 and Sarvam's own), translation, speech both ways and document reading —
+    # with the tokens each call spends. OFF by default: a deployment opts in (cipher-test
+    # first). It uses sarvam_api_key; studio_sarvam_base_url is the API root (the chat
+    # models are served under /v2, the language APIs at the root).
+    studio_enabled: bool = False
+    studio_sarvam_base_url: str = "https://api.sarvam.ai"
+    studio_timeout_s: float = 300.0
+    # One uploaded file, and the text of it that goes back to the chat.
+    studio_max_file_mb: int = 25
+    # Studio → CAM: one upload (a zip of a borrower's folders) may be this large. The edge
+    # takes 64 MB a request and base64 adds a third, so 45 MB is the most that gets through.
+    studio_cam_max_file_mb: int = 45
+    # Studio chats kept on the server, with versions (app.studio_store): the folder (a
+    # backed-up volume); empty = chats stay in the browser only. The newest
+    # studio_chat_versions versions of each chat are kept, each up to studio_chat_max_mb.
+    studio_data_dir: str = ""
+    studio_chat_versions: int = 50
+    studio_chat_max_mb: int = 25
+    studio_max_file_chars: int = 400_000
+    # Public-record agents (app.public_record): four desk agents in Studio that gather
+    # what public sources say about a company (registrations, credit and legal, presence,
+    # industry). OFF unless BOTH this and studio_enabled are set. The web search behind
+    # the automatic checks is a provider the deployment chooses — "brave" (Brave Search
+    # API, key below) or "searxng" (a self-hosted SearXNG at the URL); empty = no search,
+    # and those checks are handed to a person with the searches written out, never faked.
+    public_record_enabled: bool = False
+    public_record_search_kind: str = ""
+    public_record_search_url: str = ""
+    public_record_search_api_key: str = ""
+    # The fetcher's limits: one page, one wait, and the pages read per check.
+    public_record_fetch_max_mb: int = 3
+    public_record_fetch_timeout_s: float = 20.0
+    public_record_pages_per_check: int = 4
+    # The explore loop (app.public_record_agent): how far the agent may go for one
+    # question — steps (model turns), pages opened, seconds. 0 steps turns exploring off
+    # (each check then reads its standard pages once). And how many companies the
+    # reviewer may follow up per run.
+    public_record_explore_steps: int = 8
+    public_record_explore_pages: int = 6
+    public_record_explore_seconds: float = 420.0
+    public_record_leads: int = 3
+    # Seconds between two web searches (public engines throttle a busy address).
+    public_record_search_gap_s: float = 2.0
+    # Limits on what a run may spend and how often one may be started, and the sources
+    # the desk has switched off (a comma list of hosts, refused on every fetch).
+    public_record_run_max_tokens: int = 600_000
+    public_record_runs_per_hour: int = 12
+    public_record_blocked_hosts: str = ""
+    # The fetch service (python -m app.fetch_service): where pages are downloaded and
+    # parsed, in a container with no credential of ours. Empty = fetched in-process.
+    public_record_fetch_url: str = ""
+    public_record_fetch_key: str = ""
+    # A run that leaves checks for a person always lands in their PRISM inbox; this also
+    # e-mails it (through the notifier sweep, so SMTP must be configured).
+    public_record_notify_email: bool = False
     pulse_url: str = ""
     pulse_api_key: str = ""
+    # Digital presence research (app.digital_presence): when a CAM or an IRG report is
+    # asked for, the firm's whole public footprint is researched through PULSE while the
+    # documents are read, and goes into that report. Nothing is researched otherwise. The
+    # report waits at most this long for it, and a dossier this recent is reused.
+    digital_presence_enabled: bool = False
+    digital_presence_wait_s: float = 1500.0
+    digital_presence_max_age_days: int = 14
     # DocRAG on another host (the Chitti split) sits behind that host's HTTPS edge with a
     # private certificate: this CA is trusted IN ADDITION to the public roots, for the
     # DocRAG calls only. Empty = the default trust store.

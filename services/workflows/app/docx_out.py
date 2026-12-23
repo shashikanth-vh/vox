@@ -82,7 +82,9 @@ _STYLES = (
 # ::text:: is CYAN (deal-variable figures the analyst must verify — notice days,
 # day counts, dates — exactly what the template marks in blue).
 _INLINE = re.compile(
-    r'(\*\*.+?\*\*|__.+?__|==[^=\n]+?==|::[^:\n]+?::|\*[^*\n]+\*|_[^_\n]+_|`[^`\n]+`)')
+    r'(\*\*.+?\*\*|__.+?__|==[^=\n]+?==|::[^:\n]+?::|\*[^*\n]+\*'
+    # An underscore inside a word is part of it ("Debt Profile_Format_June 2026").
+    r'|(?<!\w)_[^_\n]+_(?!\w)|`[^`\n]+`)')
 
 
 def _runs(text: str, *, bold: bool = False, color: str | None = None,
@@ -364,8 +366,23 @@ def _cover_fact(piece: str) -> tuple[str, str]:
     if ':' in piece:
         label, _, value = piece.partition(':')
         return label.strip(), value.strip()
-    m = re.match(r'(?i)(.*?\bas of)\s+(.+)$', piece)
+    m = re.match(r'(?i)(.*?\b(?:as of|runs? to|up to))\s+(.+)$', piece)
     return (m.group(1).strip(), m.group(2).strip()) if m else (piece, '')
+
+
+def _cover_pieces(line: str) -> list[str]:
+    """One line of dates as its facts: split at a semicolon outside brackets, and only where
+    a new label follows — "FY26 (provisional; audited through FY25)" is one value, and cut at
+    every semicolon its tail became a label of its own."""
+    out: list[str] = []
+    for piece in re.split(r';(?![^()]*\))', line):
+        if out and not (piece.strip().lower().startswith(_COVER_FACTS)
+                        or re.search(r'\bas of\b', piece, re.I)
+                        or re.match(r'\s*[A-Z][\w ]{2,30}:', piece)):
+            out[-1] += f';{piece}'
+        elif piece.strip():
+            out.append(piece)
+    return out
 
 
 def _cam_cover(lines: list[str], accent: str) -> str:
@@ -411,8 +428,8 @@ def _cam_cover(lines: list[str], accent: str) -> str:
                 '<w:tcMar><w:top w:w="80" w:type="dxa"/><w:bottom w:w="80" w:type="dxa"/>'
                 '</w:tcMar></w:tcPr>{p}</w:tc>')
         rows = []
-        for label, value in (_cover_fact(piece) for ln in facts for piece in ln.split(';')
-                             if piece.strip()):
+        for label, value in (_cover_fact(piece) for ln in facts
+                             for piece in _cover_pieces(ln)):
             rows.append('<w:tr>'
                         + cell.format(w=2800, p=_cover_p(_cover_run(
                             label, size=17, bold=True, color=grey, caps=True,

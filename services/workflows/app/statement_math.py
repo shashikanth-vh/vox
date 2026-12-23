@@ -147,7 +147,11 @@ class Arithmetic:
 
 def _inr(v: Decimal) -> str:
     """Indian digit grouping, as the statements print: 1,81,00,000.00."""
-    sign, v = ("-" if v < 0 else ""), abs(v).quantize(Decimal("0.01"))
+    sign = "-" if v < 0 else ""
+    try:
+        v = abs(v).quantize(Decimal("0.01"))
+    except ArithmeticError:
+        return f"{sign}{abs(v)}"      # past Decimal's 28 digits: shown as read, not rounded
     whole, frac = f"{v:.2f}".split(".")
     head, tail = whole[:-3], whole[-3:]
     groups: list[str] = []
@@ -394,8 +398,11 @@ def _matches(raw: str, values: list[Decimal]) -> bool:
     step = Decimal(1).scaleb(-places)
     for v in values:
         for s in _SCALES:
-            if abs((abs(v) / s).quantize(step) - shown) <= step / 2:
-                return True
+            try:
+                if abs((abs(v) / s).quantize(step) - shown) <= step / 2:
+                    return True
+            except ArithmeticError:
+                continue      # past Decimal's 28 digits: not this figure, never a crash
     return False
 
 

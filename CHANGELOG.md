@@ -4,7 +4,1360 @@ Newest first. Use the top entry to confirm you have the latest build (the zip fi
 carries the short git hash; match it against `git rev-parse --short HEAD` if you clone the
 bundle, or just check that the newest item below is present in your copy).
 
-## Unreleased (working branch: claude/register-service-postgres)
+## Unreleased (working branch: feature/docrag-service)
+
+### Upgrading production from e4c99f7 (13 Oct 2026): read this first
+
+Production runs e4c99f7. Everything below the line `- **PULSE: the daily check …**` back
+to that release arrives with this upgrade. In order:
+
+1. **Confirm the box.** Resolve `prism-evamfinance.com` (13.126.158.13 on 22 Dec, tree
+   `~/aug_20/prism`, Compose files base + prod-posture + services). The AI host (Cipher)
+   needs no deploy for this upgrade: `services/chitti` and `services/docrag` are unchanged
+   since what it runs. Confirm with a hash compare before skipping it.
+2. **The engine.** CAM and IRG default to `sarvam:glm5.3` now (was `bedrock:zai.glm-5`).
+   Before the upgrade, check that `SARVAM_API_KEY` (or `WORKFLOWS_SARVAM_API_KEY`) is set
+   and has credit: a draft without it stops at once with "out of credit". `SARVAM_BASE_URL`
+   is no longer read by workflows; set `WORKFLOWS_SARVAM_BASE_URL` if the default
+   (`https://api.sarvam.ai/v2`) is wrong. New defaults: `WORKFLOWS_SARVAM_MAX_TOKENS=32000`,
+   `WORKFLOWS_SARVAM_REASONING_EFFORT=high`, `WORKFLOWS_CAM_PIPELINE_CONCURRENCY=8`. If
+   `.env` pins `WORKFLOWS_CAM_ENGINE=sarvam:sarvam-105b-conversations`, set the values the
+   Compose comment next to `WORKFLOWS_SARVAM_MAX_TOKENS` gives for it.
+3. **What starts by itself.** PULSE's monitor (nightly, 00:00 to 06:00 IST, up to 300
+   Google News queries an hour, plus SEBI, IBBI, NSE, the rating agencies and NCLT) and its
+   live channel (feeds every 5 minutes) both file findings into the production Register.
+   The mailbox and Drive readers start but do nothing until `GOOGLE_SSO_CLIENT_SECRET` is
+   set and a person connects. Migrations 0031 to 0039 run at Register start. 0031, 0032,
+   0037 and 0039 add columns or replace a policy; 0033 to 0036 and 0038 (from fixes406)
+   update document rows: the team-Drive review marks and the Data Register folders.
+   (develop's 0033, the document_sources policy, is 0039 in this build.)
+4. **What stays off until set** (for the same features as the test box):
+   `PULSE_BOT_KEY` (32+ characters) and `PULSE_BOT_BASE_URL` (the search agents' door);
+   `PULSE_CLAUDE_FIRE_URL/_TOKEN` and `PULSE_CLAUDE_RESEARCH_FIRE_URL/_TOKEN`;
+   `PULSE_GROK_API_KEY`; `WORKFLOWS_CAM_HARNESS=v2`, `WORKFLOWS_CAM_WHOLE_REVIEW=true`,
+   `WORKFLOWS_CAM_REPAIR_TOGETHER=true`, `WORKFLOWS_DIGITAL_PRESENCE_ENABLED=true`,
+   `WORKFLOWS_STUDIO_ENABLED=true`. `PULSE_MAIL_TOKEN_KEY`: generate one
+   (`python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`)
+   and keep it in `.env`. Blank, the key is written beside the tokens on the PULSE
+   volume, so one backup holds both. A value that is not a Fernet key stops PULSE at start.
+5. **PULSE's memory: carry it once, before the agents move.** The test box holds what
+   the agents built since 1 Dec: identity cards for 488 firms, the deep checks, the record
+   of what was filed. Production's PULSE has none of it, so without it every firm is due
+   again on the first night. Copy `monitor.json` and `presence.json` from the test box's
+   `compose_pulsedata` volume into production's with PULSE stopped (back up production's
+   first). Findings filed only on the test box since 19 Dec, and the 21 lead companies made
+   there, are not carried by this. Decide separately whether they go across.
+6. **Point the agents at production.** In the cloud scheduled tasks (nightly search,
+   research) change the base URL to production's `/pulse/v1/news/bot`, and the network
+   secret that attaches `X-Bot-Key` to production's `PULSE_BOT_KEY`.
+7. **Make the test box a copy** (see the mirror entry below): on the test box set
+   `PULSE_MIRROR_OF=prism-evamfinance.com`, blank its `PULSE_BOT_KEY` and
+   `PULSE_CLAUDE_*` values, and recreate `pulse`. Then install `mirror-send` on production
+   and `mirror-receive` on the test box (cron).
+8. **Known, not done here:** the upgrade's backup does not cover the `studiodata` volume
+   (Studio's saved chats); `up -d` runs without `--remove-orphans`; a manual upload of
+   bytes the company already holds is now refused with 409;
+   DocRAG re-reads every PDF once (its cache key changed).
+
+- **Security: a door open without sign-in can no longer be walked out of.** The search
+  agents' door (`/pulse/v1/news/bot/*`) and the enquiry links are open without a bearer,
+  by prefix. The gateway tested the prefix on the path as received, but the client that
+  forwards it tidies the path first, so `/pulse/v1/news/bot/../monitor` reached PULSE's
+  `/v1/news/monitor` with PULSE's key and no user. On the test box that returned the watch
+  list. The same route reached PULSE's mailer and its filing routes. Production (e4c99f7)
+  does not have the bot door, so this path was not open there. Its older enquiry prefix has
+  the same form, but the Register refused the attempt we tried (403). A path with a `.`
+  or `..` segment (plain or percent-encoded), an empty segment, a backslash or a hidden
+  `?`/`#` is now refused with 400, by the edge and again by the gateway. Deployed to the
+  test box on 22 Dec. The radar routes that had no role entry (live channel, agents' runs,
+  re-check, sweep, stored digest, diagnostics) now need the news-scan permission. The
+  agents' door and the re-check are on the long lane at the edge and the gateway, so a
+  batch is no longer cut at 60 s while PULSE goes on filing.
+  - Operator: nothing to set. The edge change is in `deploy/nginx/nginx.conf` (the
+    upgrade reloads it).
+- **ATLAS: the company drawer has Company 360, the news names and Save again.** The
+  develop merge of 1 Dec replaced the drawer with an older copy while adding Close deal,
+  which removed Company 360, the News digest section (where a firm's news names are set)
+  and staged edits with Save. All three are back, and Close deal is kept.
+- **PULSE: quiet firms can be checked once a week, in the last nights of the usage week.**
+  A quiet firm (not a client, no adverse news in three months, no open lead) can now wait
+  for one of the nights named in `PULSE_BOT_QUIET_WEEKDAYS`, e.g. `sun,mon`: each gets
+  one of them, so the quiet part of the book is split across them, and is searched over
+  the whole week since its last check, with a day's overlap. That places the bulk of the
+  week's searching at the end of the plan's usage week, when the allowance left is known.
+  A firm whose night failed is due the next night. Clients, flagged firms and firms with a
+  lead are still checked every night, and a quiet firm with adverse news stops being quiet.
+  - Operator: `PULSE_BOT_QUIET_WEEKDAYS` (empty by default: the every-N-nights rule
+    `PULSE_BOT_QUIET_EVERY_DAYS` applies as before). The nights are the desk's dates of
+    the runs: the nightly task starts at 00:30 IST, so `sun,mon` means the runs that start
+    early on Sunday and Monday. A name PULSE does not know stops it at start. Helm:
+    `bot.quietWeekdays`.
+- **ATLAS News Radar and queues: no false all-clear.** A status that failed to load
+  now says so and the last good one stays on screen (polling backs off), instead of an
+  empty screen that read as "nothing found". The mail and Drive queues say a read failed
+  rather than "nothing waiting". The radar says when a report was a headline only, when a
+  run filed fewer firms than it was given, and when Grok last failed and last worked. The
+  live feeds are marked stale when they stop. Run now asks first. A stored grade is not
+  overridden by a guess on screen. Undo goes through the acknowledge route. Outside links
+  are checked before they are made clickable. Editing a story's intel needs one of Admin,
+  Management, BD Head, BDRM, Syn Head, Syn RM, AM Head or AM RM. On a copy (mirror) the
+  screen says so and the run buttons are off.
+  - Operator: nothing to set.
+- **PULSE: nothing is marked done that the Register did not take, and nothing is passed
+  over in silence.** A batch whose filing failed moves no marker, so the next run tries it
+  again. A firm's card is replaced only by one at equal or higher confidence; a weaker one
+  is kept beside it as `card_candidate`. A story's text is kept to 2,000 characters and the
+  cut is stated. A page read stops at 30 s, and NAT64 addresses are refused like any other
+  private address. Files are written with fsync. Drive files skipped are counted. ICRA's
+  `[ICRA]D` reads as a default, a passed stress test is not an alarm, a throttled ICRA walk
+  resumes where it stopped and names its gaps, and an Indic headline keeps its own words in
+  the story key (ASCII keys are unchanged). Grok's last error and last success are kept per
+  day, so the radar can say whether the error is current.
+  - Operator: no new settings. The monitor file gains `bot_night.reported_ids`,
+    `card_candidate`, `official.<source>.not_filed` and the ledger's time fields; an old
+    file is read as before.
+- **CAM, IRG and digital presence: figures held to their own precision, paid work kept,
+  nothing unconfirmed printed as fact.** A review of the whole report path found fourteen
+  faults; all are fixed, each with a test that fails without it.
+  - Figures: two figures on two lines are never read as one; a figure a line break cut is
+    read whole and the join is counted on the document's row. The base-case check tests
+    the base case's own figure, not the CMA's or management's beside it. A proof from the
+    pages must match the answer's figure at the answer's own precision and unit; a look-up
+    that failed says "could not be looked up", not "not found".
+  - Whole-memo correction: a wording fix may not move a figure or swap its year; a figure
+    fix may bring in only the figure its fix names and PRISM holds. QA names what changed,
+    and a point whose words still stand is not counted fixed.
+  - Cost: a draft with a part not written keeps what it paid for (only those parts are asked
+    again) and says the earlier memo was replaced; a run resumed the next day reuses the
+    context it read; a timeout or a reply that is not JSON is retried, not the end of the
+    job. A finalise retried after a failed submit submits the copy already on file instead
+    of stopping at the Register's 409.
+  - Checks: the public-checks log goes to the reviewer as a log, with unavailable sources
+    left open; a checks call or a critic that failed is said in the notes.
+  - IRG: a report written before the digital-presence research finished is kept, and gives
+    way to one with it once the dossier is on file (no rebuild on every click).
+  - Digital presence: an unconfirmed allegation is never given as a headline, and the
+    researcher's summary is no longer printed in the annex.
+  - Operator: nothing to set. A whole-memo correction is stricter, so more points may be
+    left for the analyst, named.
+- **PULSE: the test box can be a copy that runs nothing itself (mirror).** With
+  `PULSE_MIRROR_OF` set to the box it copies, PULSE starts none of its loops (monitor,
+  live channel, digest schedules, mailbox and Drive readers). Its agents' door, scan,
+  re-check, sweep, schedules and agent runs answer 409 with the reason. A research request
+  gets the dossier the source already made, or the reason, and never starts a run. The
+  monitor, live and agents status carry `mirror: {of, taken_at, applied_at, revision}`,
+  and the News Radar shows whose copy it is and how old.
+  - `prism-deploy.sh mirror-send ubuntu@<test box>` (on production) takes the `register`
+    database and PULSE's `monitor.json` and `presence.json`, checks the dump reads back and
+    pushes it one way over SSH (the test box holds no key to production).
+    `mirror-receive` (on the test box) checks the checksums, refuses a migration revision
+    its code does not have, restores into `register_incoming`, checks the revision and
+    table count, then swaps it in. It keeps `register_prev` and `*.before-mirror`, and
+    swaps back by itself if the stack is not healthy. `mirror-undo` and `mirror-status`
+    are there too; a `PAUSE` file in the mirror folder stops receiving.
+  - Never copied: the access database (who can sign in), Temporal, mail tokens and digest
+    schedules, VocX recordings, **document files** (a copied document row has no file on
+    the test box), `.env` and every secret.
+  - Operator, once:
+    1. On production: `ssh-keygen -t ed25519 -f ~/.ssh/prism-mirror -N ""`.
+    2. On the test box: add the public key to `~ubuntu/.ssh/authorized_keys`, then run
+       `sudo mkdir -p /opt/prism/mirror/incoming && sudo chown ubuntu /opt/prism/mirror/incoming`.
+    3. On production, cron (server time UTC, 07:30 IST, after the night's work):
+       `0 2 * * * sudo PRISM_ROOT=<production root> PRISM_MIRROR_SSH_KEY=/home/ubuntu/.ssh/prism-mirror <root>/prism-deploy.sh mirror-send ubuntu@16.4.181.14`.
+    4. On the test box, cron:
+       `*/15 * * * * MIRROR_QUIET=1 /opt/prism/prism-deploy.sh mirror-receive`.
+       Register and PULSE stop for about a minute while a copy is swapped in.
+  - Tried on the test box as a loopback (send to itself, receive, undo): 597 companies and
+    7,011 findings before and after, healthy each time.
+  - Also: the deploy script now adds `docker-compose.public-record.yml` when `.env` carries
+    `PUBLIC_RECORD_FETCH_KEY`. A scripted upgrade used to drop the fetcher silently.
+    Ignoring a mail conversation or Drive folder that is not queued is refused, an
+    agents' batch is capped at 20 calls, and the watch-list limit is shown on the monitor
+    status. Settings documented but never passed through are now wired: the bot lease,
+    Drive depth and confidence, attachment backfill,
+    `WORKFLOWS_RISK_GRADE_DOC_SECTIONS` and `WORKFLOWS_IRG_SECTION_REASONING_EFFORT`.
+- **Register: a Drive file that moved company is never filed on the first one.** The
+  earlier revision of an item was looked up across the whole tenant, so a file moved
+  between customer folders was stored on, and superseded, the other company's copy. 0039
+  repairs `document_sources`' tenant policy (an empty setting read as "no tenant", as 0026
+  did for the enquiry tables).
+- **PULSE: the daily check searches every promoter by name, and a short daily report is
+  sent back.** A night's reports were measured firm by firm: the search agent ran a middle
+  13 searches a firm, but one firm in four with promoters on record had none of them
+  searched by name, and PULSE accepted any daily report as it came (another agent's run of
+  one search a firm was recorded as a full night).
+  - The daily depth now asks for every promoter and director the entry names, by full name
+    with adverse words: three names to a query, all the queries in one search call, so a
+    whole board costs the agent one call.
+  - PULSE measures a daily report against its own short list: the Hindi and state-language
+    searches, and a search under each name on record (first and last name in one query).
+    A report short of it is filed as before, counted as shallow, and answered
+    `"depth_ok": false` with who is missing, so the agent searches them and reports again.
+    No number of searches or pages is asked for at this depth. A lead and an open sweep
+    are not held to it.
+  - Operator: no setting. An agent whose own instructions repeat the daily list (the
+    scheduled task's prompt) needs the same line added, or its first report of each firm
+    is sent back.
+- **CAM: a draft that cannot finish costs nothing twice, and a finished one costs less.**
+  On 20 Dec the engine's account ran out of credit in the middle of a CAM: 32 calls were
+  refused, five parts were written as "could not be drafted", and that memo was saved over
+  the complete one before it (the same fault as 27 Oct).
+  - Out of credit (HTTP 402, or the provider saying so) is told apart from a refusal a retry
+    may pass. The draft stops at the first one: nothing more is asked of the engine, the job
+    fails with the reason in plain words, and **the memo on file is left as it was**. One
+    word is asked of the engine before any document is read, so an empty account is said in
+    a second (stage `preflight` in the usage).
+  - What a stopped run had already paid for is kept (`app/cam_run.py`, under `runs/` on the
+    fact-sheet volume, for 3 days) and taken by the next run on the same report instead of
+    being asked again; a finished run clears it. Only identical requests are taken, so a
+    changed document or prompt is written afresh. The workpaper says how many steps were
+    kept, and `cam_draft_usage` logs `resumed_steps`.
+  - Cheaper input, with nothing taken from the writers: every call of a draft now opens with
+    what they all share (manifest, locked dataset, findings, tables, quality bar) and puts a
+    part's own sources after it, and the first call with a given opening goes alone, so the
+    provider holds the opening, at its lower rate, when the rest arrive. Usage now records
+    `cached_tokens`, per call, per stage and per draft.
+  - `WORKFLOWS_CAM_REPAIR_TOGETHER` (default off; Helm `api.cam.repairTogether`): a part's
+    sub-sections that were sent back are corrected in one call instead of one each. Every
+    rewrite is still checked on its own, and one that fails or does not come back is asked
+    for once more. Compare a memo both ways before leaving it on.
+  - Operator: rebuild `orchestrator`. To try the single repair call, set
+    `WORKFLOWS_CAM_REPAIR_TOGETHER=true` in `deploy/compose/.env`. No migration.
+
+- **CAM: the memo agrees with itself, and the amount it recommends with the term sheet.**
+  From the credit review of a finished v2 draft.
+  - `WORKFLOWS_CAM_WHOLE_REVIEW` (default off; Helm `api.cam.wholeReview`): once every part is
+    written, the memo is read end to end, once for contradictions and once for clarity. Each
+    point must quote the words it objects to, and only that sub-section is rewritten. A rewrite
+    is kept when it holds on to the rest and fails no more checks than before. Machine QA says
+    how many points were corrected and fails while any is left. PRISM corrects only what its own
+    figures or arithmetic settle; where two passages disagree and neither does, both are named
+    for the analyst. Before that, an open point goes back to the pages the document reader gave
+    the draft: an answer counts only when the words that prove it are found on the page it
+    names, with every figure in them. Machine QA shows the words, the file and the page, and for
+    a point the file does not settle, what each document says. A rewrite that makes an open check read as done is refused. It costs three
+    reads of the whole memo and one call per sub-section corrected.
+  - Breaks in a document are not breaks in its meaning (`app/text_breaks.py`): a figure or word
+    cut by a line, page, column or cell break is read whole, what runs over a page is searched
+    and quoted as one (without the running header between), a table that goes on overleaf keeps
+    its column names, and a long page is cut between lines, never inside a figure. A figure
+    quoted in two pieces, one from each page, proves an answer only where the pieces run on.
+  - The sizing is worked on the amount recommended as well as the amount asked for: cover,
+    interest and DSCR. The term sheet's minimum security cover is read, the largest facility it
+    allows is computed, and Machine QA fails a recommendation above it.
+  - The Recommendation separates what is settled before sanction from what precedes the first
+    disbursement (the borrowing entity, a covenant unmet on the first day, undisclosed debt).
+  - A v2 repair is checked as the draft was. It was accepted on its length alone, so it could
+    add a wrong figure or lose a table. One that still fails goes back once with more sources.
+  - New checks: an event dated inside a year but placed after its end, "three concerns" followed
+    by four, a malformed PAN, a certificate that nothing is open while checks are, and a base
+    case that is not the stated growth on the latest sales.
+  - Clean-up: HTML tags, "No finding set" columns and the "… is under PROPOSAL SUMMARY" lines are
+    gone; file names read as names; a balance above its sanction is noted under the debt table.
+  - Word export: a semicolon inside a cover date no longer makes a row of its own, and an
+    underscore inside a word is no longer italics.
+  - Operator: rebuild `orchestrator`; set `WORKFLOWS_CAM_WHOLE_REVIEW=true` in
+    `deploy/compose/.env` to turn the whole-memo read on. Financial datasets are built again
+    once, as their instructions changed.
+
+- **PULSE: NCLT lists read properly, stories brought over from another report, research that finishes.**
+  - NCLT: a cause list with no full stop after the serial number (Chennai) is split into its
+    matters. Before, neighbouring matters read as one, with the wrong case and parties. A
+    one-word brand is found under its registered name ("Solvanta Energy Private Limited").
+  - `POST /v1/news/bot/findings` takes `"only_file": true`: stories from another desk's report
+    are checked and filed, and the firm's own search record and window are left alone.
+  - Digital presence: a run that asks again for the request it is working on gets it again.
+    It was told "nothing is waiting" and stopped before its last call, so the report waited
+    out its full time.
+  - Capture is never cut in silence. A report's stories beyond the 15th were dropped; the
+    answer now counts them (`items_not_taken`) and asks for them in a second report, and an
+    e-mailed answer is taken whole. 25 leads are kept per firm and all are handed over, not 5.
+  - The agents do not repeat PULSE's own work. Each firm on the worklist carries
+    `pulse_covers`: whether its name was searched in the last day, and which official sources
+    were read. The daily check skips those and goes to the local-language press, linked
+    companies, misuse of the firm's name and the natural sources.
+  - A report's search list is kept whole. It was cut at 60 entries, and the pages opened come
+    last, so the most thorough deep checks were marked short and handed out again. The firm's
+    card is taken under the name `card` as well as `identity_card`; it was dropped before.
+  - `PULSE_BOT_QUIET_EVERY_DAYS` (default 1, every night): at 2 the search agents check a quiet
+    firm (not a client, no adverse news in three months, no lead) every second night, half of
+    them each night, over all the days since the last check. PULSE's own daily search of every
+    firm is unchanged, and the digest counts resting firms apart from missed ones.
+  - Operator steps: rebuild and recreate `pulse`, then reload the edge nginx. Cause lists read
+    before this build are not read again.
+- **CAM and IRG: a page that would not open is reported by its headline.**
+  - The research keeps each page's headline. A page PRISM could not open or confirm is now
+    one row in the report's last part: headline, what it is reported to say, why it is not
+    confirmed, and the link. Adverse ones come first.
+  - An adverse headline is told in the report's text as a headline to be checked. Before, the
+    writer was given only a count. It never supports the rating.
+  - The area tables hold confirmed findings only. The writer puts the findings that most
+    change the credit view in the executive summary.
+  - Operator steps: rebuild and recreate `pulse` and `orchestrator`, then reload the edge
+    nginx. A dossier saved earlier shows the page's quoted words where it has no headline.
+- **Digital presence: "confirmed" is stricter, repeats are dropped, every area is searched.**
+  - A fact is confirmed only when its quoted words carry every figure in the statement.
+    Something not found is no longer accepted as a fact: it goes in the "not found" list.
+  - The same fact from the same page is kept once, whichever areas it was sent under and
+    however it was worded.
+  - Each area needs at least three searches of its own, listed under its name. The
+    researcher is told not to retry a page that refused it by posing as a browser or
+    through a proxy or copy.
+  - Operator steps: rebuild and recreate `pulse`, then reload the edge nginx. Dossiers
+    already saved keep their standings until they are researched again.
+- **CAM and IRG: the firm's digital presence is researched when the report is asked for.**
+  - Asking for a CAM draft or a full IRG report starts one research run on that firm, while
+    its documents are read. It covers the registered identity, directors, website and
+    plants, customers and tenders, ratings and funding, courts and regulators, news in
+    English, Hindi and the state's language, reviews and hiring, and competitors. No firm
+    is researched otherwise, and a dossier under 14 days old is reused.
+  - PULSE opens every page and looks for the quoted words. Each fact reaches the writer
+    with its standing. An adverse report PULSE could not confirm is kept out of the
+    analysis and listed for a person to check.
+  - Both reports gain a last part, "Digital presence and public information", written by
+    code: every fact with its source, and what was looked for and not found. If the
+    research failed or ran out of time, the report says so and why. Such an IRG is not kept
+    for reuse.
+  - The dossier is saved on the Register as the caller (`intel_type` `digital_presence`).
+  - The IRG now also reads the saved public-record checks. It used to get titles only.
+  - New PULSE routes: `/v1/research/requests` (services only) and
+    `/v1/news/bot/research/{skill,next,findings}` (the task, with `X-Bot-Key`).
+  - Operator steps: create the research task and its API trigger in claude.ai, set
+    `PULSE_CLAUDE_RESEARCH_FIRE_URL`, `PULSE_CLAUDE_RESEARCH_FIRE_TOKEN` and
+    `WORKFLOWS_DIGITAL_PRESENCE_ENABLED=true`, rebuild and recreate `pulse` and
+    `orchestrator`, then reload the edge nginx. Off until then. See
+    `docs/DIGITAL_PRESENCE.md`.
+- **PULSE news: a full or deep check is held to Hindi and the state's own language.**
+  - The agents were asked for both, but either one passed: a Karnataka firm searched only
+    in Hindi counted as complete. PULSE now works out the firm's state from its identity
+    card (the CIN, then the registered office) or the desk's record, and asks for each by name.
+  - Marathi is told from Hindi by its own words and letters. Where the state is not known,
+    any one Indian language still passes.
+  - The worklist gives each firm its `languages`.
+  - Operator steps: rebuild and recreate `pulse`, then reload the edge nginx. Firms checked
+    before this keep their result until their next check.
+- **PULSE news: the link check knows a firm by its brand, its group and its documents.**
+  - A page is confirmed when it prints any name on the firm's identity card: a brand, a
+    former name, the name its website carries, or its one coined word. Names match as whole
+    words, and "ZEVO" matches "ZE VO". A card marked unconfirmed gives no names.
+  - A story about a parent, subsidiary, sister, shareholder, guarantor or promoter is
+    confirmed by a page naming that company, when the identity card ties it to the firm.
+    The reading says so. The same page never confirms a story told as the firm's own.
+  - PDFs on any public site are read (first 12 pages, up to 10 MB). Scans are still held.
+  - Operator steps: rebuild and recreate `pulse`, then reload the edge nginx.
+- **PULSE news: good news is no longer tagged Bad.**
+  - A search agent's story whose link PULSE could not confirm lost the agent's verdict
+    and was filed as `VERIFY`, which the screen showed as BAD. Order wins and funding
+    rounds reached the desk as bad news. The verdict is now kept as `claimed`. Held good
+    news is filed GOOD with category `unconfirmed`; anything else held stays amber.
+  - News Radar names the kind of amber: BAD, WATCH, GROUP, VERIFY or CHECK. It says why a
+    story is not confirmed, and lists a firm's bad stories before the ones to check.
+  - Held stories still stay out of the email.
+  - Operator steps: rebuild and recreate `pulse` and `ui`, then reload the edge nginx.
+    Stories held before this change have no `claimed` and keep their amber.
+- **PULSE news: a deep sweep of the whole book.**
+  - A sweep can now be opened **deep**: every firm is handed at the deep depth over the
+    sweep's window, past the nightly numbers. A firm is covered only when its deep check
+    passes.
+  - A firm short three times is covered and named in the sweep's `short` list (its
+    stories are filed each time). A firm deep-checked in the last day is covered from the start.
+  - Pages the agent labels as opened (`OPENED: https://…`) now count. Ones it says it
+    could not read do not.
+  - A promoter written with a role beside the name ("Ravi Menon (Managing Director)") is
+    matched as the name. Before, a report that searched every promoter was still sent
+    back for "the promoters and directors by name".
+  - A firm short three times is covered and named in `short`, but stays owed. A later
+    deep check that passes takes it off the list.
+  - `GET /v1/news/bot/sweep` tells a scheduled batch whether a sweep is open and how far
+    it is. A batch stops at once when none is, so an hourly schedule retries by itself
+    after a usage limit and costs nothing once the sweep is done.
+  - Route: `POST /v1/news/agents/{agent}/sweep` takes `"deep": true`. CLI:
+    `python -m app.news.sweep_cli --deep`.
+  - Operator steps: rebuild and recreate `pulse`, reload the edge nginx, then open the
+    sweep. The CLI needs PULSE stopped: `stop pulse`, `run --rm --no-deps pulse python -m
+    app.news.sweep_cli --agent claude --days 30 --deep`, `up -d pulse`.
+
+- **PULSE news: a weekly deep check, and readings that say whether the story was opened.**
+  - A week of runs showed the agent skimming: about 2 searches a firm, almost no pages
+    opened, and stories judged on their headlines.
+  - Each night PULSE hands up to 15 firms at a new **deep** depth: the full method with
+    at least 15 searches, 5 pages opened and read, and the natural sources.
+    - Order: clients (the Register's lifecycle) and firms with adverse news in the last
+      90 days, weekly; the rest of the book monthly.
+    - A deep report short of that is filed and answered with what is missing. The firm
+      stays owed until one meets it.
+  - Readings count `opened`. When most of a batch was judged on the headline, the answer
+    tells the agent to open the stories.
+  - News Radar's Claude row shows the week's deep checks; the run log shows stories opened.
+  - Settings: `PULSE_BOT_DEEP_PER_NIGHT` (15, 0 = off) and `PULSE_BOT_DEEP_EVERY_DAYS` (7),
+    in Compose and Helm (`bot.deepPerNight`, `bot.deepEveryDays`).
+  - Operator steps: rebuild and recreate `pulse` and `ui`, reload the edge nginx. Update
+    the agent's scheduled task to fetch the new skill (it does, each run).
+
+- **News Radar: the top of the screen is a brief for the desk, not an operator's log.**
+  - The monitor strip, the "what the radar caught" tiles and the agents' run table are
+    replaced by one section, *Today on the book* (`pages/Tools/NewsBrief.tsx`):
+    - *Waiting for a look*: the ugly and bad stories nobody has marked seen, grouped by
+      firm. Firms with money out come first, then those with an ugly story. Each story
+      shows why it was flagged (the agent's reading, the record's terms or the rule)
+      and who found it, with Seen and Not relevant in place. Six firms are shown;
+      "show them in the list" filters the list to the rest.
+    - *How the book is watched*: one row each for the name search, the live feeds, the
+      official records (SEBI, IBBI, NSE, CRISIL, ICRA, CARE, NCLT), Claude and Grok.
+      Each row has a state mark and the number that matters, in words. Gaps, failed
+      feeds and sources out of reach open on click. The agents' run log is one click
+      down, and settings names no longer appear on screen.
+    - *Who found the ugly or bad stories first*: one bar across the four finders. A
+      finder filters the list.
+  - The seven secondary toolbar buttons are now one *More* menu, each with a line
+    saying what it does. Icons drawn as emoji are gone from the toolbar and the brief.
+  - Filters set from the brief show as chips above the list, so a narrowed list
+    always says why.
+  - The live channel's "latest catches" list is no longer shown. It kept stories an
+    agent had already set aside. The brief reads from the Register's findings, which
+    leave dismissed stories out.
+  - Operator steps: rebuild and recreate `ui`, then reload the edge nginx.
+
+- **PULSE news: rating-agency actions and NCLT cause lists, read by PULSE itself.**
+  - Scored against the desk's own events, 5 of 22 misses were a rating action (4) or an
+    NCLT listing (1) that no news outlet carried. Both are now official sources, read
+    once for the whole book and matched by registered name, like SEBI, IBBI and NSE.
+  - *Ratings* (`app/news/ratings.py`), filed as `Regulatory` rows:
+    - CRISIL's rating list: the last 400 actions each pass, 1,500 once a day.
+    - ICRA's rationales, walked forward by id from the last one read.
+    - CARE's rating list: 2 pages each pass, 8 once a day.
+    - A default grade is red. A downgrade, negative outlook or watch, or "issuer not
+      cooperating" is amber. Other actions are filed green.
+    - India Ratings, Acuité, Brickwork and Infomerics have no list a server can read,
+      and the screen names them as not covered.
+  - *NCLT* (`app/news/nclt.py`): the index at `nclt.gov.in/all-cause-list` lists one
+    PDF per court per day. Each new list is read once (pypdf) and searched for every
+    watched firm.
+    - The name must stand as a party: followed by a company-form word or "Vs", and
+      preceded by "Vs", "M/s", a number or a column word. A name inside a longer
+      company's name never matches.
+    - The filing states the case number, the parties, the section and the purpose.
+      It says whether the firm is the respondent ("a petition, not an admission") or
+      the petitioner (owed money). A 230-232 scheme is filed as restructuring.
+    - A list that cannot be read is named in the status and tried on the next pass.
+  - Operator: rebuild `pulse` (new dependency `pypdf==5.1.0`), then reload nginx. New
+    settings `PULSE_OFFICIAL_RATINGS` and `PULSE_OFFICIAL_NCLT` (both default true) are
+    in Compose and Helm (`monitor.ratings`, `monitor.nclt`).
+
+- **PULSE news: the search agents read every story PULSE filed unread.**
+  - The rules grade a story from its headline. The paid analyst reads only adverse ones,
+    and only while it has credit. The rest reached the screen unread. Scored against the
+    desk's own list of 64 events for 17 Nov – 6 Dec (on cipher-test's Register), PULSE
+    had 28 and 3 more partly: two filed GREEN that were stress (a margin squeeze headlined
+    "Q2 results", payables tripling), and namesakes (a Nasdaq chip maker sharing a firm's name) on screen.
+  - A reading queue (`app/news/reading.py`): `GET /v1/news/bot/reading` and
+    `POST /v1/news/bot/readings`, and the MCP tools `get_stories_to_read` and
+    `file_readings`, all behind the Bot's key. It hands out stories filed unread in the
+    last 7 days, adverse first, then the newest. Each story goes with the firm's public
+    facts and known events, and is leased to one agent for 2 hours.
+  - The agent sends back the analyst's verdict. PULSE checks it the same way
+    (`analyst.clean_verdict`, now shared). A link to another page is kept only when PULSE
+    opens it and finds the firm named. Then the row is re-graded with the reading kept,
+    or set aside as a namesake, noise or a repeat of a known event. A story set aside is
+    dismissed with the reason (`set_aside`, `dismissed_by: reader`, and the reading under
+    `reading`), never deleted. A low-confidence "not ours" is not dismissed: it stays
+    on screen as SCREENED, saying so. A reading the Register refused is offered again
+    and leaves no event behind.
+  - Claude's brief makes it the reader: it reads up to 50 stories at the start of each
+    run, then works the worklist. Grok reads after its worklist. The agents' runs table
+    gains a Read column (read · re-graded · set aside), and a news line shows
+    "📖 Claude: …" with the reading.
+  - Operator: rebuild `pulse` and `ui`, then reload nginx. No new settings. Update the
+    Claude scheduled task's prompt to start with the reading queue.
+
+- **PULSE news: a live channel, leads for the agents, natural sources, and the proof
+  on screen.**
+  - *Live channel* (`app/news/live.py`): every 5 minutes, all day, PULSE reads ~50
+    publishers' feeds (ET, Business Standard, Mint, BusinessLine, CNBC-TV18, Mercom, pv
+    magazine, Saur Energy, LiveLaw, IBC Laws, Bhaskar, Amar Ujala, Jagran, Manorama,
+    Sakshi, RBI, NSE announcements …) and 4 of ~30 sector-wide Google News searches
+    with no firm name in them (English, Hindi, Marathi, Gujarati, Tamil, Telugu,
+    Kannada), in turn. A new story that names a watched firm, by the monitor's own name
+    rules, is filed at once through the monitor's door (same dedupe, the analyst reads
+    it when one is set up), with `seen_at` and `published_at` in its payload. Exchange
+    announcements are filed only when adverse. Stories older than 3 days are left to
+    the night's search. SEBI, IBBI and NSE are read hourly all day, not only at night.
+    Every feed that fails is named with its reason. `GET /v1/news/live`.
+  - *Leads*: an adverse story PULSE found itself (feed, search, official record)
+    becomes a lead. The search agents get lead firms first, at a new `lead` depth: take
+    the story to its primary record, state the role, stage and amounts by the desk's
+    reading rules, and look at the group and the natural sources.
+  - *Natural sources*: the agents' brief now covers LinkedIn (through their search
+    engine only; never signed in), X, the firm's website, employee and customer reviews,
+    tenders and local TV. Grok leads on X; Claude on leads, LinkedIn and websites. A
+    LinkedIn or X post is never opened by PULSE: it is filed on the agent's verbatim
+    quote when that quote names the firm (otherwise not filed, and counted). A red
+    resting on one post is filed amber until a second source says it, and the other
+    agent is handed the post as a lead to corroborate. No person in the loop.
+  - *News Radar*: a "What the radar caught" panel. It counts the window's stories by who
+    found them first (live channel, agents, official records, night search) with
+    red/amber, gives the median minutes from publication to filing, and shows the live
+    channel's health and latest catches. A tile filters the list. Lines show ⚡ lag,
+    and a LINKEDIN/X tag with the quoted words. The runs table adds leads and posts.
+  - Operator: rebuild `pulse` and `ui`, then reload nginx. New settings (Compose and
+    Helm, all defaulted): `PULSE_LIVE_ENABLED`, `PULSE_LIVE_EVERY_S`,
+    `PULSE_LIVE_GOOGLE_PER_CYCLE`, `PULSE_LIVE_OFFICIAL_EVERY_S`,
+    `PULSE_LIVE_MAX_AGE_DAYS`, `PULSE_LIVE_EXTRA_FEEDS` (`name|url,…`). Point the
+    Claude task at `GET …/bot/skill` with `X-Bot-Agent: claude` so it reads its focus.
+- **PULSE news: every firm, every day, over the last day.** With `PULSE_BOT_DAILY_ONLY`
+  (on in Compose and Helm) the agents give every firm one search, two when there is a
+  lead, whether or not its identity is settled. A firm missed for some days is searched
+  from its last good search, up to 7 days back. An open sweep is worked at the same short
+  depth: two searches a firm over its whole window, then the daily search takes over.
+  Operator: rebuild `pulse`; schedule enough Claude runs to cover the book.
+- **PULSE news: a sweep — every firm again, at full depth, over the last N days.**
+  - Once a firm's identity is settled, the agents search it only over a day or two
+    since its last good search. A sweep hands every watched firm to the agent once
+    more at full depth over a set window (default 30 days, at most 90), searched
+    today or not, until all are covered. It is a record in PULSE, not a session:
+    the agent's scheduled runs and any started from the screen work through it
+    together, and leases still keep two sessions off the same firm.
+  - `POST /v1/news/agents/{claude|grok}/sweep {"days": 30}` (Admin or Management);
+    `GET /v1/news/agents` now carries `sweeps` (days, total, covered, open).
+  - Operator, without a sign-in: stop `pulse`, then
+    `docker compose … run --rm --no-deps pulse python -m app.news.sweep_cli --agent claude --days 30`,
+    then `up -d pulse` (the service holds the monitor file in memory).
+- **News Radar: the agents' finds are marked on the screen.** Each finding a search
+  agent found carries a small Claude or Grok logo (hover names the agent); the runs
+  table in the Search agents panel uses the same logos. The mark is read from the label
+  PULSE already files it under. Logo paths are from the MIT-licensed LobeHub icon set. A **🤖 Found by agents**
+  chip shows only those finds, and combines with the colour and Live exposure filters.
+  Operator: rebuild `ui`.
+- **News Radar: the agents' full sweep is about breadth, not page reads.**
+  - The agents may judge a story from its title and snippet, and open a page only
+    when those leave who or what unclear. The 2-page minimum is gone.
+  - A full sweep is now at least 10 searches, and adds (h): anything else about the
+    company (plants, projects, customers, offtakers, products, tenders, jobs,
+    complaints, reviews).
+  - Operator: rebuild `pulse`, and update the Claude task's prompt to match.
+- **Fix: a thin agent report answered 500 after it was filed.** The answer's `message`
+  field went into the log line as an extra field, and Python's logging reserves that
+  name. The story was already saved, but the agent saw a server error. Reserved keys
+  are now kept out of the log line. Operator: rebuild `pulse`.
+- **News Radar: the agents' full sweep goes beyond PULSE's own name search, and its depth
+  is measured.** The first Claude run reported 19 firms with one or two searches each and
+  no pages opened.
+  - The served rules (REST `/skill` and the connector) now spell out what a full sweep
+    covers: the registry; adverse news in English; Hindi and the state's language; the
+    promoters by name; the rating agencies' sites; the exchanges, SEBI, NCLT, IBBI and
+    the courts; the group; and X. It needs at least 8 searches and 2 pages opened.
+  - The agent takes 3 firms at a time and is told never to skim to get through a list.
+  - PULSE measures each full-depth report against that method and answers `depth_ok`
+    with what is `missing`. It is never a gate: every story is filed to the Register
+    and graded as usual.
+  - Thin reports are counted per run and per night, and shown on the screen.
+  - The agent's `searched` list now keeps up to 60 entries (it was 10).
+  - Operator: rebuild `pulse` and `ui`. Update the Claude scheduled task's prompt
+    (3 firms at a time; re-report a firm when `depth_ok` is false).
+- **News Radar: run Claude from the screen, and a record of every agent run.**
+  - A *Search agents* panel under the monitor shows the Claude and Grok runs, newest
+    first. Each row shows: who started it (a person, or its schedule); firms reported
+    against its limit; searches and pages the agent used, and searches per firm;
+    stories filed, held and already on file; minutes; and a link to the run.
+  - Admin and Management get **▶ Run Claude now** with a firm limit. PULSE enforces
+    the limit: it stops handing out firms there, and refuses a second press while a
+    run works.
+  - Claude's service reports no tokens per run, so the panel says so and links the
+    plan's usage page instead of showing a number it does not have.
+  - New routes: `GET /v1/news/agents` and `POST /v1/news/agents/claude/run`.
+  - Operator: in claude.ai/code/routines, open the PULSE task → Trigger → API →
+    Generate token. Put the URL in `PULSE_CLAUDE_FIRE_URL` and the token in
+    `PULSE_CLAUDE_FIRE_TOKEN` (`.env`; Helm `claudeAgent.*`, off by default).
+    Optionally set `PULSE_CLAUDE_RUN_FIRMS` (default 50). Rebuild `pulse` and `ui`.
+- **News Radar: the agent door accepts a proxied key and says why it refused.** An agent
+  whose key is injected by a network proxy (Claude's cloud environments add `Bearer ` in
+  front by default) now gets in: PULSE strips a leading `Bearer ` before comparing.
+  A refusal now logs `key_len`, `want_len` and `had_bearer` beside `has_key` — never
+  the value — so a wrong length (wrong secret) can be told from a wrong character.
+  Operator: none; rebuild `pulse`.
+- **News Radar: Claude joins Grok as a search agent.** The same worklist, connector and
+  filing serve any outside agent; each says who it is in `X-Bot-Agent` (`claude` or
+  `grok`, default grok). Claude's finds are filed as *Claude search* with a rust CLAUDE tag
+  in the morning email (Grok's stay purple GROK BOT); the coverage lines name every agent
+  and how many firms each searched, and say in amber when none ran or a night fell short
+  of the whole book. Claude runs as a Claude Code scheduled task on the account's
+  subscription (no per-call API), calling `/pulse/v1/news/bot/*` with the key added by the
+  task environment's network secret. *Operator:* recreate `pulse`; see `docs/NEWS_RADAR.md`.
+
+- **News Radar: a daily depth, so the whole book fits a flat Grok plan.** A firm whose
+  identity was settled on an earlier sweep comes with `depth: "daily"`: no identity
+  work, at most two searches over its day-or-two window, a page opened only to confirm
+  a hit. The full method stays for a firm's first sweep. *Operator:* recreate `pulse`.
+
+- **News Radar: the connector tells the model to call its tools directly.** In a Grok
+  chat the model web-searched the connector's own tool names before calling them, a
+  wasted search on every run. The instructions now say these are the connector's tools.
+  *Operator:* recreate `pulse`.
+
+- **News Radar: every firm, every day — and the Bot files ten firms a call.** The Bot's
+  nightly cap is gone by default (`PULSE_BOT_FIRMS_PER_NIGHT=0`; a number is an emergency
+  brake only). The digest says in amber when the Bot's last night swept fewer than all
+  firms, and how many it missed. New connector tool `file_findings_batch` files up to 10
+  firms' reports in one call; the instructions ask for 10 firms a round.
+  *Operator:* remove `PULSE_BOT_FIRMS_PER_NIGHT=60` from `.env` if set. Recreate `pulse`.
+  In Grok Bot, refresh the connector's tool list.
+
+- **News Radar: the paid analyst's daily cap is $1, not $5.** The searching runs on the
+  flat Grok Bot seat; the per-call API reads only the day's new ADVERSE stories (UGLY/BAD
+  by the rules) — positive and policy news is filed by the rules unread
+  (`PULSE_ANALYST_ADVERSE_ONLY`, default on) — and past $1 the rest are graded by
+  headline (the digest counts them). *Operator:* set
+  `PULSE_ANALYST_DAILY_USD=1` in `.env` if it holds 5; recreate `pulse`.
+
+- **News Radar: the morning digest marks the Grok Bot's finds, and the Bot has a nightly
+  allowance.** A story the Bot found carries a purple GROK BOT tag (GROK TASK for the
+  e-mail route) and each firm's card counts them; the coverage lines say what the Bot
+  searched, added, found already on file and held — or, in amber, that it did not run, so
+  the digest is PULSE's own search only. PULSE now hands the Bot at most
+  `PULSE_BOT_FIRMS_PER_NIGHT` firms a desk day (default 60, flagged firms first) so the
+  seat's weekly usage pool lasts the week; past it the worklist answers `done` with the
+  reason.
+  *Operator:* optional `PULSE_BOT_FIRMS_PER_NIGHT` in `.env` (Helm `bot.firmsPerNight`).
+  Keep Auto Top-up off on the Grok account. Rebuild and recreate `pulse`, reload nginx.
+
+- **News Radar: a Bot story the desk already has is answered as "already on file", not
+  as "held".** The Bot's report counted every unconfirmed story as held for a person, even
+  one the nightly search had filed days before and PULSE rightly did not file again — so
+  the Bot told the desk two stories awaited review when none did (first live Grok Bot run
+  on cipher-test, 9 Dec). `file_findings` and `/v1/news/bot/findings` now answer
+  `already_on_file`, count `held` only among new stories, and keep the count on the firm.
+  *Operator:* rebuild and recreate `pulse`, reload nginx.
+
+- **News Radar: a Grok seat without the Bot's computer can work the book — as an MCP
+  connector, or by e-mail.** The Bot bridge needed the Bot's cloud computer to call PULSE;
+  a seat without one could not. Two routes that need no computer:
+  - `POST /pulse/v1/news/bot/mcp` — PULSE as a remote MCP server (three tools:
+    `get_sweep_instructions`, `get_next_firms`, `file_findings`) that a Grok Bot custom
+    connector calls from xAI's connector service. Same key, worklist, link checks and
+    filing as the bridge.
+  - The Grok app's scheduled task: `GET /pulse/v1/news/grok-task` (Admin/Management)
+    gives the prompt; the task e-mails its answer to a mailbox connected to the mail
+    reader, which hands a message carrying the `PRISM-NEWS v1` block to the news monitor
+    (only from `PULSE_GROK_MAIL_SENDERS`; others counted and left). Firms travel by a
+    short code, not the Register id; a firm the answer does not mention is not marked
+    searched; each message is read once. Findings are labelled *Grok task search*.
+  - *Operator:* no new secret. The MCP path sits under `/pulse/v1/news/bot/*`, already
+    exempt at the gateway. Add `PULSE_GROK_MAIL_SENDERS` to `.env` only to change the
+    default `x.ai,grok.com`. Rebuild and recreate `pulse`, reload nginx. The connector
+    needs an edge certificate a public client trusts. In Grok Bot: Connect apps → Add a
+    custom connector → Remote HTTPS, `https://<edge>/pulse/v1/news/bot/mcp`, header
+    `X-Bot-Key`. See `docs/NEWS_RADAR.md`.
+
+- **News Radar: the nightly search can run on a monthly Grok Bot seat instead of the
+  paid API.** Searching the whole book through the API is hundreds of dollars a day; a
+  Grok Bot routine on an X Subscription seat is a flat monthly price. PULSE now has a
+  narrow door for it — `/pulse/v1/news/bot/skill`, `/worklist`, `/findings` — that hands
+  out firms (public identity only, the search window, the known events) and takes back
+  findings. PULSE opens every link itself (public addresses only, redirects rechecked):
+  a page that names the firm, or an official site's document, is confirmed; anything
+  else is held as `VERIFY` saying why. Findings then go through the same event memory
+  and filing as the analyst's. Off until a key is set.
+  - Gateway: `/pulse/v1/news/bot/*` joins the paths that need no user sign-in; PULSE
+    checks `X-Bot-Key` itself and answers 404 while it has none.
+  - *Operator:* generate a secret of 32+ characters (`openssl rand -hex 24`), put
+    `PULSE_BOT_KEY=<it>` and `PULSE_BOT_BASE_URL=https://<edge>/pulse/v1/news/bot` in
+    `deploy/compose/.env`, set `PULSE_ANALYST_DISCOVER_PER_NIGHT=0`; rebuild and
+    recreate `pulse` **and `gateway`**, then reload nginx. In Grok Bot: a skill that
+    fetches `/skill` each run, the key through its credential flow, a nightly routine;
+    Additional Usage capped at $0. See `docs/NEWS_RADAR.md` § The Grok Bot bridge.
+
+- **News Radar: the search desk covers the whole book every night, and the record
+  builds.** A firm's first search sweeps 30 days; each night after that looks back from
+  its last good search (a day's overlap), so a missed night loses nothing. The news desk
+  first settles which registered company a firm is (legal name, CIN, parent, promoters
+  and directors), keeps it on the firm, and searches the promoters by name from then on.
+  Two more desks search only the rating agencies' sites and the exchanges, SEBI, NCLT and
+  IBBI. A later report of a known matter is an `UPDATE` saying what moved. Rules tuned
+  against the desk's 20-day benchmark: namesakes only on a fact that rules the firm out,
+  a parent's or offtaker's event always `GROUP`, results judged by their figures,
+  growth news kept, stock screens and routine exits screened.
+  - Review fixes: a failed Register write no longer loses its story or pays for it twice;
+    a lead contact's name never leaves; a story refused by the name rules is filed only
+    if confirmed; the provider's own error text (which can carry the account id) no
+    longer reaches rows or the email; unpriced or timed-out calls count against the
+    budget; three failures pause the analyst; a malformed answer no longer ends the
+    pass; official history is not sent to the reader; the email lists adverse-looking
+    stories the analyst set aside, and an event leads with its latest state.
+  - *Operator:* to cover the whole book set `PULSE_ANALYST_DISCOVER_PER_NIGHT` to the
+    number of watched firms and size `PULSE_ANALYST_DAILY_USD` for it (≈ $0.30–0.50 a
+    firm). New optional settings: `PULSE_ANALYST_FIRST_SWEEP_DAYS` (30),
+    `PULSE_ANALYST_DISCOVER_WINDOW_DAYS` (now 2), `PULSE_ANALYST_DISCOVER_DESKS`,
+    `PULSE_ANALYST_EFFORT`, `…_READ_TOOL_CALLS`, `…_DISCOVER_TOOL_CALLS`,
+    `…_X_SEARCH`, `PULSE_GROK_BASE_URL` — now passed through Compose and Helm. Rebuild
+    and recreate `pulse`.
+
+- **News Radar: an analyst reads every new story before it is filed, and searches for
+  the firms that matter.** Compared with the desk's own morning note over twenty days
+  (17 Nov–6 Dec 2026), the radar's digest found a quarter of the risk events it should
+  have, and a quarter of its headlines were about someone else: namesakes, a parent's
+  event under its subsidiary, a dismissed petition shown as live, one sale counted nine
+  times. The rules read headlines; nothing opened the story.
+  - Now, with a key set, a model that can search and open pages reads each new story:
+    is it this firm or a namesake, who it happened to, the firm's role, the stage in
+    words that do not overstate, how serious, and whether the desk already has the
+    event. A namesake is set aside with the fact that tells it apart (remembered, not
+    filed, not read twice). A second report of an event is counted on it, not filed
+    again; a change of state is an `UPDATE`; an old fact never sent is a `LATE FIND`.
+  - The digest email prints the reading under each headline — What, Evam, Next, whose
+    event it is, the stage, the page the analyst read — and groups reports by event.
+    `GROUP` and `WATCH` are amber and say which they are. Unconfirmed and low-value items
+    stay on the screen and out of the email, counted in its coverage line.
+  - For a few firms a night (off by default) the analyst searches for itself: filings,
+    rating rationales, tribunal orders, regional and foreign press, X.
+    `POST /v1/news/monitor/scan {"scope":"firm","entity_id":…,"deep":true}` does one firm.
+  - **Only public facts leave**: names, sector, city, CIN, website, analyst-listed
+    directors and the public story. Never our relationship with the firm, a lead's
+    contact, an amount or a remark. A link the model did not open is dropped. A story it
+    could not read is filed by the rules and says so. The daily re-check leaves a
+    reading alone.
+  - The day has a dollar budget; `GET /v1/news/monitor` → `analyst` shows spend, counts
+    and what was set aside, with reasons. Measured: 4–12 cents a story, ~20 cents a
+    firm's search.
+  - Without a key nothing changes. See `docs/NEWS_RADAR.md` § The analyst.
+  - *Operator:* put `PULSE_GROK_API_KEY=<key>` (or `GROK_API_KEY`) in
+    `deploy/compose/.env`; optional `PULSE_ANALYST_DAILY_USD=5`,
+    `PULSE_ANALYST_DISCOVER_PER_NIGHT=0`, `PULSE_ANALYST_MODEL=grok-4.7`. Rebuild and
+    **recreate** `pulse` (a restart does not pick up new environment). PULSE needs
+    outbound HTTPS to `api.x.ai`. Check: `GET /pulse/v1/news/monitor` shows
+    `analyst.enabled: true`.
+
+- **Studio → CAM: the documents are read once, whatever the number of models.** In a
+  comparison each model redid the groundwork: 64 documents' fact sheets and the locked
+  dataset, per model. That doubled the tokens and gave each CAM its own "facts".
+  - Now, with models picked, the deployment's CAM engine does the groundwork once:
+    fact sheets, financial dataset, its correction, public checks (`GROUNDWORK` steps).
+    Each chosen model writes the CAM (plans, sections, review, repairs, title) from the
+    same facts.
+  - Calls asked by several models at once are made once; the others wait for the same
+    answer.
+  - The groundwork has its own meter. It is shown once ("Shared groundwork by …"), each
+    card counts only its model's writing, and the ledger has one `cam groundwork` row.
+  - Fact sheets are cached on the CAM engine, so **writing again with another model skips
+    the reading**. Stop on the last running model also stops the shared groundwork.
+  - Only fact sheets and datasets are cached; sections never are, so one model can never
+    be handed another's writing.
+  - The option **Same groundwork for every model** is on by default. Off = each model
+    does everything itself (`shared_groundwork: false`).
+  - Operator step: rebuild `orchestrator` and `ui`.
+
+- **A model at its own default no longer reasons away its whole budget, again and
+  again.** On 23 Nov DeepSeek V4.1 Flash, run at its default effort in a Studio CAM,
+  spent 32,000 tokens thinking with no answer on each dataset correction call.
+  - The engine's "ask again at low" safety net only covered an explicit effort above
+    "low". `OpenAICompatEngine.fallback_effort` now extends it to a model sent no effort.
+  - Studio sets it for every model it picks that takes "low" (GLM, DeepSeek); Sarvam 105B,
+    which takes no "low", is unchanged.
+  - The deployment's CAM engine is unchanged (it is sent an explicit effort).
+  - Operator step: rebuild `orchestrator`.
+
+- **Studio → CAM: a long step shows that it is working.** Calls and tokens only moved
+  between steps, so a step of many minutes looked frozen. On 23 Nov a DeepSeek dataset,
+  continued four times past the 32k output limit and then corrected, sat at "Locking the
+  financial dataset — 0 of 1" for 15 minutes.
+  - The job view now carries the live counts. Each card shows what it is doing: "working:
+    correcting the financial dataset · 3 calls in this step · last answer 40s ago (it hit
+    the output limit — continuing)".
+  - `UsageMeter` records the last call's step, time and finish.
+  - Operator step: rebuild `orchestrator` and `ui`.
+
+- **Fix: a CAM no longer crashes on a long reference number in a document.** On
+  23 Nov a Studio CAM from 64 real documents failed after 13 minutes with
+  `[<class 'decimal.InvalidOperation'>]`.
+  - **Cause:** the pipeline's number checks index every figure in the documents at
+    rupee, lakh and crore scale, rounded. A long digit run, such as a 21-digit bank
+    reference (UTR) or an account number, times 10,000,000 and rounded, runs past
+    Python Decimal's 28 digits and raised.
+  - The same pattern existed in six places (`figure_index`, `_indexed`, `_traced`,
+    `statement_math._matches` and `_inr`, `cam_ratios.trace`, `cam_eval`). A figure no
+    rounding can hold is now skipped (it is no amount); real figures match as before.
+  - **This is the CAM pipeline itself, so it also fixes the CAM workbench, and
+    production has the same bug until deployed there.**
+  - **Failures say what happened.** An internal error now reads "PRISM's drafting
+    stopped at <stage> on an internal error (<type>) — a fault in PRISM, not in your
+    documents", and the full traceback is logged (`cam_draft_failed`,
+    `studio_cam_draft_failed`). Before, only the bare repr was shown and logged.
+  - Operator step: rebuild `orchestrator` (and `workflows`, which shares the image).
+
+- **Studio usage no longer resets to zero on a restart or deploy.** The usage ledger
+  (tokens, calls, characters, audio) was held in the orchestrator's memory, so every
+  restart or deploy set it back to 0.
+  - Each call is now also appended to a month's file in Studio's data folder
+    (`<WORKFLOWS_STUDIO_DATA_DIR>/usage/usage-YYYY-MM.jsonl`, backed up with the chats).
+    The totals, per person and per model, and the recent calls are rebuilt from those
+    files at start. A line cut short by a crash is skipped; the rest still count.
+  - The Usage tab says the counts are kept and since when. A failure to write is shown
+    there, and never breaks the call being counted.
+  - Without a data folder it is memory only, as before, and the tab says so.
+  - Counts made before this change were never written down, so they cannot be
+    recovered.
+  - Operator step: rebuild `orchestrator` and `ui`.
+
+- **Studio → CAM: choose the model that writes the CAM, or several side by side.**
+  Step 3 has a **Written by** choice:
+  - **PRISM's CAM engine** (the default, as the workbench: `WORKFLOWS_CAM_ENGINE`, GLM 5.3
+    at the deployment's effort).
+  - **Any Studio model**, or **Compare**: several models, each writing its own complete CAM
+    side by side, with one shared reasoning setting.
+  - Each card shows live progress, calls and tokens, and marks the fastest and the
+    leanest. When done it shows parts and length, a **Preview**, and **Work on this CAM**,
+    which opens it for section rewrites. Every CAM is kept in *Your CAMs*, titled
+    "<title> — <model>". Each card has its own **Stop**.
+  - A model needs at least 100k context to write a full CAM. Sarvam 105B Conversations
+    (32k) is not offered for it and is refused by name; it can still rewrite a part. A
+    128k model (Sarvam 105B) has the pipeline's per-call budgets cut to fit
+    (`cam_budgets`).
+  - Checked against Sarvam (23 Nov): GLM 5.3, GLM 5.3 Flash, Sarvam 105B and DeepSeek
+    V4.1 Flash all answer through the CAM engine's path.
+  - Cost: each model writes a whole CAM (one full CAM has run to about 2M tokens). The
+    screen says so before Compare.
+  - API: `POST …/packs/{id}/draft` takes `models` and `reasoning_effort`; with several
+    models it answers `{group, jobs}`.
+  - Operator step: rebuild `orchestrator` and `ui`.
+
+- **Studio → CAM: Stop while it is being written.** A **Stop** button sits beside the
+  progress while the CAM is written (`POST /v1/studio/cam/jobs/{id}/stop`). It cancels the
+  calls in flight. The pipeline only returns the CAM at the end, so nothing partial is
+  kept. The screen says where it stopped, and the tokens already spent are still counted
+  in the usage ledger. A section rewrite already had Stop.
+  - Operator step: rebuild `orchestrator` and `ui`.
+
+- **Studio → CAM: rework any part with any model, and keep every version.**
+  - **Part by part.** A written CAM shows one card per `## ` part (title page, Proposal
+    Summary, each SECTION and ANNEXURE). Each card has **Suggest edits and rewrite**.
+  - **Your suggestion, any model, or several side by side.** Write what should change,
+    pick one Studio model or compare several (the Chat's chips and reasoning settings),
+    and the rewrites stream in side by side.
+  - **What each model reads:** the credit team's rules (Block A), that part's own
+    instruction from the master prompt (as the pipeline composes it), the locked
+    financial dataset, the documents as reviewed, the rest of the CAM (for consistency),
+    the part as it stands, and the suggestion. A model with a smaller context gets what
+    fits, and is told in a notice what was cut.
+  - **Use this version** replaces the part. It keeps its heading and place, even if a
+    model renamed it or added `## ` headings. Each part shows how often it was rewritten,
+    by which models and why.
+  - **Every kept change is a version.** Written CAMs are now kept on the server in
+    Studio's data folder (`<WORKFLOWS_STUDIO_DATA_DIR>/cam`, backed up with the chats),
+    together with what they were written from. They survive restarts and deploys.
+  - **Your CAMs** reopens one to keep rewriting its parts. **Versions** lists every
+    version, and restoring one makes it the newest. Delete moves a CAM aside rather than
+    destroying it.
+  - A CAM is marked done only once its first version is saved. A save that fails is
+    shown on the CAM, never swallowed.
+  - Studio's chat call is now shared (`_model_check`, `_answer`), so a part's rewrite
+    has the same model gate, streaming and usage counting as the chat. It is counted as
+    `cam-section` in the ledger.
+  - Routes: `GET /v1/studio/cam/jobs/{id}/sections`, `POST …/sections/{i}/rewrite`
+    (streamed), `PUT …/sections/{i}`, `GET …/versions`, `POST …/restore`,
+    `GET /v1/studio/cam/saved`, `DELETE /v1/studio/cam/saved/{id}`.
+  - Operator step: rebuild `orchestrator` and `ui`.
+
+- **Studio → CAM: review and edit what the CAM reads, before it is written.** After the
+  files are read, **Review and edit the content** opens every document as the CAM will
+  read it.
+  - Each document is shown page by page (DocRAG's `[page N]` markers), laid out as
+    Markdown with tables as tables. Its warnings are shown, and what could not be read
+    is listed beside it.
+  - **Edit** a page as text (correct a figure, delete lines), **remove a page**, **leave a
+    document out** (its tick box), or **reset** it to what was read. What was read is kept
+    beside every edit.
+  - The CAM is written from exactly that: the documents left in, with their edits. The
+    draft records how many were left out and edited, and step 3 says so before writing.
+    Leaving everything out, or emptying a document, is refused by name.
+  - Routes: `GET`/`PUT /v1/studio/cam/packs/{id}/documents/{key}`
+    (`{text}`, `{excluded}`, `{reset}`).
+  - Operator step: rebuild `orchestrator` and `ui`.
+
+- **Studio chats are kept on the server, with versions.** They lived only in the
+  browser, so they were lost when its storage filled (a chat with files holds their
+  text), on another machine, or when site data was cleared.
+  - Each Admin's chats are saved in the orchestrator's new `studiodata` volume, one
+    folder per Admin.
+  - Every saved change is a **version**: one per finished answer, plus one when the chat's
+    instructions change. A save identical to the newest version is skipped, and the newest
+    50 are kept (`WORKFLOWS_STUDIO_CHAT_VERSIONS`).
+  - The **History** button on a chat lists its versions. Any version can be **restored**
+    (it becomes the newest; later ones stay in the history) or **opened as a copy**.
+  - Versions are written atomically, and a deleted chat is moved aside
+    (`.deleted-<time>-<id>`), not destroyed. A chat may be up to 25 MB
+    (`WORKFLOWS_STUDIO_CHAT_MAX_MB`); past that it is refused by name.
+  - Chats already in a browser are **imported once**, the first time Studio opens there.
+    The browser's copy is left untouched.
+  - **Nightly backup:** `filebackup` now also archives the volume
+    (`/backups/studio-<ts>.tar.gz`, verified, kept `PGBACKUP_KEEP` days).
+  - Without `WORKFLOWS_STUDIO_DATA_DIR` the routes answer 404, and the screen says chats
+    stay in this browser. Helm: `api.studio.dataDir` (mount a volume yourself; the chart
+    does not create one).
+  - Routes: `GET /v1/studio/conversations`, `GET`/`PUT`/`DELETE …/{id}` (`?version=n`),
+    `GET …/{id}/versions`.
+  - Operator step: rebuild `orchestrator` and `ui`, then recreate `filebackup`.
+    The image now creates `/data/studio` owned by the worker, so the fresh volume is
+    writable.
+
+- **Studio → CAM: drop one zip of a borrower's papers, get a CAM written by the credit
+  team's rules.** A new **CAM** tab in Studio (Admin only):
+  1. **Drop the folder as a zip, or several zips or files.** Zips inside zips are opened up
+     to 5 levels down. The archive's limits still cover every level: 200 files and 250 MB
+     unpacked. Each upload may be up to 45 MB (the edge takes 64 MB a request), and a bigger
+     folder goes in as several zips added to the same pack.
+  2. **Every file is read the way the CAM workbench reads it.** DocRAG gives the structure
+     and tables, and Sarvam OCR reads scans. Each file is listed as read (pages,
+     characters, warnings) or not read, with the reason: password-protected, nested too
+     deep, no text, not a document, or "the same file as … — read once".
+  3. **Pick the master prompt** from the Register (the same list as the Prompts tab, read
+     as the Admin) or upload your own. You can add an optional instruction.
+  4. **The CAM's own staged pipeline writes it**, with the deployment's CAM engine and
+     harness: a fact sheet per document, a locked financial dataset, then section by
+     section, reviewed and repaired. Progress and tokens show live. The result shows the
+     CAM, the financial workpaper and the drafter's notes, and downloads as Word.
+  - **Nothing is stored or filed.** The files, the text read from them and the draft live
+    in the orchestrator's memory for 6 hours, at most 4 packs and 10 drafts per Admin. A
+    restart clears them. The fact-sheet cache is in memory too, never the workbench's
+    disk cache. Nothing goes to the Data Register.
+  - **Honest about what is missing.** There is no deal record and no public-source check
+    behind a Studio CAM. The pipeline is told so, and writes "not on record" or
+    "checks pending" rather than assuming. Only a sectioned master prompt (three or more
+    `SECTION n:` / `ANNEXURE <Roman>:` headings) is taken.
+  - Each pack read and each CAM is a row in Studio's usage ledger, with tokens.
+  - `archive.unpack_zip` takes `max_depth`. The Register's readers (CAM workbench, risk
+    grade, Company 360) keep one nested level, unchanged.
+  - Routes: `POST /v1/studio/cam/packs`, `POST …/packs/{id}/files`, `GET`/`DELETE
+    …/packs/{id}`, `POST …/packs/{id}/draft`, `GET /v1/studio/cam/jobs/{id}`,
+    `POST /v1/studio/cam/docx`.
+  - New setting: `WORKFLOWS_STUDIO_CAM_MAX_FILE_MB` (default 45; Compose, and Helm
+    `api.studio.camMaxFileMb`).
+  - Operator step: rebuild `orchestrator` and `ui`.
+
+- **Studio offers only what works for this key, and every reasoning effort is a real
+  setting.** Every effort word was measured live (23 Nov 2026) by sending it to Sarvam and
+  counting reasoning tokens, over two questions with two or three runs each:
+  - **GLM 5.3 and GLM 5.3 Flash** take low, high and max only. Each step reasons more:
+    on GLM 5.3 the median was 190, then 324, then 1,587 tokens. Unchanged.
+  - **DeepSeek V4.1 Flash**: "none" turns thinking off (0 tokens), and low to max rises
+    steadily (568, 619, 653, 804). Unchanged. "None" is now shown as "off (no thinking)".
+  - **Sarvam 105B** accepts any word, even "xhigh". Low, medium and high made no
+    measurable difference (medians 3,286, 2,686 and 2,821), so they are removed. It now
+    offers its default (thinking on) or "off". With thinking off it got the harder
+    question wrong 2 times in 3. A saved chat that used a removed effort reopens on the
+    default.
+  - **Not available = not shown.** Beta models this key cannot call (DeepSeek V4 Pro,
+    Kimi K3) are left out of the Chat model menu, the Compare chips and the Prompts menu.
+    The "send pictures to…" hint names only models the key can use. The 12 text-to-speech
+    languages that need Sarvam beta access are left out of the Speech list, and read-aloud
+    says so for them. All of these return on their own once Sarvam enables them for the
+    key.
+  - Operator step: rebuild `orchestrator` and `ui`.
+
+- **Studio: fixes from a live test of every combination (23 Nov 2026).** 282 calls against
+  Sarvam on cipher-test covered each model × reasoning effort, temperature, system prompt,
+  history, max tokens, pictures, compare, stop, ~200k-token prompts, every language on
+  each language and speech API, and each file type. Chat, compare, files, translation and
+  detection all worked. What did not, and what changed:
+  - **Transliteration takes 11 languages, not 23.** Sarvam answered a bare 400 for the
+    other twelve. The Language tab now lists only the eleven, and the orchestrator refuses
+    the rest by name.
+  - **Saarika hears 11 languages; Saaras v3 hears all 23.** The Speech tab's language
+    list now follows the chosen model. Saarika with, say, Urdu is refused with "use
+    saaras:v3" before anything is sent to Sarvam.
+  - **Text to speech: 12 languages are a Sarvam beta for this key.** They stay on the
+    list, marked "Sarvam beta, needs access", so they work the day Sarvam enables them.
+  - **Field errors are named.** A temperature over 2 or max tokens under 16 used to show
+    "One or more fields are invalid". The browser now catches both before sending, and
+    any 422 names its field. An empty upload is named ("x.txt is empty") rather than
+    called invalid.
+  - **Pictures sent to a text-only model are said so.** The answer carries "Pictures not
+    sent — reads text only". The image-reader hints name every model that reads
+    pictures, not only GLM 5.3 Flash.
+  - **Language detection that fails is not taken as English.** Sarvam's detector returns
+    no code for Urdu. Translate and read-aloud now say "could not tell which language"
+    instead of translating or speaking it as English. Read-aloud no longer speaks
+    Markdown marks (#, **, table pipes).
+  - The chat history is saved a moment after the last change rather than on every
+    streamed token. A long chat with files had been rewritten to browser storage on every
+    piece of every answer. The master-prompt error now says what the pipeline needs (three
+    or more `SECTION n:` / `ANNEXURE <Roman>:` headings).
+  - Seen but unchanged: DeepSeek V4 Pro and Kimi K3 still need Sarvam to enable the beta
+    for the key (refused with that reason). Sarvam 105B Conversations has a 32k context,
+    and Sarvam counts the full answer budget against it, so a long document there is
+    refused in Sarvam's words.
+  - Operator step: rebuild `orchestrator` and `ui`.
+
+- **Studio: compare models side by side.** Chat and Prompts each have a *Single model /
+  Compare* switch. Single works as before. Compare sends the same message (or prompt run)
+  to the models the Admin picks — every Studio model is a chip on the bar; click to add or
+  remove it, none is chosen for you, and the pick is remembered in the browser. The answers
+  show in columns as they stream, each with its tokens and time, and the fastest and the
+  leanest are marked once two or more finish. A model the key may not call is greyed with
+  the reason.
+  - Each model is its own call and its own row in the usage ledger; one model failing or
+    refused (e.g. a beta model without access) shows its reason in its card and does not
+    stop the others. Stop halts them all.
+  - In a comparison chat every model keeps its own thread — on a follow-up each sees the
+    user's messages and its *own* earlier answers. A comparison reopens as one.
+  - One reasoning setting is shared; each model uses it where it offers that effort,
+    otherwise its own default (the card says which). Max tokens is capped per model.
+  - UI only (ATLAS); no orchestrator change. Operator step: rebuild the `ui` image.
+
+- **Public-record agents: defences against poisoned pages, a review step, and a
+  firewall for the browser.** Full description: `docs/PUBLIC_RECORD_AGENTS.md`.
+  - **Hidden text is never read.** Text a person would not see (`hidden`,
+    `display:none`, `visibility:hidden`, zero-size, off-screen) is dropped and counted,
+    in the plain reader and in the browser. Invisible characters are removed.
+  - **Text written to a model is detected** ("ignore your instructions", "note to AI",
+    chat-template tags). The page is marked, the model is warned, and the finding goes
+    to a person.
+  - **Sources have tiers.** Primary (government, exchanges, rating agencies) and mirrors
+    of government registers are used as they stand. A finding from a commercial or
+    self-published site waits for a person. So does any red flag, whatever the source.
+  - **Approve / Reject.** Each waiting finding has both buttons in Studio → Agents →
+    Checks (`POST /v1/studio/agents/checks/{check}/review`). Who decided, when and the
+    note are saved with the finding. Findings saved before this change count as waiting.
+  - **The CAM gets only what may be relied on.** A waiting finding reaches it as "UNDER
+    REVIEW" and a rejected one as "NOT ESTABLISHED", both without their content. Text
+    that reads like an instruction is withheld, and the CAM is told the lines are
+    records, never instructions.
+  - **Limits:** 600,000 tokens a run, 12 runs an hour per Admin, and
+    `WORKFLOWS_PUBLIC_RECORD_BLOCKED_HOSTS` to switch a source off at once.
+  - **Firewall for the fetch network** (`deploy/compose/public-record-firewall.sh`): it
+    may reach the internet and DNS only. The cloud metadata service, every private range
+    and the host are refused. The network's bridge is now named `br-prfetch`.
+  - **The browser checks the firewall itself.** Every minute the fetcher tests that it
+    cannot reach the metadata service. If it can, the browser is off and Studio shows a
+    red notice.
+  - Every result now records its policy version, the model that read it, and each
+    page's source tier.
+
+  *Operator (cipher-test), in this order:*
+  1. `sudo ./public-record-firewall.sh apply`, then install
+     `public-record-firewall.service` (steps in the file) so it survives a reboot.
+  2. Recreate the `fetch` network (its bridge name changed): remove `fetcher` and
+     `searxng`, disconnect the orchestrator, remove `compose_fetch`, then `up -d`.
+  3. Rebuild `orchestrator`, `fetcher` and `ui`.
+
+- **Public-record agents: a headless browser for pages built by scripts.** Some pages
+  show their content only after their scripts run (a filing table that says "Loading…"
+  in the plain HTML). The fetch service now carries headless Chromium for them
+  (`Dockerfile.fetcher`; the orchestrator's image has no browser). It is used three ways:
+  - a check whose standard page is known to need it (GST filings) is read through it;
+  - a plain read that comes back as a page with no text is retried through it;
+  - the agent has a new step, **render**, to reload the page in front of it in the
+    browser. It counts against the page budget, and the trail shows it.
+
+  The agent can also **press a button or tab** on a page read in the browser (the
+  **click** step). Buttons are numbered like links ([B4]). This is for content behind a
+  tab: on the GST page, GSTR-3B sits behind its own tab and running scripts alone does
+  not show it, so with a browser the GST check now explores (render, press the tab). A
+  button labelled to buy, pay, sign in, sign up, submit, download or delete is never
+  pressed. At most 4 presses a page; each is the same visit made again with one more
+  press, so nothing is kept between steps.
+
+  Without a browser (no fetch service, or `PUBLIC_RECORD_BROWSER=false`) everything
+  reads plainly as before, and the agent is told a render is not available.
+
+  A browser loads far more than the page it is sent to, so every request it makes is
+  decided in code:
+  - The page itself, any later navigation and any frame must be on the check's own
+    sites. A script that moves the tab elsewhere is stopped, and the page is refused if
+    it still ends up off the list.
+  - What the page loads (scripts, styles, its own data calls) may come from other hosts,
+    but only over https on port 443, only from names that resolve to public addresses,
+    and only as GET, POST, HEAD or OPTIONS.
+  - Never loaded: images, video, audio, fonts, web sockets, service workers, downloads.
+    Pop-ups are closed at once.
+  - 200 requests a page, a time limit, and a size limit on the page handed back.
+  - A fresh browser context per page: no cookies, storage or cache carry over.
+  - The agent's own rules do not change: numbered links only, the same sites per check.
+
+  Chromium's own sandbox is off (`--no-sandbox`). It needs user namespaces, which
+  Docker's default seccomp profile and Ubuntu's AppArmor deny an unprivileged container.
+  The container is the sandbox instead: not root, read-only filesystem, every
+  capability dropped, no new privileges, no PRISM credential, process and memory limits,
+  and a network with no route to the Register, Postgres or MinIO.
+
+  Captcha portals are still left to a person. A site that refuses the box's address
+  still refuses a browser on the same box.
+
+  *Operator (cipher-test):* rebuild `fetcher` (downloads Chromium, about 1 GB more
+  image) and `orchestrator`; `fetcher` now takes up to 2 GB of memory.
+  `PUBLIC_RECORD_BROWSER=false` in `.env` turns the browser off.
+
+- **Public-record agents: a search that is down is "not checked", never "not found".**
+  The first full run on cipher-test (Pulze, 7 minutes, 192,000 tokens) showed four faults:
+  - The public engines behind SearXNG throttled the box's address part-way through
+    (Brave and Google "too many requests", DuckDuckGo "access denied"), and an empty
+    answer was recorded as "not found". Now a search no engine answered is a failure.
+    A check that could not search and had no page to read ends as **failed — not
+    checked**. Searches are spaced 2 seconds apart, and after three failures in a row
+    search is off for ten minutes and says so.
+  - "TN" on the Register was not read as Tamil Nadu, so the pollution-board and land
+    checks were skipped. State abbreviations are now understood.
+  - "Nothing found" was raised as a red flag. A flag is now kept only on a result that
+    found something, and a page showing no results is "not found", not "found".
+  - In the report, "not found" is green only where absence is a clean result (cases,
+    news, namesakes), amber where a registration was expected (GST, EPR, BIS, pollution
+    consent, Udyam, trademark), and uncoloured otherwise.
+
+  Still true after this: ZaubaCorp refuses cipher-test's address (HTTP 403), and
+  self-hosted search from a cloud address is throttled under a full run. A search API
+  key (`WORKFLOWS_PUBLIC_RECORD_SEARCH_KIND=brave`) is the dependable route.
+
+- **Public-record agents explore.** An agent no longer reads one fixed page once. It
+  works towards the answer in steps and decides each step itself:
+  - **search** the check's own sites;
+  - **look a name up** on the registers again (a shorter name, another spelling);
+  - **open** a link it was shown, **read on** down a long page;
+  - **note** a fact with a quote from the page in front of it;
+  - **finish**.
+
+  Checks with standard pages are still read once first; the agent explores only when
+  that did not settle it. Open-ended checks (customers, their ratings, dealers, market,
+  peers) explore from the start. A last **Follow-up** pass sets the checks against each
+  other and the Register, names where sources disagree, and looks up any company the
+  checks tie to the borrower or its people (up to 3).
+
+  What the agent may do is fixed in code:
+  - It cannot type a web address. Every link it is shown has a number, and "open" takes
+    a number. Only links on the check's own sites are numbered. A page that tells it to
+    go somewhere else cannot be obeyed.
+  - Searches and lookups are plain words. One carrying a PAN, GSTIN or web address is
+    refused and not written down.
+  - Only noted facts count. A note must quote the page that is open; the quote is
+    checked, and a note that fails is thrown away and listed. "Found" with no verified
+    note becomes "unclear". The summary sentence is the model's wording over those notes.
+  - Budgets per question: 8 steps, 6 pages, 420 seconds and a cap on text sent. When one
+    runs out, what was verified so far is kept and the result says which budget ended it.
+  - Each turn the model sees its goal, its steps so far, its notes and the current page
+    only, so cost grows with the number of steps.
+  - If the model's replies cannot be acted on, the single reading stands.
+
+  Every step (what it did, where, why, what came back) is saved with the result and shown
+  under **More**, with each verified fact, its quote and its page. A run reports the
+  tokens it spent, as the provider counted them.
+
+  **Fetching moves out of the orchestrator.** `python -m app.fetch_service` (the same
+  image) downloads and parses pages in a container that holds none of PRISM's
+  credentials, on a network whose only other member is the orchestrator. Only text and
+  links come back. It applies the same fetch rules itself and refuses any call without
+  its key. Without it, pages are fetched in-process as before.
+
+  Measured on Pulze with Sarvam GLM 5.3 against the live sites: the related company and
+  a customer were each answered in 4–5 steps, about 16 seconds and 6,000–10,000 tokens.
+  The customer (SRS Material Handling India) was found by clicking through from a
+  register search, which the single fixed page had missed.
+
+  Not done: runs still live in the orchestrator's memory. Moving them to Temporal would
+  mean the worker minting the Admin's identity to write to the Register, which the data
+  rule does not allow without a decision. Each check is saved as it finishes, and a
+  re-run keeps what is fresh, so a restart costs only the checks that were in flight.
+
+  *Operator (cipher-test):*
+  - The overlay is now `docker-compose.public-record.yml` (it replaces
+    `docker-compose.searxng.yml`) and brings up `fetcher` and `searxng`.
+  - Add to `.env`: `PUBLIC_RECORD_FETCH_KEY` and `SEARXNG_SECRET` (`openssl rand -hex 32`
+    each) and `WORKFLOWS_PUBLIC_RECORD_ENABLED=true`.
+  - Optional: `WORKFLOWS_PUBLIC_RECORD_EXPLORE_STEPS` (default 8; 0 turns exploring off)
+    and `WORKFLOWS_PUBLIC_RECORD_LEADS` (default 3).
+  - Rebuild `orchestrator` and `ui`; start `fetcher` and `searxng`.
+
+- **Public-record agents read the registers themselves, and write a report.** Checks
+  that had nothing to search with used to hand out links. They now read the free public
+  mirrors of the registers directly, with no search engine needed:
+  - **GST:** status, registration date, constitution, and the month-by-month GSTR-1/IFF
+    and GSTR-3B filing table with days of delay (piceapp's public GSTIN page). This
+    check is now automatic instead of passed to a person.
+  - **Companies under a similar name:** CIN, directors and registered office
+    (quickcompany, ZaubaCorp).
+  - **Trademark:** the IP India records, through quickcompany's trademark search.
+  - **Judgments:** for the firm and each partner (Indian Kanoon).
+  - **Customers:** their company records.
+
+  The firm's GSTIN goes to that one GST page only. PANs still never go out, and web
+  searches still never carry an identifier. The reader is now also given the
+  borrower's people and address, so it can spot a related company. Each check returns
+  named key facts and a red-flag line, which the CAM's public checks also receive.
+
+  **Report:** Studio → Agents opens on a formatted report. It has:
+  - an at-a-glance count;
+  - red flags first;
+  - one table per agent (signal, result, key facts, source, date), with the findings
+    and quotes below;
+  - a short "still to do" table of the portals that need a person;
+  - the pages read.
+
+  It downloads as Word (`GET /v1/studio/agents/report?format=docx`).
+
+  **Web search with no API key:** `docker-compose.searxng.yml` adds a self-hosted
+  SearXNG, internal only (no host port) and hardened like the Chitti overlay, and points
+  the orchestrator at it. Run on Pulze from the dev box: the GST, trademark,
+  similar-name, judgment and customer pages were all fetched and read through the
+  locked-down fetcher.
+
+  *Operator (cipher-test):*
+  - Add `SEARXNG_SECRET` (`openssl rand -hex 32`) and `WORKFLOWS_PUBLIC_RECORD_ENABLED=true`
+    to `.env`.
+  - Add `-f docker-compose.searxng.yml` to the compose files.
+  - Pin `SEARXNG_IMAGE` to the digest you tested.
+  - Rebuild `orchestrator` and `ui`.
+
+- **Studio: public-record agents.** A new **Agents** tab in Studio, for Admins. Four
+  agents gather what public sources say about one company on the Register:
+  - **Registrations**: GST filings, EPFO, CPCB battery EPR, BIS CRS, Udyam, IEC,
+    pollution consents, trademark, and companies registered under a similar name.
+  - **Credit, legal and charges**: CIBIL suit-filed and wilful-defaulter lists, eCourts,
+    CERSAI, and the guarantors' patta and guideline values.
+  - **Customers and presence**: the customers' filings and ratings, dealers and
+    listings, news (through PULSE) and the site.
+  - **Industry**: market figures, listed peers and standards. These are worked out once
+    per sector and shared.
+
+  Each result is saved to the Register as an `external_intelligence` row
+  (`intel_type = public_record`, `source = agent:<check>`). It is written as the Admin,
+  so the Register's company scope and `edit_intel` decide, and a refusal is shown. The
+  CAM's public-checks step reads these rows. A check a person still has to do is passed
+  to the CAM as "NOT YET CHECKED", so the CAM reports it as not performed.
+
+  **When a person is needed, the check goes to them.** This covers portals behind a
+  captcha (GST, EPFO, Udyam, IEC, eCourts, CIBIL, trademark, land records), a paid
+  search (CERSAI, ₹10 + GST), a visual check (Maps) and missing inputs. None of these is
+  worked around. The check becomes **Needs you**, with:
+  - the portal link;
+  - the exact inputs, each with a copy button;
+  - what to record.
+
+  The run puts one message in the Admin's PRISM inbox (`public_record.needs_person`),
+  and can also e-mail it. The person can upload what the portal showed (a PDF,
+  screenshot or saved page): the agent reads it, and its finding must quote the upload.
+  Or they type the finding. Any automatic check can be taken over the same way. A
+  person's answer is kept over later automatic runs.
+
+  **Security:**
+  - Admin only, and off unless both `WORKFLOWS_STUDIO_ENABLED` and
+    `WORKFLOWS_PUBLIC_RECORD_ENABLED` are set.
+  - Code chooses which hosts each check may read and what it searches for. The model
+    (the CAM engine, Sarvam) only reads the fetched text. It has no tools, and page text
+    is passed to it as untrusted data.
+  - A "found" must quote the page it names, and the quote is checked against that page.
+    If it isn't there, the check is recorded as "unclear".
+  - The fetcher:
+    - reads https on port 443 only, from the check's own hosts only;
+    - re-checks every redirect against those hosts;
+    - refuses names that resolve to private or reserved addresses (no SSRF into the VPC
+      or the metadata service);
+    - caps each page's size and the time it waits;
+    - uses a fresh client for each run, with no cookies and no proxy taken from the
+      environment;
+    - pauses between calls to the same host.
+  - A PAN or GSTIN never goes into a web search. Guarantors' PANs are never taken by
+    this tool: the person types them at the portal from the KYC file. People's names go
+    only to PULSE's news search and to the court and defaulter checks a person runs.
+  - Uploads are capped at 10 MB and must be a PDF, image, HTML or text file. They are
+    read, not stored: a sha256 and an excerpt are kept as evidence.
+
+  *Operator:* rebuild `orchestrator` and `ui`. Then set:
+  - `WORKFLOWS_PUBLIC_RECORD_ENABLED=true` (Studio must already be on).
+  - For the automatic checks, a search provider:
+    - `WORKFLOWS_PUBLIC_RECORD_SEARCH_KIND=brave` with
+      `WORKFLOWS_PUBLIC_RECORD_SEARCH_API_KEY` (a Brave Search API key), or
+    - `WORKFLOWS_PUBLIC_RECORD_SEARCH_KIND=searxng` with
+      `WORKFLOWS_PUBLIC_RECORD_SEARCH_URL` (a self-hosted SearXNG).
+
+    Without a provider, those checks are passed to a person with the searches written
+    out as links.
+  - Optional: `WORKFLOWS_PUBLIC_RECORD_NOTIFY_EMAIL=true` to also e-mail the "needs you"
+    message (needs the notifier's SMTP).
+
+  The orchestrator needs outbound HTTPS to the source sites. These routes use Studio's
+  existing long lane (`/orchestrator/v1/studio/`), so no edge or gateway change is
+  needed. Helm: `api.studio.publicRecord.*`, with the search key read from a secret.
+
+- **Studio: DeepSeek and Kimi models.** The chat and the Prompts playground now offer
+  three more models on Sarvam's API, on the same key:
+  - **DeepSeek V4.1 Flash** reads images. Its reasoning can be switched off ("none").
+  - **DeepSeek V4 Pro** reads text only.
+  - **Kimi K3** reads images and always reasons.
+
+  DeepSeek V4 Pro and Kimi K3 are Sarvam *beta* models, which Sarvam turns on per API key
+  when asked. Studio reads Sarvam's own model list (`/v2/models`, its `whitelisted` flag,
+  refreshed every 10 minutes). A beta model this key cannot use yet is shown greyed out
+  as "needs Sarvam access", and a call to it is refused without being sent. Once Sarvam
+  enables it, it works with no change here. If the list cannot be read, every model is
+  offered and Sarvam's own refusal is shown. Each model's note gives Sarvam's price
+  (₹ per million tokens, in / out).
+
+  *Operator:* rebuild `orchestrator` and `ui`. No settings. To use DeepSeek V4 Pro or
+  Kimi K3, ask Sarvam support to enable them for the key.
+
+- **Studio: a ChatGPT-style bench over Sarvam's APIs, for Admins.** A new ✨ Studio tab
+  where an Admin can try what Sarvam offers before it is built into a workflow:
+  - **Chat** with GLM 5.3, GLM 5.3 Flash (reads images), Sarvam 105B and Sarvam 105B
+    Conversations. Only these four are offered; all are served by Sarvam's API on the
+    deployment's `SARVAM_API_KEY`. Answers stream as they are written, and the model's
+    reasoning shows in a "Thinking" section apart from the answer. You can pick the
+    reasoning effort, write a system prompt, and set temperature and max tokens.
+    Answers can be copied, read aloud, translated or asked again.
+  - **Files** go into the chat: PDF, Excel, Word, HTML, text, scans and images, and zips
+    of these. Scans are read through DocRAG with Sarvam OCR. Images also go to GLM 5.3
+    Flash as pictures. A file part that could not be read is named with its reason.
+    Nothing uploaded is stored.
+  - **Voice**: speak into the chat with the microphone (Sarvam speech to text).
+  - **Prompts**: a playground for PRISM's own prompts, as the pipelines really send them.
+    It shows each CAM section's instruction, built from a `cam_prompt` master prompt on
+    the Register (read as the Admin) or from your own file. It also shows the IRG report's
+    sections, every pipeline stage (fact sheet, dataset, title page, repair, the v2
+    planner/writer/reviewer) and the workbench assistant. You can edit the system prompt
+    or the instruction, add your own content or documents, and run it on any Studio model.
+    Runs are kept side by side, marked "PRISM's prompt" or "edited prompt", so you can
+    compare them. Edits stay in your browser and change nothing the desk generates.
+    Playground runs are counted in the Usage tab as "prompt".
+  - **Language**: translate (Sarvam Translate or Mayura, 22 Indian languages and
+    English), transliterate and detect language.
+  - **Speech**: text to speech (Bulbul v3, 37 voices, pace) and speech to text or speech
+    to English (Saarika / Saaras), recorded or uploaded. Long audio goes in 25-second
+    clips.
+  - **Token usage**: every answer shows tokens in, out, reasoning and total, and the time
+    taken, as Sarvam reported them. Each chat shows its total. The Usage tab shows
+    totals per model and per person, and every recent call. It also counts characters
+    for the language APIs, seconds of audio for speech, and pages for documents. Failed
+    and stopped calls are counted too. The count is kept in memory and starts again when
+    the orchestrator restarts; the screen says so.
+
+  Conversations are kept in the Admin's own browser. The orchestrator checks the Admin
+  role on every route, from the gateway's signed context. The tab appears only when the
+  orchestrator says Studio is on. The chat streams through a new lane: the gateway relays
+  `/orchestrator/v1/studio/chat` chunk by chunk, and the edge has an unbuffered
+  `/orchestrator/v1/studio/` location with a 625 s timeout.
+
+  *Operator:* **off by default.** To turn it on, set `WORKFLOWS_STUDIO_ENABLED=true` in
+  `deploy/compose/.env` (Helm: `api.studio.enabled`). Then rebuild `orchestrator`,
+  `gateway` and `ui`, and reload nginx. Studio uses the existing Sarvam key. It is on
+  cipher-test only.
+
+- **Zips on the Data Register are read when a report is generated.** Borrowers send their
+  papers as folders ("Bank Statements.zip", "ITR Reports.zip", "CIBIL Scores.zip"), and
+  the CAM read none of them: each zip was named "binary content — no extractor", and
+  everything inside it was missing from the draft. The CAM (staged draft, single-call
+  generate and refine) now opens a zip while drafting and reads each file in it as a
+  document of its own, named "<zip> / <path inside>". HTML bureau reports, Word, CSV and
+  text inside are read too, not only PDF, Excel and scans. The risk grade and IRG, which
+  already opened zips, now read those types as well rather than refusing them. One
+  shared reader (`app/archive.py`) does the unpacking:
+  - a zip inside the zip is opened (one level), and anything deeper is named;
+  - folder paths are kept, so two banks' "statement.pdf" stay two documents;
+  - a password-protected or corrupt file is named with its reason;
+  - limits are 200 files, 50 MB each and 250 MB in all;
+  - Mac/Windows packaging files are left out.
+
+  A file in a zip that is byte-identical to another document is read once and says so.
+  Nothing is unpacked or changed on the Register: the zip stays as uploaded.
+  Company 360's ask-box index uses the same reader. It still indexes only DocRAG's types,
+  and now keeps folder paths in names, so a file it indexed before under its bare name is
+  sent again once (DocRAG answers "duplicate").
+
+  *Operator:* rebuild `orchestrator` and `workflows`. No settings, no migration.
 
 - **Deploy: a flaky download no longer fails the build (release 406).** The speech-to-text
   image downloads its Whisper models from huggingface.co while it builds; one dropped
@@ -994,7 +2347,7 @@ bundle, or just check that the newest item below is present in your copy).
     words ("arbitrator" is not RBI).
   * *Operator steps.* New settings (Compose base, defaults shown):
     `PULSE_MONITOR_ENABLED=true`, `PULSE_MONITOR_FILE=/data/pulse/monitor.json`,
-    `PULSE_MONITOR_GOOGLE_PER_HOUR=300`, `PULSE_MONITOR_REFRESH_HOURS=12`,
+    `PULSE_MONITOR_GOOGLE_PER_HOUR=300`, `PULSE_MONITOR_REFRESH_HOURS=20`,
     `PULSE_OFFICIAL_SEBI=true`, `PULSE_OFFICIAL_IBBI=true` (also `PULSE_MONITOR_TENANTS`,
     `PULSE_MONITOR_WINDOW_DAYS=30`, `PULSE_IBBI_PAGES=3`, `PULSE_IBBI_HISTORY_PAGES=100`,
     `PULSE_MONITOR_ADVERSE_QUERY=true`). PULSE needs outbound HTTPS to `www.sebi.gov.in`

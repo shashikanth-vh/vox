@@ -20,6 +20,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from app.cam_ratios import Figures, compute
+from app.text_breaks import rejoin
 from app.statement_math import Arithmetic, networth_values
 
 _LAKH = Decimal(100000)
@@ -411,6 +412,38 @@ def facility_rate(term_text: str) -> float | None:
     return float(m.group(1)) if m else None
 
 
+_COVER = re.compile(r"(\d(?:\.\d+)?)\s*(?:x|times)\s+(?:security|asset)\s+cover"
+                    r"|(?:security|asset)\s+cover(?:age)?\b[^\d\n]{0,60}?(\d(?:\.\d+)?)\s*(?:x\b|times)",
+                    re.I)
+
+
+def security_cover(term_text: str) -> float | None:
+    """The minimum security cover the term sheet asks for, as a multiple ("Minimum 1.0x
+    security cover to be maintained throughout")."""
+    m = _COVER.search(re.sub(r"\s+", " ", rejoin(term_text)))   # wherever its lines end
+    v = float(m.group(1) or m.group(2)) if m else 0.0
+    return v if v > 0 else None
+
+
+def doc_label(name: str) -> str:
+    """A file name as a reader would say it: "Debt Profile_Format_June 2026.xlsx" printed as
+    it stood, and Word set half of it in italics."""
+    s = re.sub(r"\.[A-Za-z0-9]{2,5}$", "", name or "")
+    s = re.sub(r"[_\s]+", " ", s).strip()
+    return re.sub(r"\s*\b(?:format|template)\b", "", s, flags=re.I).strip() or s
+
+
+_SECURED = ("unsecured", "secured", "hypothecation", "mortgage", "vehicle")
+
+
+def _security(cell: str) -> str:
+    """The security as stated, a misspelling of the usual words put right ("Unseured")."""
+    import difflib
+
+    near = difflib.get_close_matches(cell.strip().lower(), _SECURED, n=1, cutoff=0.88)
+    return near[0].capitalize() if near and near[0] != cell.strip().lower() else cell
+
+
 # ------------------------------------------------------------- tables PRISM renders
 def _f(v: float | None, digits: int = 1) -> str:
     return "—" if v is None else f"{v:,.{digits}f}"
@@ -442,11 +475,19 @@ def debt_table(led: Ledger) -> str:
             "| Rate | Security |", "| --- | --- | --- | --- | --- | --- | --- |"]
     body = [f"| {r.lender} | {r.facility} | "
             f"{_f(r.sanctioned)} | {_f(r.outstanding)} | {_f(r.emi, 2)} | {r.rate} | "
-            f"{r.security} |" for r in rows]
+            f"{_security(r.security)} |" for r in rows]
     tot_s = sum(r.sanctioned or 0 for r in rows)
     tot_o = sum(r.outstanding or 0 for r in rows)
     body.append(f"| **Total** | | **{tot_s:,.1f}** | **{tot_o:,.1f}** | | | |")
-    return "\n".join(head + body + ["", f"*As per {name}.*"])
+    # A balance above its own sanction is the source's, and a reader must be told so.
+    odd = [f"{r.lender.title() if r.lender.isupper() else r.lender} {r.facility.lower()}: "
+           f"{_f(r.outstanding)} outstanding on {_f(r.sanctioned)} sanctioned" for r in rows
+           if r.sanctioned and r.outstanding and r.outstanding > r.sanctioned * 1.02]
+    notes = ["", f"*As per {doc_label(name)}.*"]
+    if odd:
+        notes.append(f"*Above the sanctioned amount in the source, to be confirmed with the "
+                     f"lender: {'; '.join(odd)}.*")
+    return "\n".join(head + body + notes)
 
 
 def guarantor_table(led: Ledger) -> str:
@@ -552,25 +593,34 @@ _SHORT = {"snapshot": "The financial snapshot", "debt": "The debt profile",
 
 
 def once(parts: list[str], tables: dict[str, str]) -> list[str]:
-    """Each PRISM table printed once, where it first falls; later places refer back to it.
-    Pulze's draft printed the five-year table 8 times and the signal table 7 — about a
-    third of a 24,000-word CAM was the same tables again."""
+    """Each PRISM table printed once, where it first falls. Pulze's draft printed the
+    five-year table 8 times and the signal table 7 — about a third of a 24,000-word CAM was
+    the same tables again. The pointers put in their place ("The financial snapshot is under
+    PROPOSAL SUMMARY.", 22 times in the next draft) read as lines left in by mistake, so a
+    repeat simply goes; a pointer stays only where the sub-section would otherwise be empty."""
     seen: dict[str, str] = {}
     out = []
     for part in parts:
         head = next((ln.lstrip("# ").strip() for ln in part.splitlines()
                      if ln.startswith("## ")), "")
+        blocks = re.split(r"(?m)^(?=### )", part)
         for key, table in tables.items():
-            if not table or table not in part:
+            if not table:
                 continue
-            first = part.index(table) + len(table)
-            if key not in seen:
-                seen[key] = head
-                part = part[:first] + part[first:].replace(table, "")
-                continue
-            ref = f"*{_SHORT.get(key, 'The table')} is under {seen[key] or 'an earlier section'}.*"
-            part = part.replace(table, ref, 1).replace(table, "")
-        out.append(re.sub(r"\n{3,}", "\n\n", part))
+            for n, block in enumerate(blocks):
+                if table not in block:
+                    continue
+                first = 0
+                if key not in seen:
+                    seen[key] = head
+                    first = block.index(table) + len(table)
+                rest = block[first:].replace(table, "")
+                block = block[:first] + rest
+                if not re.sub(r"(?m)^#+ .*$", "", block).strip():
+                    block = (f"{block.rstrip()}\n\n*{_SHORT.get(key, 'The table')} is set out "
+                             f"under {seen[key] or 'an earlier section'}.*\n\n")
+                blocks[n] = block
+        out.append(re.sub(r"\n{3,}", "\n\n", "".join(blocks)))
     return out
 
 

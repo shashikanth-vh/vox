@@ -144,6 +144,10 @@ spec:
               value: {{ .Values.api.cam.repairReasoningEffort | default "" | quote }}
             - name: WORKFLOWS_CAM_HARNESS
               value: {{ .Values.api.cam.harness | default "v1" | quote }}
+            - name: WORKFLOWS_CAM_WHOLE_REVIEW
+              value: {{ .Values.api.cam.wholeReview | default false | quote }}
+            - name: WORKFLOWS_CAM_REPAIR_TOGETHER
+              value: {{ .Values.api.cam.repairTogether | default false | quote }}
             - name: WORKFLOWS_CAM_CRITIC_ENGINE
               value: {{ .Values.api.cam.criticEngine | default "" | quote }}
             - name: WORKFLOWS_CAM_RUBRIC_PATH
@@ -187,7 +191,66 @@ spec:
                   name: {{ include "workflows.fullname" . }}-cam
                   key: docrag-api-key
             {{- end }}
+            # Studio, the Admin-only chat bench over Sarvam's APIs (off unless enabled).
+            - name: WORKFLOWS_STUDIO_ENABLED
+              value: {{ .Values.api.studio.enabled | default false | quote }}
+            - name: WORKFLOWS_STUDIO_CAM_MAX_FILE_MB
+              value: {{ .Values.api.studio.camMaxFileMb | default 45 | quote }}
+            {{- with .Values.api.studio.dataDir }}
+            # Studio chats with versions — point it at a mounted, backed-up volume.
+            - name: WORKFLOWS_STUDIO_DATA_DIR
+              value: {{ . | quote }}
+            {{- end }}
+            # Studio's public-record agents (off unless enabled; the search key is a secret).
+            {{- with .Values.api.studio.publicRecord }}
+            - name: WORKFLOWS_PUBLIC_RECORD_ENABLED
+              value: {{ .enabled | default false | quote }}
+            - name: WORKFLOWS_PUBLIC_RECORD_NOTIFY_EMAIL
+              value: {{ .notifyEmail | default false | quote }}
+            - name: WORKFLOWS_PUBLIC_RECORD_EXPLORE_STEPS
+              value: {{ .exploreSteps | default 8 | quote }}
+            - name: WORKFLOWS_PUBLIC_RECORD_LEADS
+              value: {{ .leads | default 3 | quote }}
+            - name: WORKFLOWS_PUBLIC_RECORD_RUN_MAX_TOKENS
+              value: {{ .runMaxTokens | default 600000 | quote }}
+            - name: WORKFLOWS_PUBLIC_RECORD_RUNS_PER_HOUR
+              value: {{ .runsPerHour | default 12 | quote }}
+            - name: WORKFLOWS_PUBLIC_RECORD_BLOCKED_HOSTS
+              value: {{ .blockedHosts | default "" | quote }}
+            {{- if and .fetch.url .fetch.existingSecret }}
+            - name: WORKFLOWS_PUBLIC_RECORD_FETCH_URL
+              value: {{ .fetch.url | quote }}
+            - name: WORKFLOWS_PUBLIC_RECORD_FETCH_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .fetch.existingSecret }}
+                  key: {{ .fetch.existingSecretKey }}
+            {{- end }}
+            - name: WORKFLOWS_PUBLIC_RECORD_SEARCH_KIND
+              value: {{ .search.kind | default "" | quote }}
+            - name: WORKFLOWS_PUBLIC_RECORD_SEARCH_URL
+              value: {{ .search.url | default "" | quote }}
+            {{- if .search.existingSecret }}
+            - name: WORKFLOWS_PUBLIC_RECORD_SEARCH_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .search.existingSecret }}
+                  key: {{ .search.existingSecretKey }}
+            {{- end }}
+            {{- end }}
+            {{- with .Values.api.digitalPresence }}
+            - name: WORKFLOWS_DIGITAL_PRESENCE_ENABLED
+              value: {{ .enabled | default false | quote }}
+            - name: WORKFLOWS_DIGITAL_PRESENCE_WAIT_S
+              value: {{ .waitSeconds | default 1500 | quote }}
+            - name: WORKFLOWS_DIGITAL_PRESENCE_MAX_AGE_DAYS
+              value: {{ .maxAgeDays | default 14 | quote }}
+            {{- end }}
             # Company 360 risk grades are computed by Chitti (the rubric on its model).
+            - name: WORKFLOWS_RISK_GRADE_DOC_SECTIONS
+              value: {{ .Values.api.riskGrade.docSections | default "all" | quote }}
+            - name: WORKFLOWS_IRG_SECTION_REASONING_EFFORT
+              value: {{ .Values.api.riskGrade.sectionReasoningEffort | default "low" | quote }}
             {{- with .Values.api.riskGrade.chittiUrl }}
             - name: WORKFLOWS_CHITTI_URL
               value: {{ . | quote }}

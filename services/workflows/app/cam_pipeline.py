@@ -38,9 +38,11 @@ from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any
 
+from app.cam_run import OutOfCredit, Run, RunStopped, lead
 from app.cam_ratios import FIGURES_TASK, compute, parse_figures, plausibility, ratios_markdown, trace
-from app import cam_facts, cam_findings
+from app import cam_evidence, cam_facts, cam_findings, cam_whole
 from app.cam_telemetry import stage
+from app.text_breaks import cut, rejoined
 from app.statement_math import (
     Arithmetic,
     asset_claims,
@@ -94,6 +96,21 @@ class MasterPrompt:
     sections: list[SectionSpec]
     qa: str                             # the read-through checklist (quality bar)
     preamble: str = ""
+
+
+def failure_text(exc: BaseException, stage_: str) -> str:
+    """A drafting failure as the analyst should read it. A provider's refusal or a
+    pipeline RuntimeError is already in words; anything else is PRISM's own fault (e.g. a
+    decimal error, whose str() is "[<class 'decimal.InvalidOperation'>]") and is said to
+    be — with where it stopped — rather than shown as a Python repr."""
+    if isinstance(exc, RunStopped):
+        return exc.said(stage_)
+    where = f" at \"{stage_}\"" if stage_ else ""
+    if isinstance(exc, RuntimeError) and str(exc):
+        return f"{exc}{where and f' (stopped{where})'}"
+    return (f"PRISM's drafting stopped{where} on an internal error ({type(exc).__name__}). "
+            "This is a fault in PRISM, not in your documents; it has been logged with "
+            "the details. Generating again may get past it.")
 
 
 def parse_master_prompt(text: str) -> MasterPrompt | None:
@@ -156,8 +173,10 @@ def split_pages(text: str, max_chars: int) -> list[str]:
             if cur:
                 parts.append(cur)
                 cur = ""
-            parts.append(unit[:max_chars])
-            unit = unit[max_chars:]
+            # Between lines, never inside one: a cut at the count alone halved figures.
+            at = cut(unit, max_chars)
+            parts.append(unit[:at])
+            unit = unit[at:]
         if len(cur) + len(unit) > max_chars and cur:
             parts.append(cur)
             cur = ""
@@ -730,7 +749,8 @@ DATASET_TASK = (
     "statement they show tying does tie — never report it as unbalanced or double-counted. "
     "Compare debt like for like: a year-end balance against a later bureau or debt-profile "
     "figure is not 'understated' — reconcile them lender by lender, naming the dates and "
-    "the loans taken in between. "
+    "only the loans a document dates AFTER the year-end (a loan of February 2026 is already in "
+    "the 31 March 2026 balance); what no document explains is 'to be reconciled'. "
     "A projected period takes every figure the CMA / projections give, its projected "
     "balance sheet included — 'not on record' only where they are silent. "
     "Output Markdown, headed '## Financial dataset workpaper'.")
@@ -797,6 +817,17 @@ PLAIN_RULE = (
 EXEMPLAR_RULE = (
     " The prompt's examples and exemplar sentences set tone and depth only: never reuse "
     "their figures, amounts, company names or places.")
+# A draft recommended sanction with the borrowing entity still open and the term sheet's
+# security cover unmet from the first day, both as conditions to follow.
+SANCTION_RULE = (
+    " Separate what must be settled BEFORE SANCTION from what must be in place before the first "
+    "disbursement, under those two names. Before sanction: which legal person borrows, where the "
+    "documents leave it open; any covenant of the term sheet the recommended amount would breach "
+    "on the first day; any borrowing on the bureau report the borrower has not disclosed. Where "
+    "such a point is open, recommend sanction SUBJECT TO settling it first, in the opening "
+    "sentence. Every cover, interest cost and DSCR quoted is at the amount you recommend, or "
+    "says which amount it is for. A certificate names the checks not performed; it never says "
+    "that nothing rests on them.")
 TERMS_RULE = (
     " Facility terms (amount, rate, fees, charges, tenor, availability, drawdown, repayment, "
     "security, guarantees, covenants, conditions, jurisdiction) are quoted from the TERM "
@@ -834,8 +865,9 @@ BALANCE_RULE = (
     "in the public-checks log, never in the risk narrative or as a weakness of the "
     "borrower. State what the documents show: never infer motive, distress or intent, and "
     "never treat age by itself as a risk. Compare like for like — the same date and scope "
-    "(a year-end balance is not 'understated' by a later bureau total; name the dates and "
-    "the loans taken in between). Be analytical and observational: lead with the business "
+    "(a year-end balance is not 'understated' by a later bureau total; name the dates, and "
+    "a loan as the reason only when a document dates it after the year-end — otherwise the "
+    "difference is to be reconciled). Be analytical and observational: lead with the business "
     "— what the company does, for whom, how it wins, where its exposure lies — and use "
     "the numbers as evidence for that picture, not as the story; observe trends and "
     "explain them rather than auditing figures line by line (the tables carry them). Do "
@@ -886,6 +918,7 @@ def section_task(spec: SectionSpec, computed: bool = False, *, terms: bool = Fal
             + ((GLANCE_TOKEN_RULE if glance_token else GLANCE_RULE)
                if _GLANCE_PART.search(spec.heading) else "")
             + (TERMS_RULE if terms and _TERMS_PART.search(spec.heading) else "")
+            + (SANCTION_RULE if "RECOMMENDATION" in spec.heading.upper() else "")
             + (ANNEX_RULE if spec.heading.upper().startswith("ANNEXURE") else "")
             + " Where the documents are silent, say 'not on record'. Do not write any "
             "other section.")
@@ -956,6 +989,14 @@ CRITIC_TASK = (
     "[{{\"subsection\": \"its ### heading\", \"problem\": \"one line\", \"fix\": \"one "
     "line\"}}]}} — at most 6, the most important first; an empty list if the part meets "
     "the standards. No style preferences.")
+REPAIR_PART_TASK = (
+    "{n} sub-sections of the CAM part '{title}' were reviewed and are given below, each "
+    "with the points to fix in it. Fix each point in its own sub-section and change nothing "
+    "else; keep every figure exactly as the sources give it, and leave what belongs to "
+    "another sub-section there. Return all {n} sub-sections rewritten in full, in the order "
+    "given, each starting with its own '###' heading line exactly as it stands now, and "
+    "nothing before, between or after them. The part's rules above apply (ignore their "
+    "instruction about the part's own '##' heading).\n\n{subs}")
 REPAIR_SUB_TASK = (
     "Your sub-section below was reviewed. Fix each point:\n{issues}\nChange nothing else; "
     "keep every figure exactly as the sources give it. Return the whole sub-section, "
@@ -1003,9 +1044,13 @@ def parse_outline(raw: str, owned: list[str], tables: list[str]) -> list[dict[st
 
 
 def parse_issues(raw: str) -> list[dict[str, str]]:
+    """The reviewer's points. An answer with no readable list is not "no issues": it raises,
+    and the caller says the part went unreviewed."""
     got = _json_obj(raw)
+    if got is None or not isinstance(got.get("issues"), list):
+        raise ValueError("the reviewer's answer was not readable")
     out = []
-    for it in ((got or {}).get("issues") or [])[:6]:
+    for it in (got.get("issues") or [])[:6]:
         if isinstance(it, dict) and it.get("problem"):
             out.append({"subsection": str(it.get("subsection") or ""),
                         "problem": str(it["problem"])[:300], "fix": str(it.get("fix") or "")[:300]})
@@ -1084,6 +1129,37 @@ def condition_faults(text: str, projected: set[str]) -> list[str]:
     return out
 
 
+_TABLE_TOKEN = re.compile(r"\{\{table:[a-z]+\}\}")
+
+
+def keep_tokens(old: str, new: str) -> str:
+    """The rewrite with every PRISM table the draft placed: a token a repair left out took
+    the table out of the CAM with it."""
+    lost = [t for t in _TABLE_TOKEN.findall(old) if t not in new]
+    return new if not lost else new.rstrip() + "\n\n" + "\n\n".join(lost)
+
+
+def match_subs(raw: str, headings: list[str]) -> dict[int, str]:
+    """The sub-sections of one answer, by the position of the heading each was asked
+    under. A heading the model reworded is placed by its order only when every one asked
+    for came back; otherwise it is left out and its draft stands."""
+    def plain(h: str) -> str:
+        return re.sub(r"[^a-z0-9]+", " ", h.casefold()).strip()
+
+    cuts = [m.start() for m in re.finditer(r"(?m)^###(?!#)\s*\S", raw or "")]
+    pieces = [raw[a:b].strip() for a, b in zip(cuts, [*cuts[1:], len(raw or "")][:len(cuts)],
+                                               strict=True)]
+    want = [plain(h) for h in headings]
+    out: dict[int, str] = {}
+    for piece in pieces:
+        name = plain(piece.splitlines()[0].lstrip("#"))
+        if name in want and want.index(name) not in out:
+            out[want.index(name)] = piece
+    if len(out) < len(headings) and len(pieces) == len(headings):
+        return dict(enumerate(pieces))
+    return out
+
+
 def clean_sub(heading: str, text: str) -> str:
     """A sub-section as written, under its own heading: a part heading the model added is
     dropped, a missing '###' heading is restored."""
@@ -1123,6 +1199,7 @@ _EMPTY_CLAIM = re.compile(r"empty template|\b(?:is|are|appears?|seems?) (?:to be
 # A figure, also as a multiple ("2.5x") or a percentage ("12.5%").
 _NUM = re.compile(r"(?<![\w.])\d[\d,]*(?:\.\d+)?(?=x\b|[^\w]|$)")
 _FAILED = "This section could not be drafted"
+_NOT_DRAFTED = re.compile(r"This (?:sub-)?section could not be drafted")
 
 
 def _canon(value: str) -> str | None:
@@ -1145,9 +1222,21 @@ def _traced(raw: str, locked: list[float]) -> bool:
 
     places = len(raw.split(".")[1]) if "." in raw else 0
     step = Decimal(1).scaleb(-places)
-    shown = Decimal(raw.replace(",", ""))
-    # Half-up, as figures are rounded on paper: Python's round() takes 1204.5 to 1204.
-    return any(Decimal(str(x)).quantize(step, ROUND_HALF_UP) == shown for x in locked)
+    try:
+        shown = Decimal(raw.replace(",", ""))
+    except ArithmeticError:
+        return False
+
+    def same(x: float) -> bool:
+        # Half-up, as figures are rounded on paper: Python's round() takes 1204.5 to 1204.
+        # A value no rounding can hold (infinite, or more digits than Decimal's 28) is
+        # not this figure — never a crash of the whole CAM (23 Nov: a 21-digit UTR).
+        try:
+            return Decimal(str(x)).quantize(step, ROUND_HALF_UP) == shown
+        except ArithmeticError:
+            return False
+
+    return any(same(x) for x in locked)
 
 
 def _blocks(draft_md: str) -> list[tuple[str, str]]:
@@ -1225,7 +1314,10 @@ def machine_qa(prompt: MasterPrompt, draft_md: str, workpaper_md: str, *,
                jargon: dict[str, list[str]] | None = None,
                unused: dict[str, list[str]] | None = None,
                tables: dict[str, list[str]] | None = None,
-               conflicts: list[str] | None = None) -> dict[str, Any]:
+               conflicts: list[str] | None = None,
+               whole: dict[str, Any] | None = None,
+               shortfall: str | None = None,
+               undrafted: list[str] | None = None, kept_days: int = 0) -> dict[str, Any]:
     """The master prompt's Step 7, the part a program can check — before an analyst
     reads the draft. Every check is named with what it found; a failure is reported,
     never silently fixed, so the analyst knows exactly what to look at.
@@ -1249,9 +1341,14 @@ def machine_qa(prompt: MasterPrompt, draft_md: str, workpaper_md: str, *,
     checks.append({"check": "No section duplicated", "status": "fail" if dupes else "pass",
                    "detail": ("twice: " + "; ".join(dupes)) if dupes else "none"})
 
-    failed = [h for h, b in blocks if _FAILED in b]
+    # A sub-section's placeholder counts as much as a section's; the drafter's own list, when
+    # given, names each part. A run that kept what it paid for says a regenerate reuses it.
+    failed = undrafted or [h for h, b in blocks if _NOT_DRAFTED.search(b)]
     checks.append({"check": "Every section drafted", "status": "fail" if failed else "pass",
-                   "detail": ("not drafted: " + "; ".join(failed)) if failed else "all"})
+                   "detail": ("not drafted: " + "; ".join(failed) + (
+                       f" — generate again on the same documents: what was written is kept "
+                       f"for {kept_days} days and not paid for again; only these are asked "
+                       "again" if kept_days else "")) if failed else "all"})
 
     fin = next((b for h, b in blocks if "FINANCIAL ANALYSIS" in h.upper()), None)
     if fin is None:
@@ -1370,6 +1467,31 @@ def machine_qa(prompt: MasterPrompt, draft_md: str, workpaper_md: str, *,
                                   + " — state one") if len(amounts) > 1 else
                        (f"Rs. {amounts[0]:,.1f} lakh throughout" if amounts else
                         "no amount recommended in so many words")})
+    if shortfall is not None:
+        checks.append({"check": "Recommended amount within the term sheet's security cover",
+                       "status": "fail" if shortfall else "pass",
+                       "detail": (f"{shortfall} — lower the amount, or settle the further security "
+                                  "before sanction") if shortfall else "met on the first day"})
+    if whole is not None:
+        left, gone, ask = whole["left"], whole["failed"], whole["ask"]
+        checks.append({"check": "The whole memo read end to end (contradictions, clarity)",
+                       "status": "fail" if left or gone or ask else "pass",
+                       "detail": "; ".join(filter(None, [
+                           # What the pass changed is named, so the analyst can check it.
+                           f"{len(whole['fixed'])} point(s) corrected"
+                           + (": " + "; ".join(whole["fixed"]) if whole["fixed"] else ""),
+                           f"{len(whole['proved'])} settled from the documents: "
+                           + "; ".join(whole["proved"]) if whole["proved"] else "",
+                           f"{len(ask)} to settle from the documents: " + "; ".join(ask)
+                           if ask else "",
+                           f"{len(left)} left for the analyst: " + "; ".join(left)
+                           if left else "",
+                           f"{whole['unplaced']} raised without words the memo contains (or on "
+                           "the terms, which are never rewritten), not acted on"
+                           + (": " + "; ".join(whole.get("unplaced_said") or [])
+                              if whole.get("unplaced_said") else "")
+                           if whole["unplaced"] else "",
+                           "not done — " + "; ".join(gone) if gone else ""]))})
     if tables is not None:
         where = [f"{k} in {', '.join(h.split(':')[0] for h in hs)}" if hs else f"{k} not placed"
                  for k, hs in tables.items()]
@@ -1677,7 +1799,12 @@ def figure_index(*texts: str) -> set[str]:
             for s in _SCALES:
                 v = d * s
                 for places in (0, 1, 2):
-                    idx.add(str(v.quantize(Decimal(1).scaleb(-places), ROUND_HALF_UP)))
+                    try:
+                        idx.add(str(v.quantize(Decimal(1).scaleb(-places), ROUND_HALF_UP)))
+                    except ArithmeticError:
+                        # A digit run past Decimal's 28 digits (a bank reference, an
+                        # account number) is no amount: skipped, never a crash.
+                        break
     return idx
 
 
@@ -1685,9 +1812,9 @@ def _indexed(raw: str, idx: set[str]) -> bool:
     places = min(len(raw.split(".")[1]) if "." in raw else 0, 2)
     try:
         shown = Decimal(raw.replace(",", ""))
+        return str(shown.quantize(Decimal(1).scaleb(-places), ROUND_HALF_UP)) in idx
     except ArithmeticError:
         return True
-    return str(shown.quantize(Decimal(1).scaleb(-places), ROUND_HALF_UP)) in idx
 
 
 def _label(raw: str) -> bool:
@@ -1836,6 +1963,13 @@ class DraftResult:
     # v2: the credit picture's findings, and what the reviewer sent back, per part.
     findings: list[dict[str, Any]] = field(default_factory=list)
     reviews: list[dict[str, Any]] = field(default_factory=list)
+    # v2: what reading the finished memo end to end corrected, and what it left.
+    whole: dict[str, Any] = field(default_factory=dict)
+    # Steps taken from a run that stopped before it finished, not asked of the engine again.
+    resumed: int = 0
+    # The parts and sub-sections that could not be drafted (a provider error after the retry):
+    # while any is listed the run is not finished, and what it paid for is kept.
+    undrafted: list[str] = field(default_factory=list)
 
 
 class DigestCache:
@@ -1914,20 +2048,54 @@ async def draft_staged(*, generate: Engine, system: str, prompt: MasterPrompt,
                        repair_effort: str | None = None,
                        light_dataset: bool = False, harness: str = "v1",
                        critic: Engine | None = None, rubric_path: str = "",
-                       signal_overrides: dict[str, dict[str, str]] | None = None
-                       ) -> DraftResult:
+                       signal_overrides: dict[str, dict[str, str]] | None = None,
+                       whole_review: bool = False, resume: Run | None = None,
+                       repair_together: bool = False) -> DraftResult:
     gate = asyncio.Semaphore(max(1, concurrency))
     result = DraftResult(draft_md="", workpaper_md="")
     base_system = f"{system}\n\n===== THE CREDIT TEAM'S RULES (Block A) =====\n{prompt.rules}"
+    stopped: list[RunStopped] = []
+    opened: dict[str, asyncio.Event] = {}
 
     async def call(user: Any, label: str, *, sys: str = base_system,
-                   effort: str | None = None) -> str:
-        async with gate:
-            result.calls += 1
-            with stage(label):
-                turns = [{"role": "user", "content": user}]
-                return await (generate(sys, turns, effort=effort) if effort
-                              else generate(sys, turns))
+                   effort: str | None = None, via: Engine | None = None) -> str:
+        """Every request to an engine passes here. What an interrupted run already paid
+        for is taken, not asked again; calls that open alike wait for the first of them,
+        so the provider holds the opening when they arrive; and once the engine has
+        refused for want of credit nothing more is asked of it."""
+        key = Run.key(model_id, "critic" if via is not None else "", label, effort or "",
+                      sys, user) if resume is not None else ""
+        if resume is not None and (kept := resume.take(key)) is not None:
+            result.resumed += 1
+            return kept
+        first: asyncio.Event | None = None
+        if (opening := lead(sys, user)):
+            if opening in opened:
+                await opened[opening].wait()
+            else:
+                opened[opening] = first = asyncio.Event()
+        try:
+            async with gate:
+                if stopped:
+                    raise stopped[0]
+                result.calls += 1
+                with stage(label):
+                    turns = [{"role": "user", "content": user}]
+                    ask = via or generate
+                    try:
+                        text = await (ask(sys, turns, effort=effort) if effort
+                                      else ask(sys, turns))
+                    except OutOfCredit as exc:
+                        if not stopped:
+                            stopped.append(RunStopped(
+                                str(exc), resume.days if resume is not None else 0))
+                        raise stopped[0] from exc
+        finally:
+            if first is not None:
+                first.set()
+        if resume is not None:
+            resume.keep(key, text)
+        return text
 
     async def call_retry(user: Any, label: str, effort: str | None = None) -> str:
         try:
@@ -1943,10 +2111,20 @@ async def draft_staged(*, generate: Engine, system: str, prompt: MasterPrompt,
     # its 6,000 raw rows); what was not read is named on the document's fate.
     # Any transaction listing (a bank statement of any bank, a BSA's raw sheet, a ledger)
     # is summarised by PRISM month by month; a document uploaded twice is read once.
+    # A figure a line break cut is made whole, and each document says how many were, so the
+    # join can be checked against the page.
+    mended: dict[str, int] = {}
+    read_whole: list[SourceDoc] = []
+    for d in docs:
+        text, mended[d.doc_id] = rejoined(d.text)
+        read_whole.append(replace(d, text=text))
+    docs = read_whole
     focused: list[SourceDoc] = []
     seen_text: dict[str, str] = {}
     for d in docs:
         said: list[str] = []
+        if mended.get(d.doc_id):
+            said.append(f"{mended[d.doc_id]} figure(s) cut by a line break read whole")
         if d.text:
             digest_of = hashlib.sha256(re.sub(r"\s+", " ", d.text).strip().encode()).hexdigest()
             if digest_of in seen_text:
@@ -1963,6 +2141,8 @@ async def draft_staged(*, generate: Engine, system: str, prompt: MasterPrompt,
         if said:
             result.notes.append({"doc_id": d.doc_id, "document": d.name, "note": "; ".join(said)})
         focused.append(d)
+    # As the reader gave them, rows and all: a statement's summary cannot prove one day.
+    as_read = {d.doc_id: d.text for d in docs}
     docs, skipped = select_documents(focused)
     result.notes += skipped
     names = [d.name for d in docs]
@@ -2132,10 +2312,19 @@ async def draft_staged(*, generate: Engine, system: str, prompt: MasterPrompt,
                              f"(Phase B) =====\n{prompt.phases.get('B', '')}\n\n{CHECKS_TASK}",
                              "public_checks")
     dataset, checks = await asyncio.gather(dataset_call(), checks_task, return_exceptions=True)
+    for outcome in (dataset, checks):
+        if isinstance(outcome, RunStopped):
+            if early is not None:
+                early.cancel()
+            raise outcome
     if isinstance(dataset, BaseException):
         if early is not None:
             early.cancel()
         raise RuntimeError(f"The financial dataset could not be built: {dataset}")
+    if isinstance(checks, BaseException):
+        # The memo goes without its public-checks log; that is said, not left unseen.
+        result.notes.append({"section": "public information checks",
+                             "reason": f"the public-checks log could not be written: {checks}"})
     # The ratios are PRISM's: computed from the figures the dataset step locked, and
     # added to the dataset every section quotes.
     figures, dataset, why_not = parse_figures(dataset)
@@ -2160,12 +2349,19 @@ async def draft_staged(*, generate: Engine, system: str, prompt: MasterPrompt,
                if p["tnw"] is not None]
         return ([f for f in found if not f.startswith(("Revenue growth", "Revenue CAGR"))]
                 + misread(workpaper)
+                + [f"statement misread: {m}" for m in cam_whole.base_case_faults(
+                    workpaper, latest_sales(fig))]
                 + [f"statement misread: {m}" for m in tnw_misreads(tnw, statements)])
+
+    def latest_sales(fig: Any) -> float | None:
+        """The latest historical year's sales: what the base case grows."""
+        hist = [p for p in (fig.periods if fig is not None else []) if p.basis != "projected"]
+        return hist[-1]["net_sales"] if hist else None
 
     broken = faults(implausible, dataset, figures)
     if broken:
         try:
-            fix_key = cache.key("dataset_fix", ds_key)
+            fix_key = cache.key("dataset_fix", ds_key, *broken)
             redo = cache.get(fix_key) or await call_retry(
                 f"{dataset_ctx}\n\n{FIGURES_TASK}\n\n"
                 + DATASET_FIX_TASK.format(flags="; ".join(broken), workpaper=dataset),
@@ -2204,10 +2400,13 @@ async def draft_staged(*, generate: Engine, system: str, prompt: MasterPrompt,
     computed = figures is not None       # if not, Machine QA says why (why_not)
     # v2: the tables that carry the ledger's and the locked figures, rendered by PRISM.
     cap = cam_facts.facility_lakh(term_text, deal_context)
+    covenant = cam_facts.security_cover(term_text)
     rubric = cam_findings.load_rubric(rubric_path) if ledger is not None else {}
     sized = (cam_findings.assess(ledger, figures, cap, rubric.get("params"),
                                  cam_facts.facility_rate(term_text))
              if ledger is not None else {})
+    if sized:
+        sized["covenant"] = covenant
     tables = (cam_facts.rendered_tables(
         ledger, figures, {"DSCR": (sized["period"], sized["dscr"])} if "dscr" in sized else None)
         if ledger is not None else {})
@@ -2227,6 +2426,7 @@ async def draft_staged(*, generate: Engine, system: str, prompt: MasterPrompt,
             tables["limits"] = sizing
         result.findings = [asdict(f) for f in findings]
     findings_block = cam_findings.block(findings)
+    sizing_text = cam_findings.sizing_block(sized)
     if cap:
         # Pulze's second draft recommended Rs 200 lakh against a term sheet "up to" 100.
         findings_block = (f"{findings_block}\n\n" if findings_block else "") + (
@@ -2235,6 +2435,8 @@ async def draft_staged(*, generate: Engine, system: str, prompt: MasterPrompt,
             "names ONE amount, no higher — lower where the limit sizing supports less. Where "
             "another bank funds the same current assets, its written consent (pari passu / "
             "NOC) is a condition before the FIRST disbursement in every list of conditions.")
+    if sizing_text:
+        findings_block += f"\n\n{sizing_text}"
     tables_block = cam_facts.tables_block(tables)
     placed: dict[str, list[str]] = {}
     left = misread(dataset)
@@ -2270,7 +2472,8 @@ async def draft_staged(*, generate: Engine, system: str, prompt: MasterPrompt,
     # Every figure a section may state is in one of these; one that is not is a data
     # error until shown otherwise.
     known = figure_index(dataset, *fact_sheets, *(d.text for d in docs), deal_context,
-                         public_context, analyst_notes, ledger_block, *tables.values())
+                         public_context, analyst_notes, ledger_block, sizing_text,
+                         *tables.values())
     traced_off: dict[str, list[str]] = {}
     missing_claims: dict[str, list[str]] = {}
     # Which kinds of document PRISM read, by name. A statement and its analysis answer
@@ -2291,12 +2494,16 @@ async def draft_staged(*, generate: Engine, system: str, prompt: MasterPrompt,
     def section_ctx(spec: SectionSpec, extra: list[str]) -> str:
         prim = primaries(spec.heading)
         spare = max(ctx_budget - sum(len(x) for x in [*extra, *prim]) - len(head), 20_000)
-        return "\n\n".join([head, *prim, *fit_for(typed, spare, wanted(spec.heading)), *extra])
+        # What every call of the draft shares comes first (the manifest, the locked
+        # dataset, the findings): the provider keeps an opening it has seen and charges a
+        # fraction for it, and a part's own sources after it do not break that.
+        return "\n\n".join([head, *[b for b in extra if b], *prim,
+                            *fit_for(typed, spare, wanted(spec.heading))])
 
     def polish(spec: SectionSpec, text: str) -> str:
         if not text.lstrip().startswith("#"):
             text = f"## {spec.heading}\n\n{text}"
-        text = strip_sources(tidy_citations(text.strip(), names))
+        text = cam_whole.clean(strip_sources(tidy_citations(text.strip(), names)))
         if tables:
             text, got = cam_facts.place_tables(text, tables)
             if got:
@@ -2315,6 +2522,7 @@ async def draft_staged(*, generate: Engine, system: str, prompt: MasterPrompt,
             text = (f"## {spec.heading}\n\n> This section could not be drafted ({exc}). "
                     "Regenerate, or write it by hand.")
             result.notes.append({"section": spec.title, "reason": str(exc)})
+            result.undrafted.append(spec.heading)
         else:
             off = untraced_figures(text, known, names)
             gone = claims_missing(text, present)
@@ -2359,14 +2567,42 @@ async def draft_staged(*, generate: Engine, system: str, prompt: MasterPrompt,
                 misread_claims(text, statements) + asset_claims(text, declared),
                 internal_terms(text))
 
+    latest = next((p.label for p in reversed(figures.periods if figures else [])
+                   if p.basis != "projected"), "")
+    sales = latest_sales(figures)
+
+    def part_faults(text: str) -> list[str]:
+        """Everything PRISM can check in a piece of the CAM, in the words a repair is given."""
+        off, gone, wrong, plain = checks_of(text)
+        return ([f"figures in no source: {', '.join(off[:20])}"] if off else []) \
+            + [f"document called missing: {g}" for g in gone[:5]] \
+            + [f"statement misread: {w}" for w in wrong[:5]] \
+            + [f"internal code or tool talk: {t}" for t in plain[:5]] \
+            + [f"recommends {a} — above the facility cap of Rs. {cap:,.1f} lakh; recommend "
+               "one amount within it" for a in over_cap(text, cap)] \
+            + [f"recommends {a} — the Recommendation names Rs. {decided:,.1f} lakh; state "
+               "that amount" for a in off_amount(text, decided)] \
+            + [f"unsupported: {u}" for u in unsupported(text, sources)] \
+            + [f"condition: {c}" for c in condition_faults(text, projected)] \
+            + cam_whole.year_end_faults(text, latest) + cam_whole.count_faults(text) \
+            + cam_whole.note_faults(text) \
+            + cam_whole.pan_faults(text, sources) + cam_whole.base_case_faults(text, sales)
+
+    def over_cover(spec: SectionSpec, text: str) -> list[str]:
+        """Asked once of the Recommendation: an amount the term sheet's security cover does
+        not allow. Not a fault to count — naming the further security answers it."""
+        if "RECOMMENDATION" not in spec.heading.upper() or not sized:
+            return []
+        return [f"{short}. Recommend within it, or say here what further security closes the gap, "
+                "with its value on file, as a condition before the first disbursement"
+                for short in {cam_findings.shortfall(sized, lakh)
+                              for _a, lakh in recommended(text)} if short]
+
     async def critic_call(user: str) -> str:
         """The reviewer: the critic engine when one is configured, else the writer's."""
         if critic is None:
             return await call_retry(user, "critic")
-        async with gate:
-            result.calls += 1
-            with stage("critic"):
-                return await critic(base_system, [{"role": "user", "content": user}])
+        return await call(user, "critic", via=critic)
 
     async def write_v2(spec: SectionSpec, context: str) -> None:
         """Plan, write sub-section by sub-section, review, repair only what failed. A part
@@ -2388,20 +2624,21 @@ async def draft_staged(*, generate: Engine, system: str, prompt: MasterPrompt,
         # A final part (summary, recommendation) is written FROM the body: its context is
         # the body as written, never trimmed to fact sheets.
         plan_ctx = context if not sub_sheet_chars or spec.final else "\n\n".join(
-            [head, *primaries(spec.heading),
-             *fit_for(typed, 2 * sub_sheet_chars, wanted(spec.heading)), *[b for b in fixed if b]])
+            [head, *[b for b in fixed if b], *primaries(spec.heading),
+             *fit_for(typed, 2 * sub_sheet_chars, wanted(spec.heading))])
         try:
-            plan = parse_outline(await call_retry(
+            outline = parse_outline(await call_retry(
                 f"{plan_ctx}\n\n" + OUTLINE_TASK.format(
                     title=spec.title, spec=spec.spec,
                     owned="; ".join(f"[{f.id}] {f.topic}" for f in owned) or "none",
                     tokens=", ".join(f"{{{{table:{k}}}}}" for k in tables) or "none"),
                 "outline", effort), [f.id for f in owned], list(tables))
         except RuntimeError:
-            plan = None
-        if not plan:
+            outline = None
+        if not outline:
             await write(spec, context)
             return
+        plan: list[dict[str, Any]] = outline       # one name, never None, for the closures
         rng = spec.word_range
         words = max(120, int(((rng[0] + rng[1]) / 2 if rng else 900) / len(plan)))
         by_id = {f.id: f for f in findings}
@@ -2412,7 +2649,7 @@ async def draft_staged(*, generate: Engine, system: str, prompt: MasterPrompt,
             Pulze's executive summary disagreed with its own recommendation."""
             if not sub_sheet_chars or spec.final:
                 return context
-            return "\n\n".join([head, *primaries(spec.heading), *[b for b in fixed if b],
+            return "\n\n".join([head, *[b for b in fixed if b], *primaries(spec.heading),
                                 *fit_relevant(typed, budget, wanted(spec.heading),
                                               f"{spec.title} {item['heading']} {item['covers']} "
                                               f"{about}")])
@@ -2435,32 +2672,25 @@ async def draft_staged(*, generate: Engine, system: str, prompt: MasterPrompt,
             except RuntimeError as exc:
                 result.notes.append({"section": f"{spec.title} — {item['heading']}",
                                      "reason": str(exc)})
+                result.undrafted.append(f"{spec.heading} — {item['heading']}")
                 return (f"### {item['heading']}\n\n> This sub-section could not be drafted "
                         f"({exc}). Regenerate, or write it by hand.")
 
         subs = list(await asyncio.gather(*(draft_sub(it) for it in plan)))
         # REVIEW: PRISM's own checks per sub-section, then the reviewer on the whole part.
-        issues: dict[int, list[str]] = {}
-        for n, sub in enumerate(subs):
-            off, gone, wrong, plain = checks_of(sub)
-            issues[n] = ([f"figures in no source: {', '.join(off[:20])}"] if off else []) \
-                + [f"document called missing: {g}" for g in gone[:5]] \
-                + [f"statement misread: {w}" for w in wrong[:5]] \
-                + [f"internal code or tool talk: {t}" for t in plain[:5]] \
-                + [f"recommends {a} — above the facility cap of Rs. {cap:,.1f} lakh; recommend "
-                   "one amount within it" for a in over_cap(sub, cap)] \
-                + [f"recommends {a} — the Recommendation names Rs. {decided:,.1f} lakh; state "
-                   "that amount" for a in off_amount(sub, decided)] \
-                + [f"unsupported: {u}" for u in unsupported(sub, sources)] \
-                + [f"condition: {c}" for c in condition_faults(sub, projected)]
+        issues: dict[int, list[str]] = {n: part_faults(sub) + over_cover(spec, sub)
+                                        for n, sub in enumerate(subs)}
         try:
             review = parse_issues(await critic_call(
                 CRITIC_TASK.format(standards=REVIEW_STANDARDS, title=spec.title,
                                    findings=findings_block or "none",
                                    ledger=ledger_block or "none",
                                    part="\n\n".join(subs))))
-        except RuntimeError:
+        except (RuntimeError, ValueError) as exc:
+            # Unreviewed is said, never passed off as a review that found nothing.
             review = []
+            result.notes.append({"section": f"{spec.title} — review",
+                                 "reason": f"not reviewed: {exc}"})
         heads = [it["heading"].casefold() for it in plan]
         for it in review:
             hit = next((i for i, h in enumerate(heads)
@@ -2474,18 +2704,89 @@ async def draft_staged(*, generate: Engine, system: str, prompt: MasterPrompt,
             # A repair fixes named points in a written sub-section: the figures it may
             # quote whole, and a third of the sheets — those its issues and topic name.
             # Every Pulze sub-section was repaired, each re-sent ~39k tokens (2.05M).
-            listed = "\n".join(f"- {i}" for i in issues[n])
-            try:
-                redo = clean_sub(plan[n]["heading"], await call_retry(
-                    ask(plan[n], sub_ctx(plan[n], sub_sheet_chars // 3, listed)) + "\n\n"
-                    + REPAIR_SUB_TASK.format(issues=listed, text=subs[n]),
-                    "repair", repair_effort or effort))
-                if len(redo) > len(subs[n]) * 0.4:
-                    subs[n] = redo
-            except RuntimeError:
-                pass                                # the draft stands; QA names what is left
+            # The rewrite is checked as the draft was: it used to be taken on its length
+            # alone, so a repair could bring in a wrong figure or lose a table unseen. What
+            # still fails goes back ONCE more, with the sub-section's full sheets, and the
+            # version that fails least is kept.
+            asked, best = issues[n], part_faults(subs[n])
+            draft = subs[n]
+            for budget in (sub_sheet_chars // 3, sub_sheet_chars):
+                listed = "\n".join(f"- {i}" for i in asked)
+                try:
+                    redo = clean_sub(plan[n]["heading"], await call_retry(
+                        ask(plan[n], sub_ctx(plan[n], budget, listed)) + "\n\n"
+                        + REPAIR_SUB_TASK.format(issues=listed, text=draft),
+                        "repair", repair_effort or effort))
+                except RuntimeError:
+                    return                          # the draft stands; QA names what is left
+                if len(redo) <= len(draft) * 0.4:
+                    return
+                redo = keep_tokens(draft, redo)
+                found = part_faults(redo)
+                if len(found) <= len(best):
+                    subs[n], draft, best = redo, redo, found
+                    if not found:
+                        return
+                    asked = found
+                else:
+                    # It traded one fault for more: the same points again, and the new ones.
+                    asked = [*issues[n], *(f"your last attempt added: {f}" for f in found
+                                           if f not in best)]
 
-        await asyncio.gather(*(repair(n) for n, v in issues.items() if v))
+        async def repair_part(need: list[int]) -> None:
+            """The same, in one call for the part: the points of every sub-section sent
+            back, with the sheets they and their topics name. 36 repairs of one memo each
+            re-sent the part's sources (1.36M tokens in). Each rewrite is still judged on
+            its own; what still fails, or did not come back, is asked for once more."""
+            asked = {n: issues[n] for n in need}
+            best = {n: part_faults(subs[n]) for n in need}
+            for budget in (sub_sheet_chars // 3, sub_sheet_chars):
+                order = sorted(asked)
+                if not order:
+                    return
+                listed = {n: "\n".join(f"- {i}" for i in asked[n]) for n in order}
+                about = " ".join(f"{plan[n]['heading']} {plan[n]['covers']} {listed[n]}"
+                                 for n in order)
+                ctx = context if not sub_sheet_chars or spec.final else "\n\n".join(
+                    [head, *[b for b in fixed if b], *primaries(spec.heading),
+                     *fit_relevant(typed, min(budget * len(order), 2 * sub_sheet_chars),
+                                   wanted(spec.heading), f"{spec.title} {about}")])
+                blocks = "\n\n".join(
+                    f"===== SUB-SECTION: {plan[n]['heading']} =====\nIt covers: "
+                    f"{plan[n]['covers']}.\nPOINTS TO FIX:\n{listed[n]}\n\nITS TEXT NOW:\n"
+                    f"{subs[n]}" for n in order)
+                try:
+                    raw = await call_retry(
+                        f"{ctx}\n\n{rules}\n\n"
+                        + REPAIR_PART_TASK.format(title=spec.title, n=len(order), subs=blocks),
+                        "repair", repair_effort or effort)
+                except RuntimeError:
+                    return                          # the drafts stand; QA names what is left
+                got = match_subs(raw, [plan[n]["heading"] for n in order])
+                again: dict[int, list[str]] = {}
+                for k, n in enumerate(order):
+                    if k not in got:
+                        again[n] = asked[n]         # not returned: it stands, and is asked again
+                        continue
+                    redo = clean_sub(plan[n]["heading"], got[k])
+                    if len(redo) <= len(subs[n]) * 0.4:
+                        continue                    # cut short: the draft stands
+                    redo = keep_tokens(subs[n], redo)
+                    found = part_faults(redo)
+                    if len(found) <= len(best[n]):
+                        subs[n], best[n] = redo, found
+                        if found:
+                            again[n] = found
+                    else:
+                        again[n] = [*issues[n], *(f"your last attempt added: {f}"
+                                                  for f in found if f not in best[n])]
+                asked = again
+
+        sent_back = [n for n, v in issues.items() if v]
+        if repair_together and len(sent_back) > 1:
+            await repair_part(sent_back)
+        else:
+            await asyncio.gather(*(repair(n) for n in sent_back))
         text = polish(spec, f"## {spec.heading}\n\n" + "\n\n".join(subs))
         off, gone, wrong, plain = checks_of(text)
         if off:
@@ -2510,8 +2811,11 @@ async def draft_staged(*, generate: Engine, system: str, prompt: MasterPrompt,
     def final_ctx(heading: str) -> str:
         prim = primaries(heading)
         room = max(ctx_budget - len(locked) - sum(len(x) for x in prim), 20_000)
-        return "\n\n".join([head, *prim, locked, *fit([body_block], room), notes_block,
-                              findings_block, tables_block, qa])
+        # In the body's order, so a final part opens as the body's calls did; the body as
+        # written, which only these parts read, comes after.
+        return "\n\n".join(b for b in [head, locked, notes_block, findings_block,
+                                       tables_block, qa, *prim,
+                                       *fit([body_block], room)] if b)
 
     async def title_page() -> str:
         try:
@@ -2531,6 +2835,29 @@ async def draft_staged(*, generate: Engine, system: str, prompt: MasterPrompt,
     named = [lakh for s in rec for _a, lakh in recommended(written.get(s.order, ""))]
     if named:
         decided = max(set(named), key=named.count)
+    if decided is not None and "cover" in sized:
+        # The sizing and the picture were drawn on the amount asked for; the body already
+        # carries them. Both now show the amount recommended beside it, everywhere.
+        at = cam_findings.at_amount(sized, decided)
+        for f in findings:
+            if f.id == "ca_cover" and abs(decided - (cap or 0)) > 0.05:
+                f.evidence += (f"; at the Rs. {decided:,.1f} lakh recommended, "
+                               f"{at['cover']:.2f}x")
+        redrawn = {"limits": cam_findings.limit_table(sized, decided),
+                   "picture": cam_findings.picture_table(findings)}
+        for key, table in redrawn.items():
+            if table and tables.get(key) and tables[key] != table:
+                for order, text in written.items():
+                    written[order] = text.replace(tables[key], table)
+                tables[key] = table
+        body_block = ("===== THE CAM BODY AS WRITTEN =====\n"
+                      + "\n\n".join(written[s.order] for s in body_specs))
+        result.findings = [asdict(f) for f in findings]
+        sizing_at = cam_findings.sizing_block(sized, decided)
+        findings_block = findings_block.replace(sizing_text, sizing_at)
+        sizing_text = sizing_at
+        tables_block = cam_facts.tables_block(tables)
+        known |= figure_index(sizing_text, *tables.values())
 
     def after_rec(heading: str) -> str:
         ctx = final_ctx(heading)
@@ -2540,6 +2867,59 @@ async def draft_staged(*, generate: Engine, system: str, prompt: MasterPrompt,
 
     await asyncio.gather(*(writer(s, after_rec(s.heading)) for s in rest))
     title = strip_sources(tidy_citations(str(first[0] or ""), names))
+
+    # 4b. THE WHOLE MEMO ------------------------------------------------------------------
+    # Read end to end once it exists: what each part said alone, against the others.
+    whole: dict[str, Any] | None = None
+    if whole_review and harness == "v2":
+        progress("Reading the whole memo", 0, 1)
+        # As the memo will print it: a "verified" row from a source PRISM did not have is
+        # put back to NOT PERFORMED before anyone reads it as settled.
+        checks_md = unverify_unavailable(checks) if isinstance(checks, str) else ""
+        open_checks = "NOT PERFORMED" in checks_md.upper() or any(
+            "NOT PERFORMED" in t.upper() for t in written.values())
+        specs = prompt.sections
+
+        async def rewrite(at: int, old: str, task: str) -> str:
+            spec = specs[at]
+            about = f"{spec.title} {task[:6000]}"
+            ctx = "\n\n".join([head, *[b for b in fixed_now if b], *primaries(spec.heading),
+                               *fit_relevant(typed, max(sub_sheet_chars // 3, 20_000),
+                                             wanted(spec.heading), about)])
+            return await call_retry(f"{ctx}\n\n{task}", "whole_repair", repair_effort)
+
+        fixed_now = [locked, notes_block, findings_block]
+        shown = "\n\n".join(b for b in (findings_block, tables.get("snapshot", ""),
+                                        *(f"Latest sales, {latest}: {sales:,.1f}; grown {g:g}% as "
+                                          f"the base case states: {sales * (1 + g / 100):,.1f}"
+                                          for g in cam_whole.base_case_rates(dataset) if sales))
+                           if b)
+        # Open points go back to the pages. Building the index reads every page: in a thread.
+        index = await asyncio.to_thread(
+            cam_evidence.Index, [(d.name, as_read.get(d.doc_id) or d.text) for d in docs])
+
+        async def look_up(point: str, words: str) -> cam_evidence.Answer:
+            return await cam_evidence.settle(
+                index, point, words, lambda q: call_retry(q, "whole_evidence"))
+
+        parts_now, report = await cam_whole.review(
+            [written[s.order] for s in specs], figures=shown, checks=checks_md,
+            reviewer=lambda ask_: call_retry(ask_, "whole_review"), rewrite=rewrite,
+            faults=lambda t: part_faults(t) + cam_whole.open_check_faults(t, open_checks),
+            tables=tables, look_up=look_up,
+            # The terms are the term sheet's own words.
+            frozen={n for n, s in enumerate(specs) if s.heading.upper().startswith("APPENDIX")})
+        for s, text in zip(specs, parts_now, strict=True):
+            written[s.order] = text
+            # What Machine QA names is what stands now, not what stood before this pass.
+            for kept, got in zip((traced_off, missing_claims, misreads, jargon),
+                                 checks_of(text), strict=True):
+                kept.pop(s.heading, None)
+                if got:
+                    kept[s.heading] = got
+        whole = report.as_dict()
+        result.whole = whole
+        progress("Reading the whole memo", 1, 1)
 
     # 5. ASSEMBLE -----------------------------------------------------------------------
     parts = [written[s.order] for s in prompt.sections]
@@ -2571,8 +2951,17 @@ async def draft_staged(*, generate: Engine, system: str, prompt: MasterPrompt,
                            terms_off=(terms_drift(appendix, term_text)
                                       if appendix is not None and term_text.strip() else None),
                            term_sheet=bool(term_text.strip()) if appendix is not None else None,
-                           amounts=amounts if ledger is not None else None)
+                           amounts=amounts if ledger is not None else None,
+                           whole=whole, undrafted=result.undrafted,
+                           kept_days=resume.days if resume is not None else 0,
+                           shortfall=(cam_findings.shortfall(sized, decided)
+                                      if sized.get("covenant") and "cover" in sized
+                                      and decided is not None else None))
     result.workpaper_md = f"{dataset.rstrip()}\n\n{qa_markdown(result.qa)}\n"
+    if result.resumed:
+        result.workpaper_md += (
+            f"\n*{result.resumed} steps of this draft were written in a run that stopped "
+            "before it finished; they were kept and not written again.*\n")
     progress("Done", total, total)
     return result
 

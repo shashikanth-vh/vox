@@ -14,4 +14,6 @@ export const NAV: NavItem[] = [
   { tab: 'masters', label: 'Masters', path: '/masters', icon: '🗂️' },
   { tab: 'act', label: 'Activity', path: '/activity-hub', icon: '🕘' },
   { tab: 'tools', label: 'Tools', path: '/tools', icon: '🧰' },
+  // Admin only, and only where the orchestrator confirms Studio (useStudioAvailable).
+  { tab: 'studio', label: 'Studio', path: '/studio', icon: '✨' },
 ];

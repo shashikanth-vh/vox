@@ -224,12 +224,16 @@ async def ingest_document(
             meta = {**meta, "matched_by": "content"}
             return await _link(same, "duplicate")
 
-    # 3. a new revision of an item filed before: same place, supersedes the old one
+    # 3. a new revision of an item filed before: same place, supersedes the old one.
+    #    Only this company's: a Drive file that moved to another customer's folder (or a
+    #    folder mapped again to the right company) is a new paper for THIS company, not
+    #    a version that would be stored on — and supersede — the other company's copy.
     prev: Document | None = None
     if item_key:
         prev = (await session.execute(
             select(Document).join(DocumentSource, DocumentSource.document_id == Document.id)
             .where(DocumentSource.tenant_id == tenant_id, DocumentSource.item_key == item_key,
+                   DocumentSource.entity_id == entity_id,
                    Document.deleted_at.is_(None), Document.status.notin_(DEAD))
             .order_by(DocumentSource.seen_at.desc()).limit(1))).scalar_one_or_none()
     if prev is not None and prev.slot_key and prev.section:

@@ -115,6 +115,9 @@ def stories(articles: list[dict[str, Any]], name: str = "") -> list[list[dict[st
     Input order is kept, so the first of each group is its lead."""
     skip = set(re.findall(r"[a-z]+", name.lower()))
     stems = [_stems(a.get("title", ""), skip) for a in articles]
+    # Where the analyst read the stories, ITS event decides: two reports of one event
+    # are one item whatever their headlines say, and two events are two.
+    events = [str((a.get("analyst") or {}).get("event_key") or "") for a in articles]
     parent = list(range(len(articles)))
 
     def root(i: int) -> int:
@@ -125,12 +128,25 @@ def stories(articles: list[dict[str, Any]], name: str = "") -> list[list[dict[st
 
     for i in range(len(articles)):
         for j in range(i):
-            if len(stems[i] & stems[j]) >= 2:
+            same = (events[i] == events[j] if events[i] and events[j]
+                    else len(stems[i] & stems[j]) >= 2)
+            if same:
                 parent[root(i)] = root(j)
     groups: dict[int, list[dict[str, Any]]] = {}
     for i, a in enumerate(articles):
         groups.setdefault(root(i), []).append(a)
-    return list(groups.values())
+    return [_latest_first(g) for g in groups.values()]
+
+
+def _latest_first(group: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Reports of ONE event the analyst read lead with its latest state, not its
+    gravest: "admitted" a week ago must not sit above "admission stayed" yesterday.
+    Headline-matched groups keep their order (most serious first)."""
+    if len(group) < 2 or not all((a.get("analyst") or {}).get("event_key") for a in group):
+        return group
+    newest = max(group, key=lambda a: (re.sub(r"\D", "", str(a.get("when") or ""))[:8],
+                                       (a.get("analyst") or {}).get("tag") == "UPDATE"))
+    return [newest, *(a for a in group if a is not newest)]
 
 
 def anchor_of(term: str) -> str:
@@ -160,6 +176,97 @@ def evidence_line(a: dict[str, Any]) -> str:
         bits.append(str(ev["amount"]))
     return (f'<div style="color:#5A4A1F;font-size:11.5px;margin-top:2px">'
             f'{_html.escape(" · ".join(b for b in bits if b))}</div>')
+
+
+_BUCKET_LABEL = {"GROUP": "GROUP", "WATCH": "WATCH"}
+_LINK_WORDS = {"parent": "its parent", "subsidiary": "its subsidiary",
+               "sister": "a sister company", "shareholder": "its shareholder",
+               "guarantor": "its guarantor", "offtaker": "its offtaker",
+               "promoter": "its promoter", "counterparty": "a counterparty"}
+_ROLE_WORDS = {"petitioner_creditor": "the firm is the creditor, not the debtor",
+               "complainant_victim": "the firm is the complainant",
+               "impersonated": "the firm's name was used by others; it is not accused",
+               "respondent": "the firm is the respondent", "accused": "the firm is accused"}
+
+
+def bot_badge(a: dict[str, Any], small: bool = False) -> str:
+    """A story an outside search agent found, not PULSE's own search: a filled tag
+    before its headline — purple GROK BOT / GROK TASK, rust CLAUDE — so the desk sees at
+    a glance whose find it is. Empty for PULSE's own stories."""
+    via = str(a.get("via") or "")
+    if via.startswith("Claude "):
+        label, color = "CLAUDE", _CLAUDE_COLOR
+    elif via.startswith("Grok "):
+        label = "GROK TASK" if via.startswith("Grok task") else "GROK BOT"
+        color = _BOT_COLOR
+    else:
+        return ""
+    size = "9px" if small else "10px"
+    return (f'<span style="display:inline-block;background:{color};color:#fff;'
+            f'font-size:{size};font-weight:700;letter-spacing:.6px;padding:1px 6px;'
+            f'border-radius:3px;margin-right:6px;vertical-align:2px">{label}</span>')
+
+
+_BOT_COLOR = "#5B3FA0"
+_CLAUDE_COLOR = "#B4532A"
+
+
+def chip_label(a: dict[str, Any]) -> str | None:
+    """GROUP and WATCH are amber like BAD, and say which amber they are."""
+    return _BUCKET_LABEL.get(str((a.get("analyst") or {}).get("bucket") or ""))
+
+
+def analyst_block(a: dict[str, Any]) -> str:
+    """The analyst's reading of a story, under its headline: what happened in stage
+    wording, what it means for a lender, one thing to do next — with who the event
+    happened to when that is not the firm itself. A story it could not read says so,
+    so a rules-only colour is never taken for a reading."""
+    r = a.get("analyst") or {}
+    if not r:
+        return ""
+    if r.get("read") == "not_read":
+        return (f'<div style="color:{_MUTED};font-size:11.5px;margin-top:3px">Graded by the '
+                f'headline only &mdash; not read by the analyst ({_html.escape(str(r.get("why") or ""))})'
+                '.</div>')
+    if not r.get("bucket"):
+        return ""
+    esc = _html.escape
+    head = []
+    if r.get("tag") in ("UPDATE", "LATE FIND"):
+        head.append(f'<b style="color:#8A4B0F">{esc(r["tag"])}</b>')
+    subject, link = str(r.get("subject") or ""), str(r.get("link") or "")
+    if link in _LINK_WORDS and subject:
+        head.append(f'About <b>{esc(subject)}</b>, {_LINK_WORDS[link]}')
+    if r.get("role") in _ROLE_WORDS:
+        head.append(esc(_ROLE_WORDS[r["role"]]))
+    if r.get("stage"):
+        head.append(esc(str(r["stage"])))
+    if r.get("amount_status") == "under_verification":
+        head.append(f'amount under verification ({esc(str(r.get("amount") or ""))})')
+    elif r.get("amount"):
+        head.append(esc(str(r["amount"])))
+    if r.get("india_perimeter") in ("included", "excluded", "undisclosed"):
+        head.append(f'India perimeter {esc(r["india_perimeter"])}')
+    if r.get("identity") == "unconfirmed":
+        head.append("identity to confirm")
+    if r.get("read") == "headline_only":
+        head.append("judged from the headline — the page could not be opened")
+    if int(a.get("reports") or 0) > 1:
+        head.append(f'{int(a["reports"])} reports of this event')
+    lines = [" &middot; ".join(head)] if head else []
+    what = str(r.get("what_new") or "") if r.get("tag") == "UPDATE" else ""
+    for label, text in (("New", what), ("What", r.get("what")), ("Evam", r.get("meaning")),
+                        ("Next", r.get("next"))):
+        if text:
+            lines.append(f'<b>{label}:</b> {esc(str(text))}')
+    if r.get("evidence_url"):
+        lines.append(f'<a href="{esc(str(r["evidence_url"]))}" style="color:{_NAVY}">'
+                     'the page the analyst read</a>')
+    elif r.get("evidence_note"):
+        lines.append(esc(str(r["evidence_note"])))
+    return ('<div style="margin-top:5px;padding:6px 9px;background:#F6F8FA;border-radius:5px;'
+            'color:#2B3440;font-size:12px;line-height:1.5">'
+            + "<br>".join(lines) + '</div>')
 
 
 def firm_card(term: str, articles: list[dict[str, Any]],
@@ -219,14 +326,16 @@ def firm_card(term: str, articles: list[dict[str, Any]],
                     f'margin-bottom:2px">{len(rest)} more report{"" if len(rest) == 1 else "s"}'
                     ' of this story</div>'
                     + "".join(
-                        f'<div style="font-size:12px;line-height:1.4;margin:2px 0">'
-                        f'<a href="{_html.escape(r.get("url", ""))}" style="color:{_NAVY};'
+                        '<div style="font-size:12px;line-height:1.4;margin:2px 0">'
+                        + bot_badge(r, small=True)
+                        + f'<a href="{_html.escape(r.get("url", ""))}" style="color:{_NAVY};'
                         f'text-decoration:none">{_html.escape(r.get("title", ""))}</a>'
                         f' <span style="color:{_MUTED}">&middot; {meta(r, False)}</span></div>'
                         for r in rest) + '</div>')
         rows.append(
             '<tr><td style="padding:10px 0 10px 0;border-top:1px solid ' + _RULE + ';'
-            'vertical-align:top;width:58px">' + _chip(a.get("severity", "GOOD")) + '</td>'
+            'vertical-align:top;width:58px">' + _chip(a.get("severity", "GOOD"), chip_label(a))
+            + '</td>'
             '<td style="padding:10px 0;border-top:1px solid ' + _RULE + '">'
             + (f'<div style="color:#1F6FA8;font-size:11px;font-weight:700;'
                f'letter-spacing:.3px;margin-bottom:2px">{_html.escape(a["about"])}</div>'
@@ -235,16 +344,18 @@ def firm_card(term: str, articles: list[dict[str, Any]],
                'font-size:10px;font-weight:700;letter-spacing:.6px;padding:1px 6px;'
                'border-radius:3px;margin-right:6px;vertical-align:2px">NEW</span>'
                if a.get("new") else '')
+            + bot_badge(a)
             + f'<a href="{_html.escape(a.get("url", ""))}" style="color:{_NAVY};'
             'text-decoration:none;font-size:14px;font-weight:600;line-height:1.35'
             + (';opacity:.75' if is_older(a) else '') + f'">{_html.escape(a.get("title", ""))}</a>'
             f'<div style="color:{_MUTED};font-size:12px;margin-top:3px">{meta(a)}</div>'
-            + evidence_line(a) + also + '</td></tr>')
+            + evidence_line(a) + analyst_block(a) + also + '</td></tr>')
     body = "".join(rows) or (
         f'<tr><td style="padding:10px 0;color:{_MUTED};border-top:1px solid {_RULE}">'
         'No articles in this window.</td></tr>')
     n, k = len(arts), len(groups)
     about_people = sum(1 for a in arts if a.get("about"))
+    from_bot = sum(1 for a in arts if bot_badge(a))
     tally = (f'{k} stor{"y" if k == 1 else "ies"}'
              + (f' from {n} reports' if n != k else '')) if n else "0 articles"
     target = (f'<a name="{anchor}" id="{anchor}" style="text-decoration:none"></a>'
@@ -262,10 +373,71 @@ def firm_card(term: str, articles: list[dict[str, Any]],
         f'<div style="{_FONT};color:{_MUTED};font-size:12px;margin:4px 0 8px 0">'
         + tally + (f' &middot; {_tally(counts)}' if counts else '')
         + (f' &middot; {about_people} about its directors / promoters' if about_people else '')
+        + (f' &middot; <span style="color:{_BOT_COLOR};font-weight:600">{from_bot} found by '
+           'the search agents</span>' if from_bot else '')
         + '</div>'
         f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
         f'style="{_FONT};border-collapse:collapse">{body}</table>'
         '</td></tr></table>')
+
+
+_ASIDE = {"NAMESAKE": "another company of the same name", "NOT_NAMED": "the firm is not named",
+          "NOT_ADVERSE": "not adverse", "GROUP_UNRELATED": "a distant affiliate, unrelated",
+          "UNCONFIRMED": "could not be confirmed as this firm"}
+
+
+def _bot_note(bot: dict[str, Any] | None, stories: int) -> str:
+    """The outside search agents' part of the digest (Claude, the Grok Bot), said apart
+    from PULSE's own search: who searched how many firms, what they added, what PULSE
+    already had — and, plainly, when none ran or a night fell short of the whole book, so
+    a lapsed agent is not mistaken for a quiet night. Nothing when none is set up."""
+    if not bot:
+        return ""
+    tag = (f'<span style="display:inline-block;background:{_BOT_COLOR};color:#fff;'
+           'font-size:9px;font-weight:700;letter-spacing:.6px;padding:1px 5px;'
+           'border-radius:3px;margin-right:6px;vertical-align:1px">SEARCH AGENTS</span>')
+    amber = ('<div style="margin-top:8px;padding:8px 10px;background:#FFF6E5;'
+             'border:1px solid #F0D9A8;border-radius:6px;color:#6B4E0E;font-size:12px">')
+    check = (' Check the scheduled runs (Claude&rsquo;s scheduled task, the Grok Bot&rsquo;s '
+             'routine) and their usage.</div>')
+    if not bot.get("ran"):
+        return (amber + tag + '<b>No search agent ran</b> (Claude, Grok) in this window, so '
+                'this digest is PULSE&rsquo;s own search only.' + check)
+    n = int(bot.get("reported") or 0)
+    night = bot.get("last_night") or {}
+    book, swept = int(bot.get("book") or 0), int(night.get("reported") or 0)
+    short = ""
+    resting = int(night.get("resting") or 0)
+    if book and swept + resting < book:
+        # The rule is every firm, every day: a night that fell short says so first.
+        miss = book - swept - resting
+        short = (amber + tag + f'<b>The search agents swept {swept} of {book} firms</b> on '
+                 f'their last night ({_html.escape(str(night.get("date") or ""))}); '
+                 f'<b>{miss} {"was" if miss == 1 else "were"} not swept</b> by them '
+                 '(PULSE&rsquo;s own search only).' + check)
+    by = {str(k): int(v or 0) for k, v in (bot.get("by") or {}).items() if v}
+    who = (" (" + ", ".join(f'{_html.escape(k)} {v}' for k, v in sorted(by.items())) + ")"
+           if by else "")
+    parts = [f'searched {n} firm{"" if n == 1 else "s"}{who}'
+             + (f', last report {_html.escape(str(bot["last"]))}' if bot.get("last") else '')
+             + (f'; {resting} quiet firm{"" if resting == 1 else "s"} due on a later night'
+                if resting else ''),
+             f'{stories} of the stories below {"is" if stories == 1 else "are"} their finds '
+             '(marked CLAUDE or GROK BOT)']
+    if bot.get("already_on_file"):
+        k = int(bot["already_on_file"])
+        parts.append(f'{k} more they found {"was" if k == 1 else "were"} already on file '
+                     'from PULSE&rsquo;s own search')
+    if bot.get("held"):
+        k = int(bot["held"])
+        parts.append(f'{k} unconfirmed {"is" if k == 1 else "are"} held for review')
+    out = (f'<div style="color:{_BOT_COLOR};font-size:12px;margin-top:6px">{tag}'
+           + "; ".join(parts) + '.</div>')
+    if bot.get("capped"):
+        out += (f'<div style="color:{_MUTED};font-size:11px;margin-top:3px">They were '
+                f'stopped at the emergency limit of {int(bot["capped"])} firms a night '
+                '(PULSE_BOT_FIRMS_PER_NIGHT).</div>')
+    return short + out
 
 
 def _coverage_note(coverage: dict[str, Any] | None, found: int) -> str:
@@ -297,6 +469,38 @@ def _coverage_note(coverage: dict[str, Any] | None, found: int) -> str:
     if info:
         lines.append(f'<div style="color:{_MUTED};font-size:11px;margin-top:6px">'
                      + " ".join(info) + '</div>')
+    lines.append(_bot_note(coverage.get("bot"), int(coverage.get("bot_stories") or 0)))
+    held, unread = int(coverage.get("held") or 0), int(coverage.get("not_read") or 0)
+    if held:
+        lines.append(f'<div style="color:{_MUTED};font-size:11px;margin-top:6px">'
+                     f'{held} unconfirmed or low-value item{"" if held == 1 else "s"} '
+                     f'{"is" if held == 1 else "are"} held on the News Radar screen for '
+                     'review, not listed here.</div>')
+    aside = [j for j in coverage.get("set_aside") or [] if isinstance(j, dict)]
+    if aside:
+        # What the analyst turned away although the headline rules had it as adverse:
+        # shown, with its reason, so a wrong call is seen by a person and not buried.
+        total = int(coverage.get("set_aside_count") or len(aside))
+        shown = "".join(
+            f'<div style="margin-top:3px">{_html.escape(str(j.get("firm") or ""))}: '
+            + (f'<a href="{_html.escape(str(j.get("url")), quote=True)}" '
+               f'style="color:{_MUTED}">{_html.escape(str(j.get("title") or ""))}</a>'
+               if str(j.get("url") or "").startswith(("http://", "https://"))
+               else _html.escape(str(j.get("title") or "")))
+            + f' &mdash; {_html.escape(_ASIDE.get(str(j.get("code")), "set aside"))}'
+            + (f': {_html.escape(str(j.get("why"))[:160])}' if j.get("why") else "")
+            + '</div>' for j in aside)
+        lines.append(
+            f'<div style="color:{_MUTED};font-size:11px;margin-top:6px">'
+            f'{total} adverse-looking stor{"y was" if total == 1 else "ies were"} set aside '
+            f'by the analyst and not filed'
+            + (f' (the first {len(aside)} shown)' if total > len(aside) else "")
+            + f' &mdash; check {"it" if total == 1 else "them"}:{shown}</div>')
+    if unread:
+        lines.append(f'<div style="color:#6B4E0E;font-size:11px;margin-top:6px">'
+                     f'{unread} stor{"y was" if unread == 1 else "ies were"} graded by the '
+                     'headline only: the analyst could not read '
+                     f'{"it" if unread == 1 else "them"} (each says why).</div>')
     return "".join(lines)
 
 

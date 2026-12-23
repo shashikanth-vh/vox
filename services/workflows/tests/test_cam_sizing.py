@@ -59,8 +59,11 @@ def test_no_green_on_an_unaudited_year_or_over_a_cc_drawn_past_its_limit():
 def test_leverage_is_read_on_what_the_bureau_shows_owed_now():
     led = Ledger([Fact("bureau.total outstanding", "Total", 528.36, "Rs lakh", "CMR report")])
     lev = _by(led)["leverage"]
-    assert "2.94x" in lev.evidence and "Rs. 528.4 lakh the company bureau report" in lev.evidence
-    assert "Rs. 320.0 lakh in the FY26 statements" in lev.evidence
+    # One ratio on two dates says so, and leaves the gap to be reconciled, not explained.
+    assert "2.94x" in lev.evidence and "Rs. 528.4 lakh outstanding on the bureau" in lev.evidence
+    assert "FY26, with debt as the company bureau reports it now" in lev.evidence
+    assert "Rs. 320.0 lakh in the FY26 statements (1.78x)" in lev.evidence
+    assert "to be reconciled" in lev.evidence
     # A bureau total no higher than the statements' debt changes nothing.
     low = Ledger([Fact("bureau.total outstanding", "Total", 300.0, "Rs lakh", "CMR report")])
     assert "1.78x" in _by(low)["leverage"].evidence
@@ -95,7 +98,7 @@ def test_the_limit_is_sized_net_of_the_bank_already_lending():
     table = cam_findings.limit_table(a)
     assert "| **Working-capital gap (FY26, actual)** | **105.0** |" in table
     assert "| Less: existing limit — Bank Of Example | 250.0 |" in table
-    assert "| **Current-asset cover** | **1.02x** |" in table
+    assert "| **Current-asset cover, at the amount asked for** | **1.02x** |" in table
 
 
 def test_a_recommendation_above_the_facility_cap_is_named():
@@ -106,12 +109,17 @@ def test_a_recommendation_above_the_facility_cap_is_named():
     assert over_cap(text, None) == []
 
 
-def test_each_prism_table_is_printed_once_and_later_places_refer_back():
+def test_each_prism_table_is_printed_once_and_leaves_no_pointer_behind():
     snap = "| Year | Sales |\n| --- | --- |\n| FY26 | 3,000.0 |"
     parts = [f"## SECTION 1: EXECUTIVE SUMMARY\n\nText.\n\n{snap}\n\nMore.\n\n{snap}",
              f"## SECTION 5: FINANCIAL ANALYSIS\n\n{snap}\n\nAnalysis.", "## SECTION 6\n\nNone."]
     out = cam_facts.once(parts, {"snapshot": snap, "debt": ""})
     assert out[0].count(snap) == 1
     assert snap not in out[1]
-    assert "*The financial snapshot is under SECTION 1: EXECUTIVE SUMMARY.*" in out[1]
+    # "The financial snapshot is under …" stood 22 times in one CAM and read as leftovers.
+    assert "is under" not in out[1] and "Analysis." in out[1]
     assert out[2] == parts[2]
+    # A sub-section that was only the table still says where it is.
+    alone = cam_facts.once([parts[0], f"## SECTION 8: X\n\n### Sizing\n\n{snap}\n\n### Next\n\nT."],
+                           {"snapshot": snap})[1]
+    assert "set out under SECTION 1: EXECUTIVE SUMMARY" in alone and "### Next\n\nT." in alone

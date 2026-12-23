@@ -679,6 +679,10 @@ class DriveReader:
                 if mime == FOLDER:
                     if depth < self.config.max_depth:
                         stack.append((item["id"], [*path, str(item.get("name") or "")], depth + 1))
+                    else:
+                        # Not walked, and counted: what is below it is not read this pass.
+                        self._skip(stats, f"subfolder deeper than {self.config.max_depth} "
+                                          "levels, not read")
                     continue
                 await self._one_file(tenant, owner, access, root, folder, mapping, item, path,
                                      budget, stats)
@@ -711,6 +715,9 @@ class DriveReader:
             files[item["id"]] = {"v": version, "entity_id": mapping["entity_id"], "left": why}
             return
         if budget[0] <= 0:
+            # Read on the next pass; counted, so a big folder's tail is seen to be waiting.
+            self._skip(stats, f"past this pass's {self.config.max_files_per_run} files, "
+                              "read next pass")
             return
         budget[0] -= 1
         stats["files"] += 1

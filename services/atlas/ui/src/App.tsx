@@ -22,6 +22,7 @@ import Masters from './pages/Masters/MastersPage';
 import ActivityHub from './pages/Masters/ActivityHubPage';
 import Tools from './pages/Tools/ToolsPage';
 import Enquiries from './pages/Enquiries/EnquiriesPage';
+import Studio from './pages/Studio/StudioPage';
 import { employeesService } from './services/employeesService';
 import { referenceService } from './services/referenceService';
 
@@ -44,6 +45,7 @@ const routes: [string, string, React.ReactNode][] = [
   ['audit', '/audit', <Audit />],
   ['activity', '/activity', <Activity />],
   ['tools', '/tools', <Tools />],
+  ['studio', '/studio', <Studio />],
 ];
 
 export default function App() {

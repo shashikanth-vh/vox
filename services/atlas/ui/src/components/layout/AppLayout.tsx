@@ -10,6 +10,7 @@ import ChittiWidget from "../chat/ChittiWidget";
 import { NAV } from "./navConfig";
 import { useAuth } from "../../auth/AuthContext";
 import { canSee } from "../../auth/rbac";
+import { useStudioAvailable } from "../../services/studioService";
 import { tokens } from "../../theme";
 
 const MOBILE = "@media (max-width:760px)";
@@ -83,7 +84,9 @@ export default function AppLayout() {
   const { user, session } = useAuth();
   const nav = useNavigate();
   const loc = useLocation();
-  const visible = NAV.filter((n) => canSee(user.roles, n.tab));
+  // Studio shows only once the orchestrator confirms it runs here (and for an Admin).
+  const studioOn = useStudioAvailable(canSee(user.roles, "studio"));
+  const visible = NAV.filter((n) => canSee(user.roles, n.tab) && (n.tab !== "studio" || studioOn));
 
   // The strip shows a window of PAGE tabs; the rest wait off-stage. Clicking the
   // last tab in the window slides it forward by STEP to reveal what's next

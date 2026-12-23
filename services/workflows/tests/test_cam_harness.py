@@ -77,7 +77,7 @@ def test_the_newest_debt_profile_is_rendered_with_totals():
     table = cf.debt_table(_ledger())
     assert "| NORTH BANK | MACHINERY LOAN | 20.0 | 10.4 | 0.34 |" in table   # June, not March
     assert "| **Total** | | **50.5** | **39.2** |" in table
-    assert table.endswith("*As per Debt Profile June 2026.xlsx.*")
+    assert table.endswith("*As per Debt Profile June 2026.*")
 
 
 def test_the_guarantor_table_states_declared_net_worth():

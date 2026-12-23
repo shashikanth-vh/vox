@@ -507,6 +507,37 @@ async def test_a_budget_spent_reasoning_at_high_is_asked_once_more_at_low():
     assert eng.extra_body == {"reasoning_effort": "high"}     # the next request is "high" again
 
 
+async def test_a_model_at_its_own_default_falls_back_to_low_when_studio_says_it_can():
+    # 23 Nov: DeepSeek V4.1 Flash, sent no effort (its default), spent 32k tokens thinking
+    # on the dataset correction, again and again — the "low" retry only covered an
+    # explicit effort. A Studio-picked model that takes "low" now gets it too; the CAM
+    # engine with no fallback set is unchanged (no answer = the honest error).
+    async def run(fallback: str) -> tuple[list[dict], str]:
+        sent: list[dict] = []
+
+        class _Http:
+            def stream(self, method, url, **kw):  # noqa: ANN001, ANN003
+                sent.append(kw["json"])
+                body = (b'{"choices":[{"message":{"content":null},"finish_reason":"length"}]}'
+                        if len(sent) == 1 else
+                        b'{"choices":[{"message":{"content":"SHEET"},"finish_reason":"stop"}]}')
+                return _fake_http(ctype="application/json", body=body).stream(method, url, **kw)
+
+        eng = cam_mod.OpenAICompatEngine("deepseekv4.1-flash-1017", "https://api.sarvam.ai/v2",
+                                         "sk", max_tokens=32000, provider="sarvam",
+                                         token_param="max_tokens", streaming=False)
+        eng.fallback_effort = fallback
+        try:
+            return sent, await eng.generate(_Http(), "S", [{"role": "user", "content": "go"}])
+        except RuntimeError as exc:
+            return sent, f"error: {exc}"
+
+    sent, out = await run("low")
+    assert out == "SHEET" and [b.get("reasoning_effort") for b in sent] == [None, "low"]
+    sent, out = await run("")
+    assert out.startswith("error:") and "reasoning" in out and len(sent) == 1
+
+
 # ------------------------------------------------------------------- speed (Oct 2026)
 class _Efforts(_Fake):
     """Records the effort each call was made at."""

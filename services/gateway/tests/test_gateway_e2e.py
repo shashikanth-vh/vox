@@ -204,3 +204,7 @@ def test_the_intake_door_is_reachable_without_a_bearer():
     assert not _is_exempt(s, "/v1/intake")
     assert not _is_exempt(s, "/v1/leads")
     assert not _is_exempt(s, "/v1/intake/enquiries-other")
+    # The search agent's door: PULSE checks its own key; nothing else of PULSE opens.
+    assert _is_exempt(s, "/pulse/v1/news/bot/worklist")
+    assert not _is_exempt(s, "/pulse/v1/news/monitor")
+    assert not _is_exempt(s, "/pulse/v1/news/bot")

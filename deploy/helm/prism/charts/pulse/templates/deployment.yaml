@@ -49,6 +49,13 @@ spec:
               value: {{ .Values.monitor.enabled | quote }}
             - name: PULSE_MONITOR_FILE
               value: "/tmp/pulse/monitor.json"
+            - name: PULSE_MIRROR_OF
+              value: {{ .Values.mirrorOf | default "" | quote }}
+            - name: PULSE_MIRROR_FILE
+              value: "/tmp/pulse/mirror.json"
+            # The chart's root filesystem is read-only; only /tmp is writable.
+            - name: PULSE_PRESENCE_FILE
+              value: "/tmp/pulse/presence.json"
             - name: PULSE_MAIL_ENABLED
               value: {{ .Values.mail.enabled | quote }}
             - name: PULSE_MAIL_FILE
@@ -57,6 +64,8 @@ spec:
               value: {{ .Values.mail.engine | quote }}
             - name: PULSE_MAIL_INTERNAL_DOMAINS
               value: {{ .Values.mail.internalDomains | quote }}
+            - name: PULSE_GROK_MAIL_SENDERS
+              value: {{ .Values.mail.grokSenders | default "x.ai,grok.com" | quote }}
             - name: PULSE_GOOGLE_CLIENT_ID
               value: {{ .Values.mail.googleClientId | quote }}
             - name: PULSE_MONITOR_GOOGLE_PER_HOUR
@@ -71,6 +80,96 @@ spec:
               value: {{ .Values.monitor.ibbi | quote }}
             - name: PULSE_OFFICIAL_NSE
               value: {{ .Values.monitor.nse | quote }}
+            - name: PULSE_OFFICIAL_RATINGS
+              value: {{ .Values.monitor.ratings | quote }}
+            - name: PULSE_OFFICIAL_NCLT
+              value: {{ .Values.monitor.nclt | quote }}
+            {{- if .Values.analyst.existingSecret }}
+            - name: PULSE_GROK_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.analyst.existingSecret }}
+                  key: {{ .Values.analyst.existingSecretKey }}
+            - name: PULSE_ANALYST_MODEL
+              value: {{ .Values.analyst.model | quote }}
+            - name: PULSE_ANALYST_DAILY_USD
+              value: {{ .Values.analyst.dailyUsd | quote }}
+            - name: PULSE_ANALYST_DISCOVER_PER_NIGHT
+              value: {{ .Values.analyst.discoverPerNight | quote }}
+            - name: PULSE_ANALYST_DISCOVER_WINDOW_DAYS
+              value: {{ .Values.analyst.discoverWindowDays | quote }}
+            - name: PULSE_ANALYST_FIRST_SWEEP_DAYS
+              value: {{ .Values.analyst.firstSweepDays | quote }}
+            - name: PULSE_ANALYST_DISCOVER_DESKS
+              value: {{ .Values.analyst.discoverDesks | quote }}
+            - name: PULSE_ANALYST_EFFORT
+              value: {{ .Values.analyst.effort | quote }}
+            - name: PULSE_ANALYST_READ_TOOL_CALLS
+              value: {{ .Values.analyst.readToolCalls | quote }}
+            - name: PULSE_ANALYST_DISCOVER_TOOL_CALLS
+              value: {{ .Values.analyst.discoverToolCalls | quote }}
+            - name: PULSE_ANALYST_X_SEARCH
+              value: {{ .Values.analyst.xSearch | quote }}
+            - name: PULSE_GROK_BASE_URL
+              value: {{ .Values.analyst.baseUrl | quote }}
+            {{- end }}
+            - name: PULSE_LIVE_ENABLED
+              value: {{ .Values.live.enabled | quote }}
+            - name: PULSE_LIVE_EVERY_S
+              value: {{ .Values.live.everySeconds | quote }}
+            - name: PULSE_LIVE_GOOGLE_PER_CYCLE
+              value: {{ .Values.live.googlePerCycle | quote }}
+            - name: PULSE_LIVE_OFFICIAL_EVERY_S
+              value: {{ .Values.live.officialEverySeconds | quote }}
+            - name: PULSE_LIVE_MAX_AGE_DAYS
+              value: {{ .Values.live.maxAgeDays | quote }}
+            - name: PULSE_LIVE_EXTRA_FEEDS
+              value: {{ .Values.live.extraFeeds | quote }}
+            {{- if .Values.bot.existingSecret }}
+            - name: PULSE_BOT_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.bot.existingSecret }}
+                  key: {{ .Values.bot.existingSecretKey }}
+            - name: PULSE_BOT_TENANT
+              value: {{ .Values.bot.tenant | quote }}
+            - name: PULSE_BOT_BASE_URL
+              value: {{ .Values.bot.baseUrl | quote }}
+            - name: PULSE_BOT_DAILY_ONLY
+              value: {{ .Values.bot.dailyOnly | quote }}
+            - name: PULSE_BOT_QUIET_EVERY_DAYS
+              value: {{ .Values.bot.quietEveryDays | quote }}
+            - name: PULSE_BOT_QUIET_WEEKDAYS
+              value: {{ .Values.bot.quietWeekdays | quote }}
+            - name: PULSE_BOT_DEEP_PER_NIGHT
+              value: {{ .Values.bot.deepPerNight | quote }}
+            - name: PULSE_BOT_DEEP_EVERY_DAYS
+              value: {{ .Values.bot.deepEveryDays | quote }}
+            - name: PULSE_BOT_FIRMS_PER_NIGHT
+              value: {{ .Values.bot.firmsPerNight | quote }}
+            {{- end }}
+            {{- if .Values.claudeAgent.existingSecret }}
+            - name: PULSE_CLAUDE_FIRE_URL
+              value: {{ .Values.claudeAgent.fireUrl | quote }}
+            - name: PULSE_CLAUDE_FIRE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.claudeAgent.existingSecret }}
+                  key: {{ .Values.claudeAgent.existingSecretKey }}
+            - name: PULSE_CLAUDE_RUN_FIRMS
+              value: {{ .Values.claudeAgent.firmsPerRun | quote }}
+            {{- end }}
+            {{- if .Values.claudeResearch.existingSecret }}
+            - name: PULSE_CLAUDE_RESEARCH_FIRE_URL
+              value: {{ .Values.claudeResearch.fireUrl | quote }}
+            - name: PULSE_CLAUDE_RESEARCH_FIRE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.claudeResearch.existingSecret }}
+                  key: {{ .Values.claudeResearch.existingSecretKey }}
+            - name: PULSE_CLAUDE_RESEARCH_PER_DAY
+              value: {{ .Values.claudeResearch.runsPerDay | quote }}
+            {{- end }}
             - name: PULSE_REGISTER_API_KEY
               valueFrom:
                 secretKeyRef:

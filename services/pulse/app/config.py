@@ -102,6 +102,18 @@ class Settings(BaseSettings):
     monitor_enabled: bool = True
     monitor_file: str = "/data/pulse/monitor.json"
 
+    # ---- Mirror: a copy of another PRISM's radar that runs nothing itself ----------
+    # One box searches and files; a second box (the test box) only receives a copy of
+    # that box's Register and news memory (``prism-deploy.sh mirror-receive``). Set this
+    # on the copy to the name of the box it copies, e.g. "prism-evamfinance.com". Then
+    # this PULSE starts none of its loops (monitor, live channel, digest schedules,
+    # mailbox and Drive readers), its agents' door answers 409, and every route that
+    # would start work refuses with the reason — so nothing is searched, filed, mailed
+    # or paid for twice. ``mirror_file`` is written by the receive step: which box, and
+    # when the copy was taken and applied, so the screen can say how old it is.
+    mirror_of: str = ""
+    mirror_file: str = "/data/pulse/mirror.json"
+
     # ---- The mailbox reader (opt-in per person) ------------------------------------
     # Off = no Connect button works and no mailbox is read. The Google OAuth client is
     # the same one the login button uses (GOOGLE_SSO_CLIENT_ID); its SECRET is new and
@@ -193,10 +205,112 @@ class Settings(BaseSettings):
     official_sebi: bool = True
     official_ibbi: bool = True
     official_nse: bool = True              # listed firms' adverse filings
+    official_ratings: bool = True          # CRISIL, ICRA and CARE rating actions
+    official_nclt: bool = True             # NCLT's daily cause lists (PDF)
     ibbi_pages: int = 3                    # newest 3 pages (~60 announcements) an hour
     ibbi_history_pages: int = 100          # read once a day, and on a history pass: ~2,000
     # "📜 12-month history": how far back that pass searches the news for every firm.
     monitor_history_days: int = 365
+
+    # ---- News Radar: the live channel (app/news/live.py) ---------------------
+    # The publishers' own feeds and a few sector-wide searches, read all day; a story
+    # that names a watched firm is filed within minutes. Off = the night's search only.
+    live_enabled: bool = True
+    live_every_s: int = 300
+    # Google searches per cycle for the sector sweep (no firm names), in turn. 4 every
+    # 5 minutes = 48 an hour, beside the night's 300.
+    live_google_per_cycle: int = 4
+    # The official records (SEBI, IBBI, NSE) are read again after this long, all day.
+    live_official_every_s: int = 3600
+    # A story older than this is not filed by the channel: the night's search owns it.
+    live_max_age_days: float = 3.0
+    # More feeds, "name|url" pairs separated by commas.
+    live_extra_feeds: str = ""
+
+    # ---- News Radar: the analyst (app/news/analyst.py) ----------------------
+    # A model that opens each new story before it is filed (namesake? whose event? what
+    # stage?) and, for a few firms a night, searches for what the headline search does
+    # not find. Blank key = off: the headline rules grade everything, as before.
+    # ONLY a firm's public identity and the public story are sent — never what the firm
+    # is to us, a lead's contact, an amount or a remark (see analyst.public_profile).
+    grok_api_key: str = ""
+    grok_base_url: str = "https://api.x.ai/v1"
+    analyst_model: str = "grok-4.7"
+    analyst_effort: str = "low"
+    # The day's spend, in dollars, on the desk's clock. At the limit stories are filed
+    # by the rules and say they were not read. A story costs about 4-12 cents to read;
+    # one firm's search, capped at 14 pages, about 20 cents (measured 7 Dec 2026).
+    analyst_daily_usd: float = 1.0
+    # Read only stories the rules call adverse (UGLY/BAD); positive news is filed by the
+    # rules unread, so the day's budget goes where a grade can move.
+    analyst_adverse_only: bool = True
+    # Firms the analyst searches for itself each night; 0 = it only reads.
+    analyst_discover_per_night: int = 0
+    # The search desk's first search of a firm looks back this far; each later one runs
+    # from its last good search (a day's overlap), at least DISCOVER_WINDOW_DAYS back.
+    analyst_first_sweep_days: int = 30
+    analyst_discover_window_days: int = 2
+    # The search desk's desks, in a comma list: news (the open web and X), ratings (the
+    # rating agencies' own sites), filings (exchanges, SEBI, NCLT, IBBI).
+    analyst_discover_desks: str = "news,ratings,filings"
+    analyst_read_tool_calls: int = 6
+    analyst_discover_tool_calls: int = 14
+    analyst_x_search: bool = True
+    # An outside search agent on a monthly seat (Grok Bot) does the nightly searching
+    # instead of the paid API: it takes firms from /v1/news/bot/worklist and reports to
+    # /v1/news/bot/findings, presenting this secret as X-Bot-Key. Blank = the bridge is
+    # off (the routes answer 404). At least 32 characters. The Bot files for one tenant.
+    bot_key: str = ""
+    bot_tenant: str = "EVAM"
+    # How long a firm handed to the Bot stays its own before it is offered again.
+    bot_lease_minutes: int = 180
+    # The most firms handed to the Bot in one desk day. 0 = no cap, the rule: EVERY firm
+    # is swept every day. A number is an emergency brake only (a seat's weekly usage pool
+    # running dry) — and the digest then says, in amber, how many firms were not swept.
+    bot_firms_per_night: int = 0
+    # Every firm at the short daily depth over the last day (a search or two), never the
+    # full method (10+) — the only way the whole book fits a flat plan every day. Off: a
+    # firm whose identity is not settled, and any sweep, gets the full method.
+    bot_daily_only: bool = False
+    # How often the agent checks a QUIET firm: not a client, no adverse news in three
+    # months, no open lead. 1 = every night. 2 = every second night, half of them each
+    # night, over the whole time since the last check — nothing is skipped, only read later.
+    bot_quiet_every_days: int = 1
+    # Or once a week instead: the desk weekdays on which quiet firms are due, e.g.
+    # "sun,mon" — each quiet firm gets one of them, so the quiet book is split across them,
+    # and is searched over the whole week since its last check. Empty: the rule above.
+    # Meant for the last nights of the plan's usage week. Overrules bot_quiet_every_days.
+    bot_quiet_weekdays: str = ""
+    # The weekly DEEP check: each night this many firms get the full method read in
+    # depth (pages opened, natural sources), clients and recently flagged firms once
+    # every ``bot_deep_every_days``, the rest of the book in turn. 0 = off.
+    bot_deep_per_night: int = 15
+    bot_deep_every_days: int = 7
+    # The address the Bot reaches PULSE at, for its instructions (the public edge +
+    # /pulse/v1/news/bot), e.g. https://prism.example.com/pulse/v1/news/bot.
+    bot_base_url: str = ""
+    # The screen's "Run Claude now" button: the Claude Code scheduled task's API trigger
+    # (claude.ai/code/routines → the task → Trigger → API). The URL is the task's /fire
+    # address; the token is made there and shown once. Both blank = no button.
+    claude_fire_url: str = ""
+    claude_fire_token: str = ""
+    # The most firms one run started from the screen may search — PULSE stops handing
+    # firms out at this, so a press cannot spend more of the plan than this.
+    claude_run_firms: int = 50
+    # Digital presence research (app.news.presence): when a CAM or an IRG report is asked
+    # for, PULSE starts a second Claude task that researches that one firm. Its own
+    # trigger address and token, as above. Blank = a request waits for a run started by
+    # hand. Needs bot_key (the task reports through the same door).
+    claude_research_fire_url: str = ""
+    claude_research_fire_token: str = ""
+    # The most research runs started in one day (a brake on the plan). 0 = no limit.
+    claude_research_per_day: int = 20
+    presence_file: str = "/data/pulse/presence.json"
+    # The news sweep by e-mail: a scheduled task in the Grok app e-mails its answer to a
+    # connected mailbox, and the mail reader hands it to the news monitor. Only these
+    # sender domains (and their subdomains, and the internal domains, for a forward) are
+    # read; a sweep from anyone else is counted and left.
+    grok_mail_senders: str = "x.ai,grok.com"
 
     # A hand-edited .env picks up stray punctuation — a trailing comma from a copied
     # block, a stray quote. On a NUMBER or a BOOLEAN that is unambiguously a typo: no
@@ -212,8 +326,17 @@ class Settings(BaseSettings):
                      "scheduler_tick_s", "log_json", "monitor_enabled",
                      "monitor_google_per_hour", "monitor_refresh_hours",
                      "monitor_window_days", "monitor_adverse_query", "official_sebi",
-                     "official_ibbi", "official_nse", "ibbi_pages", "ibbi_history_pages",
-                     "monitor_history_days", mode="before")
+                     "official_ibbi", "official_nse", "official_ratings", "official_nclt",
+                     "ibbi_pages", "ibbi_history_pages",
+                     "monitor_history_days", "analyst_daily_usd",
+                     "analyst_discover_per_night", "analyst_discover_window_days",
+                     "analyst_first_sweep_days", "bot_lease_minutes", "bot_firms_per_night",
+                     "bot_deep_per_night", "bot_deep_every_days",
+                     "bot_quiet_every_days",
+                     "claude_run_firms", "claude_research_per_day", "live_enabled", "live_every_s",
+                     "live_google_per_cycle", "live_official_every_s", "live_max_age_days",
+                     "analyst_read_tool_calls", "analyst_discover_tool_calls",
+                     "analyst_x_search", "analyst_adverse_only", mode="before")
     @classmethod
     def _tolerate_stray_punctuation(cls, v: object, info: ValidationInfo) -> object:
         if not isinstance(v, str):
@@ -292,7 +415,9 @@ class Settings(BaseSettings):
             attachment_backfill_threads=self.mail_attachment_backfill_threads,
             links=self.mail_links, exclude_subjects=self.mail_exclude_subjects,
             service_domains={d.strip().lower() for d in self.mail_service_domains.split(",") if d.strip()},
-            lender_domains={d.strip().lower() for d in self.mail_lender_domains.split(",") if d.strip()})
+            lender_domains={d.strip().lower() for d in self.mail_lender_domains.split(",") if d.strip()},
+            news_senders=frozenset(d.strip().lower().lstrip("@") for d in
+                                   self.grok_mail_senders.split(",") if d.strip()))
 
     def drive_config(self):  # noqa: ANN201 - the reader's own dataclass, imported lazily
         from app.drive.reader import DriveConfig
@@ -301,6 +426,23 @@ class Settings(BaseSettings):
                            max_files_per_run=self.drive_max_files_per_run,
                            max_depth=self.drive_max_depth,
                            min_confidence=self.drive_min_confidence)
+
+    def quiet_weekdays(self) -> tuple[int, ...]:
+        """``bot_quiet_weekdays`` as weekday numbers (0 = Monday). A name it does not know
+        stops PULSE at start: a typo must not quietly put the quiet book back on every
+        night, or take it off altogether."""
+        full = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+        out: list[int] = []
+        for word in self.bot_quiet_weekdays.replace(";", ",").split(","):
+            w = word.strip().lower()
+            if not w:
+                continue
+            day = next((i for i, d in enumerate(full) if w in (d, d[:3])), None)
+            if day is None:
+                raise ValueError(f"PULSE_BOT_QUIET_WEEKDAYS: {word.strip()!r} is not a weekday")
+            if day not in out:
+                out.append(day)
+        return tuple(out)
 
     def monitor_tenant_list(self) -> list[str]:
         return ([t.strip() for t in self.monitor_tenants.split(",") if t.strip()]
@@ -315,8 +457,36 @@ class Settings(BaseSettings):
             hours=parse_hours(self.monitor_hours),
             ibbi_pages=self.ibbi_pages, ibbi_history_pages=self.ibbi_history_pages,
             sebi=self.official_sebi, ibbi=self.official_ibbi, nse=self.official_nse,
+            ratings=self.official_ratings, nclt=self.official_nclt,
             adverse_query=self.monitor_adverse_query,
             history_days=self.monitor_history_days)
+
+    def live_config(self):  # noqa: ANN201 - the channel's own dataclass, imported lazily
+        from app.news.live import LiveConfig, parse_extra_feeds
+
+        return LiveConfig(
+            enabled=self.live_enabled, every_s=max(60, self.live_every_s),
+            google_per_cycle=max(0, self.live_google_per_cycle),
+            official_every_s=max(600, self.live_official_every_s),
+            max_age_days=max(0.5, self.live_max_age_days),
+            extra_feeds=parse_extra_feeds(self.live_extra_feeds))
+
+    def analyst_config(self):  # noqa: ANN201 - the analyst's own dataclass, imported lazily
+        from app.news.analyst import AnalystConfig
+
+        return AnalystConfig(
+            # A key pasted into .env as `KEY = "xai-…"` arrives with its quotes.
+            api_key=self.grok_api_key.strip().strip("'\""), base_url=self.grok_base_url,
+            model=self.analyst_model, effort=self.analyst_effort,
+            discover_effort=self.analyst_effort, daily_usd=self.analyst_daily_usd,
+            discover_per_night=self.analyst_discover_per_night,
+            discover_window_days=self.analyst_discover_window_days,
+            first_sweep_days=self.analyst_first_sweep_days,
+            discover_desks=tuple(d.strip().lower() for d in
+                                 self.analyst_discover_desks.split(",") if d.strip()),
+            read_tool_calls=self.analyst_read_tool_calls,
+            discover_tool_calls=self.analyst_discover_tool_calls,
+            x_search=self.analyst_x_search, adverse_only=self.analyst_adverse_only)
 
     def api_key_list(self) -> list[str]:
         return [k.strip() for k in self.api_keys.split(",") if k.strip()]

@@ -126,8 +126,12 @@ class Settings(BaseSettings):
     # E-MAIL — a bearer-less top-level navigation; the single-use token in the
     # path is the credential, and the Register checks it. An entry ending in /*
     # matches every path under it; every other entry is an exact match.
+    # /pulse/v1/news/bot/* is the outside search agent's door (a Grok Bot routine on a
+    # monthly seat): a machine with no user. PULSE checks its X-Bot-Key itself, answers
+    # 404 while no key is set, and files only for its one configured tenant.
     auth_exempt_paths: str = ("/vocx/v1/auth/callback,/vocx/v1/auth/start,"
-                              "/v1/intake/enquiries,/v1/intake/enquiries/*")
+                              "/v1/intake/enquiries,/v1/intake/enquiries/*,"
+                              "/pulse/v1/news/bot/*")
 
     # Proxy behaviour.
     upstream_timeout_s: float = 60.0

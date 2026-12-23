@@ -4810,6 +4810,25 @@ def create_app() -> FastAPI:
         reg_headers=lambda request, caller, who, method, path:
             _delegated_headers(request, who, caller, method, path))
 
+    # Studio: the Admin's chat bench over Sarvam's APIs (opt-in per deployment). It
+    # reads no company data beyond what the Admin uploads, and a CAM master prompt the
+    # Admin picks for the Prompts playground (read as the Admin, like every lane).
+    from app.studio import mount_studio
+    app.state.studio_ledger = mount_studio(
+        app, settings, denied=denied, verified_email=_verified_email,
+        caller_context=_caller_context, problem=_problem,
+        reg_headers=lambda request, caller, who, method, path:
+            _delegated_headers(request, who, caller, method, path))
+
+    # Studio's public-record agents (opt-in on top of Studio): public sources on one
+    # company, read and saved AS the Admin; a portal only a person can use goes to them.
+    from app.public_record import mount_public_record
+    app.state.public_record_runs = mount_public_record(
+        app, settings, denied=denied, verified_email=_verified_email,
+        caller_context=_caller_context, problem=_problem,
+        reg_headers=lambda request, caller, who, method, path:
+            _delegated_headers(request, who, caller, method, path))
+
     return app
 
 

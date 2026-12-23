@@ -106,6 +106,8 @@ class Message:
     links: list[DocLink] = field(default_factory=list)   # Drive / SharePoint / … shares
     meeting_notes: bool = False      # Gemini's notes of a Google Meet meeting
     root_ref: str = ""               # the conversation's FIRST Message-ID, from References / In-Reply-To
+    # The whole text, quoted part included: a forwarded e-mail's content sits there.
+    body: str = ""
 
 
 @dataclass
@@ -388,7 +390,7 @@ def parse_thread(raw: dict[str, Any]) -> Thread | None:
             # The notes' own links are the notes document and the recording: not
             # customer documents.
             links=[] if notes else doc_links(_raw_bodies(payload)),
-            meeting_notes=notes, root_ref=_root_ref(h)))
+            meeting_notes=notes, root_ref=_root_ref(h), body=body))
     messages = [m for m in messages if m.sender.email]
     if not messages:
         return None

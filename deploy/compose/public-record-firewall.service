@@ -1,0 +1,20 @@
+# Keeps the public-record fetch network's firewall in place across reboots and Docker
+# restarts. Install (the path below is where the script is copied on the host):
+#
+#   sudo install -m 755 public-record-firewall.sh /usr/local/sbin/prism-public-record-firewall
+#   sudo install -m 644 public-record-firewall.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now public-record-firewall
+[Unit]
+Description=PRISM public-record fetch network firewall
+After=docker.service network-online.target
+Wants=network-online.target
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/prism-public-record-firewall apply
+ExecStop=/usr/local/sbin/prism-public-record-firewall remove
+
+[Install]
+WantedBy=multi-user.target docker.service

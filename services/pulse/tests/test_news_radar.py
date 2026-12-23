@@ -755,10 +755,10 @@ def test_a_firm_is_watched_under_the_short_name_the_press_prints_only_when_it_is
     from app.news.names import short_name, watch_names
     assert short_name("Enerparc Energy") == "Enerparc"
     assert short_name("Saera Electric Auto") == "Saera"
-    # A group is searched whole: "Pashupati" alone found a Kathmandu temple and an
+    # A group is searched whole: "Kailash" alone found a Himalayan mountain and an
     # unrelated listed company (cipher-test, 16 Oct).
-    assert short_name("Pashupati Group") is None
-    assert watch_names("Pashupati Group") == ["Pashupati Group"]
+    assert short_name("Kailash Group") is None
+    assert watch_names("Kailash Group") == ["Kailash Group"]
     assert short_name("Euroteck Environmental") == "Euroteck"
     for generic in ("Future Solar", "Capital Energy", "Atlanta System", "Rajasthan Solar",
                     "Surya Synergy", "Clear Water", "Green Next Energy", "Sada Energy",

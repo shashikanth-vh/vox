@@ -289,7 +289,8 @@ def _art(title: str, severity: str = "UGLY", **kw) -> dict[str, Any]:
             "when": TODAY, "severity": severity, "category": "adverse", **kw}
 
 
-def _monitor(tmp_path, firms, search, *, per_hour=300, sebi=False, ibbi=False, nse=False):
+def _monitor(tmp_path, firms, search, *, per_hour=300, sebi=False, ibbi=False, nse=False,
+             ratings=False, nclt=False):
     filed: list[tuple[str, str, dict[str, Any]]] = []
 
     async def firms_fn(tenant):
@@ -298,7 +299,8 @@ def _monitor(tmp_path, firms, search, *, per_hour=300, sebi=False, ibbi=False, n
     async def file_fn(tenant, key, row):
         filed.append((tenant, key, row))
 
-    cfg = mon.MonitorConfig(google_per_hour=per_hour, sebi=sebi, ibbi=ibbi, nse=nse)
+    cfg = mon.MonitorConfig(google_per_hour=per_hour, sebi=sebi, ibbi=ibbi, nse=nse,
+                            ratings=ratings, nclt=nclt)
     m = mon.Monitor(mon.MonitorStore(str(tmp_path / "monitor.json")), search,
                     firms_fn, file_fn, cfg, ["EVAM"])
     return m, filed
@@ -432,6 +434,27 @@ async def test_a_story_is_filed_once_per_firm_however_often_it_is_found(tmp_path
     assert row["payload"]["evidence"]["amount_cr"] == 40.0
     assert row["payload"]["monitor"] is True
     assert row["observed_at"].startswith(f"{TODAY[:4]}-{TODAY[4:6]}-{TODAY[6:]}")
+
+
+def test_an_indic_headline_keeps_its_own_words_in_the_story_key():
+    """Two Hindi stories that print the firm's Latin name are two stories, not one."""
+    arrest = {"title": "Acme Solar के प्रमोटर गिरफ्तार"}
+    raid = {"title": "Acme Solar पर छापा"}
+    assert sched.story_key(arrest) != sched.story_key(raid)
+    assert sched.story_key(arrest) != "acmesolar"
+    assert mon.filed_key("EVAM", "f", arrest) != mon.filed_key("EVAM", "f", raid)
+
+
+@pytest.mark.parametrize("title", [
+    "Acme Solar promoter arrested in Rs 40 crore loan fraud",
+    "ACME SOLAR: NCLT admits plea (C.P. 12/2026) — 'Ravi Kumar' & co_op, 100% stake!",
+    "", "   ", "Acme\tSolar\nwins_order #1", "".join(map(chr, range(128)))])
+def test_an_ascii_headlines_key_is_byte_for_byte_what_it_always_was(title):
+    """The digest's "already sent" memory and the filed-story memory are keyed on it."""
+    import re
+    art = {"title": title, "url": "https://n/x"}
+    old = re.sub(r"[^a-z0-9]+", "", title.lower())[:80] or "https://n/x"
+    assert sched.story_key(art) == old
 
 
 @pytest.mark.asyncio
@@ -712,7 +735,8 @@ def test_the_status_route_says_what_is_and_is_not_covered(client):
     assert body["store_ok"] is True
     assert body["google_per_hour"] == 300 and body["run"]["running"] is False
     assert body["hours"] == "00:00–06:00"
-    assert "NCLT / eCourts" in body["not_covered"]
+    assert "NCLT orders / eCourts" in body["not_covered"]
+    assert "India Ratings" in body["not_covered"], "the agencies PULSE cannot read, named"
 
 
 def test_scan_one_firm_and_scan_all_routes(client, monkeypatch):

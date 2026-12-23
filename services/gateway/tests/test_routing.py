@@ -83,6 +83,17 @@ def test_capability_routes_map_to_operations():
     # The monitor: a full scan spends the firm's Google allowance, so it is gated too.
     assert operation_for("GET", "/pulse/v1/news/monitor") == "run_news_scan"
     assert operation_for("POST", "/pulse/v1/news/monitor/scan") == "run_news_scan"
+    # Unmapped, these were open to anyone signed in — and the re-check dismisses stories.
+    assert operation_for("POST", "/pulse/v1/news/monitor/recheck") == "run_news_scan"
+    for name in ("live", "agents", "diagnostics", "grok-task"):
+        assert operation_for("GET", f"/pulse/v1/news/{name}") == "run_news_scan"
+    assert operation_for("GET", "/pulse/v1/digest") == "run_news_scan"
+    assert operation_for("POST", "/pulse/v1/news/sweep") == "run_news_scan"
+    assert operation_for("POST", "/pulse/v1/news/agents/claude/run") == "run_news_scan"
+    assert operation_for("POST", "/pulse/v1/news/agents/grok/sweep") == "run_news_scan"
+    # The agents' own door has no user to gate: PULSE checks its key.
+    assert operation_for("GET", "/pulse/v1/news/bot/worklist") is None
+    assert operation_for("POST", "/pulse/v1/news/bot/mcp") is None
     # The mailbox reader: placing a conversation files an interaction; coverage is
     # the Employees master's; a person's own connection is theirs to manage.
     assert operation_for("POST", "/pulse/v1/mail/queue/attach") == "log_interaction"
@@ -191,8 +202,14 @@ def test_a_speech_capture_gets_the_long_upstream_window():
     # Minutes of real work, and abandoning it halfway throws away a scan that was
     # succeeding — the same bargain as a capture, for the same reason.
     assert _timeout_for(s, "/pulse/v1/news/sweep") == 300.0
+    # The agents' reports open every cited link before filing; a batch outlasts 60 s.
+    assert _timeout_for(s, "/pulse/v1/news/bot/mcp") == 300.0
+    assert _timeout_for(s, "/pulse/v1/news/bot/findings") == 300.0
+    assert _timeout_for(s, "/pulse/v1/news/monitor/recheck") == 300.0
     # A generative DocRAG answer waits on the Sarvam chat model.
     assert _timeout_for(s, "/docrag/v1/query") == 300.0
+    # Studio: a reasoning answer, an OCR read, a long recording.
+    assert _timeout_for(s, "/orchestrator/v1/studio/chat") == 300.0
     # Uploads return at once (ingestion is asynchronous) — they keep the short budget.
     assert _timeout_for(s, "/docrag/v1/documents") == 60.0
     # Everything else keeps the short one — including the rest of VocX and of PULSE.

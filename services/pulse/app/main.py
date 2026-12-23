@@ -24,6 +24,7 @@ import asyncio
 import contextlib
 import hashlib
 import hmac
+import json
 import re
 import time
 import uuid
@@ -37,7 +38,7 @@ from evam_backend_core.middleware import RequestContextMiddleware
 from evam_register_client import AsyncRegisterClient
 from evam_register_client.errors import RegisterError
 from fastapi import Depends, FastAPI, Header, Query, Request
-from fastapi.responses import ORJSONResponse
+from fastapi.responses import ORJSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from app import reading_schedule as rsched
@@ -54,8 +55,13 @@ from app.mail.google import GoogleError, GoogleMail, NotConfiguredError
 from app.mail.match import Firm, firm_from_row
 from app.mail.store import MailStore
 from app.matching import WatchEntity, classify_signal, match_entities
+from app.news import agentrun, bot, grokmail, presence
+from app.news import mcp as newsmcp
 from app.news import monitor as mon
+from app.news import reading as rd
 from app.news import schedules as sched
+from app.news.analyst import Analyst
+from app.news.live import LiveChannel
 from app.news.mailer import digest_html, digest_page, send_email
 from app.news.search import NewsSearch
 from app.news.triage import POLICY_THEMES
@@ -119,6 +125,39 @@ def _tenant_client(app: FastAPI, tenant: str) -> AsyncRegisterClient:
             actor="pulse",
         )
     return clients[tenant]
+
+
+def _mirror_info(settings: Settings) -> dict[str, Any] | None:
+    """None on a box that runs its own radar. On a copy: which box it copies and, from
+    the receive step's note, when the copy was taken and applied — None for a time not
+    known (no copy received yet, or the note unreadable), never a made-up one."""
+    of = settings.mirror_of.strip()
+    if not of:
+        return None
+    note: dict[str, Any] = {}
+    try:
+        with open(settings.mirror_file, encoding="utf-8") as fh:
+            loaded = json.load(fh)
+        if isinstance(loaded, dict):
+            note = loaded
+    except (OSError, ValueError):
+        pass
+    return {"of": of,
+            "taken_at": note.get("taken_at") or None,
+            "applied_at": note.get("applied_at") or None,
+            "revision": note.get("revision") or None}
+
+
+def _mirror_refused(settings: Settings, what: str) -> ORJSONResponse | None:
+    """On a copy, work that would search, file, mail or spend is refused with the reason
+    (409), never done a second time beside the box that really runs it."""
+    of = settings.mirror_of.strip()
+    if not of:
+        return None
+    return ORJSONResponse(status_code=409, content={
+        "ok": False, "mirror": True,
+        "message": f"This PRISM is a copy of {of}: {what} runs there, and arrives here "
+                   "with the next copy."})
 
 
 def _require_api_key(settings: Settings, provided: str | None) -> ORJSONResponse | None:
@@ -200,14 +239,46 @@ def create_app() -> FastAPI:
             log.error("pulse_schedule_store_unwritable",
                       extra={"path": settings.schedule_file, "error": why})
         app.state.monitor_store = mon.MonitorStore(settings.monitor_file)
+        app.state.presence = presence.Presence(settings.presence_file)
+        app.state.analyst = Analyst(settings.analyst_config())
         app.state.monitor = mon.Monitor(
             app.state.monitor_store, app.state.search, _monitor_firms, _file_finding,
             settings.monitor_config(), settings.monitor_tenant_list(),
-            rows=_monitor_rows, update=_update_finding)
+            rows=_monitor_rows, update=_update_finding, analyst=app.state.analyst)
+        app.state.monitor.bot_daily_only = settings.bot_daily_only
+        app.state.monitor.bot_quiet_every_days = min(
+            max(1, settings.bot_quiet_every_days), mon.Monitor.DAILY_CATCH_UP_DAYS - 1)
+        app.state.monitor.bot_quiet_weekdays = settings.quiet_weekdays()
+        app.state.monitor.bot_deep_per_night = max(0, settings.bot_deep_per_night)
+        app.state.monitor.bot_deep_every_days = max(1, settings.bot_deep_every_days)
+        log.info("pulse_analyst", extra={
+            "enabled": app.state.analyst.enabled, "model": settings.analyst_model,
+            "daily_usd": settings.analyst_daily_usd,
+            "discover_per_night": settings.analyst_discover_per_night})
+        log.info("pulse_quiet_firms", extra={
+            "every_days": app.state.monitor.bot_quiet_every_days,
+            "weekdays": ",".join(("mon", "tue", "wed", "thu", "fri", "sat", "sun")[d]
+                                 for d in app.state.monitor.bot_quiet_weekdays)})
+        # A copy runs none of its own loops: the box it copies searches, files, reads the
+        # mailboxes and sends the digests, and this one only receives the result.
+        mirror = bool(settings.mirror_of.strip())
+        if mirror:
+            log.warning("pulse_mirror", extra={
+                "of": settings.mirror_of.strip(),
+                "held": [n for n, on in (("monitor", settings.monitor_enabled),
+                                         ("live", settings.live_enabled),
+                                         ("schedules", settings.scheduler_enabled),
+                                         ("mail", settings.mail_enabled),
+                                         ("drive", settings.drive_enabled)) if on]})
         app.state.monitor_task = None
-        if settings.monitor_enabled:
+        if settings.monitor_enabled and not mirror:
             app.state.monitor_task = asyncio.create_task(
                 app.state.monitor.loop(tick_seconds=settings.scheduler_tick_s))
+        # The live channel: feeds and sector searches all day, filed through the monitor.
+        app.state.live = LiveChannel(app.state.monitor, settings.live_config())
+        app.state.live_task = None
+        if settings.monitor_enabled and settings.live_enabled and not mirror:
+            app.state.live_task = asyncio.create_task(app.state.live.loop())
         # The mailbox reader: opt-in per person, read every hour, filed into the Register.
         app.state.mail_store = MailStore(settings.mail_file, settings.mail_token_key)
         app.state.google_mail = GoogleMail(settings.google_client_id, settings.google_client_secret)
@@ -224,12 +295,12 @@ def create_app() -> FastAPI:
             app.state.mail_store, app.state.google_mail, app.state.mail_extractor,
             _mail_firms, _mail_subject, _mail_file, _mail_intel,
             settings.mail_config(), settings.mail_tenant_list(), add_domain=_mail_add_domain,
-            ingest=_ingest_document,
+            ingest=_ingest_document, news=_news_mail,
             links=DriveLinkFetcher(app.state.mail_store, app.state.google_mail, app.state.google_drive,
                                    workspace=app.state.workspace),
             workspace=app.state.workspace)
         app.state.mail_task = None
-        if settings.mail_enabled:
+        if settings.mail_enabled and not mirror:
             app.state.mail_task = asyncio.create_task(
                 app.state.mail_reader.loop(tick_seconds=settings.scheduler_tick_s))
         # The Drive reader: same store, same Google client, its own permission.
@@ -312,11 +383,11 @@ def create_app() -> FastAPI:
         app.state.resort_task = (asyncio.create_task(_resort_found())
                                  if settings.mail_enabled or settings.drive_enabled else None)
         app.state.drive_task = None
-        if settings.drive_enabled:
+        if settings.drive_enabled and not mirror:
             app.state.drive_task = asyncio.create_task(
                 app.state.drive_reader.loop(tick_seconds=settings.scheduler_tick_s))
         app.state.scheduler_task = None
-        if settings.scheduler_enabled:
+        if settings.scheduler_enabled and not mirror:
             app.state.scheduler_task = asyncio.create_task(
                 sched.scheduler_loop(app.state.schedules, _run_one_schedule,
                                      tick_seconds=settings.scheduler_tick_s,
@@ -327,15 +398,18 @@ def create_app() -> FastAPI:
             "email": settings.smtp().ready, "gdelt": not settings.disable_gdelt,
             "schedules": len(app.state.schedules.all()), "store_writable": writable})
         yield
-        for task in (app.state.scheduler_task, app.state.monitor_task, app.state.mail_task,
-                     app.state.drive_task, app.state.resort_task, *app.state.monitor.running.values()):
+        for task in (app.state.scheduler_task, app.state.monitor_task, app.state.live_task,
+                     app.state.mail_task, app.state.drive_task, app.state.resort_task,
+                     *app.state.monitor.running.values()):
             if task is not None:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
         app.state.monitor_store.save()
+        await app.state.live.aclose()
         with contextlib.suppress(Exception):
             app.state.mail_store.save()
+        await app.state.analyst.aclose()
         await app.state.google_mail.aclose()
         await app.state.google_drive.aclose()
         await app.state.workspace.aclose()
@@ -367,6 +441,8 @@ def create_app() -> FastAPI:
     async def scan(request: Request, tenant: str = Depends(tenant_of),
                    x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
         if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        if (denied := _mirror_refused(settings, "a scan that files findings")) is not None:
             return denied
         client = _tenant_client(request.app, tenant)
         watchlist = await _load_watchlist(client, settings.watchlist_max_entities)
@@ -511,9 +587,20 @@ def create_app() -> FastAPI:
                           "people": mon.merge_people(row.get("key_people") or [],
                                                      from_leads.get(str(row["id"]), [])),
                           "city": row.get("city") or "", "cin": row.get("cin") or "",
+                          # Public identity, for the analyst to tell a namesake.
+                          "sector": row.get("sector") or "", "state": row.get("state") or "",
+                          "country": row.get("country") or "",
+                          "website": row.get("website") or "",
                           "group": row.get("promoter_group_code") or "",
+                          # The relationship stage, to order the weekly deep checks
+                          # (clients first). Never handed to an agent.
+                          "lifecycle": row.get("lifecycle") or "",
                           "watch": row.get("news_watch") is not False})
             if len(firms) >= settings.watchlist_max_entities:
+                # Said, not silent: the firms past the limit are not watched at all.
+                log.warning("pulse_watchlist_limit", extra={
+                    "tenant": tenant, "limit": settings.watchlist_max_entities})
+                app.state.watchlist_cut = {tenant: settings.watchlist_max_entities}
                 break
         return firms
 
@@ -561,7 +648,8 @@ def create_app() -> FastAPI:
                 if (row.get("payload") or {}).get("monitor"):
                     rows.append(row)
         return mon.findings_digest(rows, firms, app.state.monitor_store.tenant(tenant),
-                                   dfrom, dto)
+                                   dfrom, dto, bot_on=bool(settings.bot_key)
+                                   and tenant.upper() == settings.bot_tenant.upper())
 
     def _uses_monitor(schedule: dict) -> bool:
         return settings.monitor_enabled and schedule.get("scope") == "all-firms"
@@ -651,6 +739,8 @@ def create_app() -> FastAPI:
         which half of that is a fault.
         """
         if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        if (denied := _mirror_refused(settings, "the all-firms search")) is not None:
             return denied
         t0 = time.time()
         try:
@@ -821,6 +911,8 @@ def create_app() -> FastAPI:
                                                              alias="X-API-Key")) -> Any:
         if (denied := _require_api_key(settings, x_api_key)) is not None:
             return denied
+        if (denied := _mirror_refused(settings, "a digest schedule")) is not None:
+            return denied
         recipients = _recipients(payload.get("recipients"))
         term = (payload.get("q") or "").strip()
         all_firms = (payload.get("scope") or "").strip() == "all-firms"
@@ -860,6 +952,8 @@ def create_app() -> FastAPI:
                               x_api_key: str | None = Header(default=None,
                                                              alias="X-API-Key")) -> Any:
         if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        if (denied := _mirror_refused(settings, "a digest schedule")) is not None:
             return denied
         sid = str(payload.get("id") or "")
         current = request.app.state.schedules.get(sid, tenant)
@@ -923,6 +1017,8 @@ def create_app() -> FastAPI:
                                                               alias="X-API-Key")) -> Any:
         if (denied := _require_api_key(settings, x_api_key)) is not None:
             return denied
+        if (denied := _mirror_refused(settings, "a digest schedule")) is not None:
+            return denied
         schedule = request.app.state.schedules.get(str(payload.get("id") or ""), tenant)
         if schedule is None:
             return ORJSONResponse(status_code=404,
@@ -985,7 +1081,23 @@ def create_app() -> FastAPI:
             return denied
         writable, why = request.app.state.monitor_store.probe()
         return {**request.app.state.monitor.status(tenant),
-                "store_ok": writable, "store_error": why}
+                "store_ok": writable, "store_error": why, "mirror": _mirror_info(settings),
+                # Set when the book outgrew PULSE_WATCHLIST_MAX_ENTITIES: firms past it
+                # are not watched, and the screen says so.
+                "watch_limit": getattr(request.app.state, "watchlist_cut", {}).get(tenant)}
+
+    @app.get("/v1/news/live", tags=["News Radar"],
+             summary="The live channel: feeds read, what was caught and how early")
+    async def live_status(request: Request, tenant: str = Depends(tenant_of),
+                          x_api_key: str | None = Header(default=None,
+                                                         alias="X-API-Key")) -> Any:
+        """Each feed's last read (failed ones named, with the reason), the last cycle's
+        counts, today's totals and the last stories caught — firm names and public
+        headlines only; the findings themselves are read from the Register as the
+        signed-in user."""
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        return {**request.app.state.live.status(tenant), "mirror": _mirror_info(settings)}
 
     @app.post("/v1/news/monitor/recheck", tags=["News Radar"],
               summary="Judge every filed story again by today's rules (namesakes dismissed)")
@@ -996,6 +1108,8 @@ def create_app() -> FastAPI:
         now. A story no longer about its firm is dismissed and a changed colour
         re-graded, each with the reason in its payload. Answers the counts."""
         if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        if (denied := _mirror_refused(settings, "judging the filed stories again")) is not None:
             return denied
         return {"ok": True, **await request.app.state.monitor.recheck(tenant)}
 
@@ -1010,8 +1124,13 @@ def create_app() -> FastAPI:
         every firm 12 months back and pages through IBBI's announcements.
         ``{"scope": "official"}`` checks every firm against the official records'
         history only (minutes, no Google). ``{"scope": "firm", "entity_id": …}``
-        searches one firm and answers within 50 s, or says it is still going."""
+        searches one firm and answers within 50 s, or says it is still going; with
+        ``"deep": true`` the analyst also searches for the firm itself (a minute or
+        two, and about 20 cents — refused plainly when no analyst is set up; the answer's
+        ``search_desk`` says what that search came to, or why it did not run)."""
         if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        if (denied := _mirror_refused(settings, "the monitor's search")) is not None:
             return denied
         monitor: mon.Monitor = request.app.state.monitor
         if payload.get("scope") == "official":
@@ -1024,7 +1143,13 @@ def create_app() -> FastAPI:
                            "(IBBI, SEBI) — a few minutes, no news search."})
         if (payload.get("scope") or "all") == "firm":
             entity_id = str(payload.get("entity_id") or "")
-            task = asyncio.create_task(monitor.scan_firm(tenant, entity_id))
+            deep = bool(payload.get("deep"))
+            if deep and monitor.analyst is None:
+                return ORJSONResponse(status_code=400, content={
+                    "ok": False, "message": "The analyst is not set up on this server "
+                                            "(no key), so it cannot search for a firm."})
+            task = asyncio.create_task(monitor.scan_firm(tenant, entity_id, deep=True)
+                                       if deep else monitor.scan_firm(tenant, entity_id))
             request.app.state.background_runs.add(task)
             task.add_done_callback(request.app.state.background_runs.discard)
             try:
@@ -1037,7 +1162,12 @@ def create_app() -> FastAPI:
             if filed is None:
                 return ORJSONResponse(status_code=404, content={
                     "ok": False, "message": "Not a watched firm of this tenant."})
-            return {"ok": True, "done": True, "filed": filed}
+            answer: dict[str, Any] = {"ok": True, "done": True, "filed": filed}
+            if deep:
+                # What the analyst's own search came to — or why it did not run (its
+                # share of the day's budget spent, the provider down).
+                answer["search_desk"] = monitor.search_desk_note(tenant, entity_id)
+            return answer
         if not monitor.start(tenant, full=True, history=bool(payload.get("history"))):
             return ORJSONResponse(status_code=409, content={
                 "ok": False, "message": "A scan is already running — its progress is "
@@ -1046,6 +1176,539 @@ def create_app() -> FastAPI:
             "ok": True, "started": True,
             "message": "Scanning every firm in the background, paced to what Google "
                        "allows; findings appear as they are filed."})
+
+    # ------------------------------------------------------------------ the Grok app's task
+    @app.get("/v1/news/grok-task", tags=["News Radar"],
+             summary="The prompt for the Grok app's daily scheduled sweep (one part of the book)")
+    async def grok_task(request: Request, part: int = 1, size: int = grokmail.PART_SIZE,
+                        days: int = 2, tenant: str = Depends(tenant_of),
+                        x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+                        ) -> Any:
+        """Paste it into a scheduled task in the Grok app (daily, results by e-mail to a
+        connected mailbox). It names the whole book, so Admin or Management only. It holds
+        public facts only: names, sector, place, CIN, website, promoters — the same the
+        analyst sends. ``days=30`` for a first sweep, then 2."""
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        _, roles = _caller(request)
+        if not _oversees(roles):
+            return ORJSONResponse(status_code=403, content={"error": {
+                "type": "forbidden", "title": "Forbidden",
+                "detail": "The sweep's prompt names every watched firm: Admin or "
+                          "Management only."}})
+        firms = await request.app.state.monitor.watched(tenant)
+        if not firms:
+            return ORJSONResponse(status_code=404, content={"error": {
+                "type": "not_found", "title": "Not Found",
+                "detail": "No watched firm in this tenant."}})
+        text, parts = grokmail.task_prompt(
+            firms, part=part, size=min(max(5, size), 60), days=min(max(1, days), 30))
+        return PlainTextResponse(text, headers={"X-Parts": str(parts)})
+
+    # ------------------------------------------------------------------ the outside agent
+    # Keys of a findings answer kept out of its log line: ``links`` is bulky, and
+    # ``message`` is a name the logging module reserves (it raises, failing the request).
+    unlogged = frozenset({"links", "message", "missing"})
+
+    def _bot_denied(key: str | None) -> ORJSONResponse | None:
+        """The Bot's own door. Off (404, the path is not advertised) without a long
+        enough secret; 401 for a wrong one, compared in constant time. The gateway lets
+        these paths through with no user sign-in; this check is the whole gate."""
+        secret = settings.bot_key.strip()
+        if len(secret) < 32:
+            return ORJSONResponse(status_code=404, content={"error": {
+                "type": "not_found", "title": "Not Found", "detail": "Not Found"}})
+        given = (key or "").strip()
+        # A network proxy that injects the key (Claude's cloud environments) may put
+        # "Bearer " in front of it; the key itself is what is checked.
+        if given[:7].lower() == "bearer ":
+            given = given[7:].strip()
+        if not given or not hmac.compare_digest(given, secret):
+            # Why, without the value: an operator fixing a proxy needs to know whether
+            # the length is wrong or only the characters.
+            log.warning("pulse_bot_refused", extra={
+                "has_key": bool(key), "key_len": len(given), "want_len": len(secret),
+                "had_bearer": (key or "").strip()[:7].lower() == "bearer "})
+            return ORJSONResponse(status_code=401, content={"error": {
+                "type": "unauthorized", "title": "Unauthorized",
+                "detail": "Missing or invalid X-Bot-Key."}})
+        # Checked after the key, so the door says nothing about this box to a stranger.
+        return _mirror_refused(settings, "the search agents' work (send it to that box)")
+
+    def _bot_cfg() -> tuple[int, int]:
+        cfg = settings.analyst_config()
+        return cfg.first_sweep_days, cfg.discover_window_days
+
+    @app.get("/v1/news/bot/skill", tags=["News Radar"], include_in_schema=False)
+    async def bot_skill(x_bot_key: str | None = Header(default=None, alias="X-Bot-Key"),
+                        x_bot_agent: str | None = Header(default=None, alias="X-Bot-Agent"),
+                        ) -> Any:
+        """The search agent's instructions — the analyst's rules and the run contract,
+        served from the code so the Bot's method never drifts from PULSE's."""
+        if (denied := _bot_denied(x_bot_key)) is not None:
+            return denied
+        base = settings.bot_base_url.rstrip("/") or "<PRISM address>/pulse/v1/news/bot"
+        return PlainTextResponse(bot.instructions(base, x_bot_agent))
+
+    @app.get("/v1/news/bot/sweep", tags=["News Radar"], include_in_schema=False)
+    async def bot_sweep(request: Request,
+                        x_bot_key: str | None = Header(default=None, alias="X-Bot-Key"),
+                        x_bot_agent: str | None = Header(default=None, alias="X-Bot-Agent"),
+                        ) -> Any:
+        """Whether the agent has a sweep open, and how far it is. A scheduled batch asks
+        this first and stops at once when there is none, so a schedule that fires every
+        hour costs nothing once the sweep is done — and one refused for the agent's usage
+        limit is simply taken up by the next."""
+        if (denied := _bot_denied(x_bot_key)) is not None:
+            return denied
+        sw = request.app.state.monitor.sweeps(settings.bot_tenant).get(
+            bot.agent_key(x_bot_agent) or "")
+        if not sw or not sw.get("open"):
+            return {"open": False, "deep": bool(sw and sw.get("deep")),
+                    "covered": int((sw or {}).get("covered") or 0),
+                    "total": int((sw or {}).get("total") or 0), "left": 0}
+        total, covered = int(sw.get("total") or 0), int(sw.get("covered") or 0)
+        return {"open": True, "deep": bool(sw.get("deep")), "days": sw.get("days"),
+                "covered": covered, "total": total, "left": max(0, total - covered),
+                "short": len(sw.get("short") or [])}
+
+    @app.get("/v1/news/bot/worklist", tags=["News Radar"], include_in_schema=False)
+    async def bot_worklist(request: Request, limit: int = 10,
+                           x_bot_key: str | None = Header(default=None, alias="X-Bot-Key"),
+                           x_bot_agent: str | None = Header(default=None,
+                                                            alias="X-Bot-Agent"),
+                           ) -> Any:
+        """Tonight's next firms for the agent: public identity, the window to search,
+        the events already known. Empty when everything due today is done."""
+        if (denied := _bot_denied(x_bot_key)) is not None:
+            return denied
+        sweep, least = _bot_cfg()
+        firms = await request.app.state.monitor.bot_worklist(
+            settings.bot_tenant, max(1, min(int(limit), 25)), first_sweep_days=sweep,
+            least_days=least, lease_s=settings.bot_lease_minutes * 60,
+            per_night=settings.bot_firms_per_night, agent=bot.agent_key(x_bot_agent))
+        log.info("pulse_bot_worklist", extra={"firms": len(firms)})
+        return _worklist_answer(request, firms, bot.agent_key(x_bot_agent))
+
+    @app.post("/v1/news/bot/findings", tags=["News Radar"], include_in_schema=False)
+    async def bot_findings(payload: dict, request: Request,
+                           x_bot_key: str | None = Header(default=None, alias="X-Bot-Key"),
+                           x_bot_agent: str | None = Header(default=None,
+                                                            alias="X-Bot-Agent"),
+                           ) -> Any:
+        """The agent's report for one firm. PULSE opens every link itself; what it
+        cannot confirm is held for a person, saying why. Answers what was filed.
+        ``"only_file": true`` files stories from another report without counting the firm
+        as searched."""
+        if (denied := _bot_denied(x_bot_key)) is not None:
+            return denied
+        entity_id = str(payload.get("firm") or "")
+        out = await request.app.state.monitor.bot_findings(
+            settings.bot_tenant, entity_id, payload, await request.app.state.search.http(),
+            source=bot.agent_source(x_bot_agent), agent=bot.agent_key(x_bot_agent),
+            only_file=payload.get("only_file") is True)
+        if out is None:
+            return ORJSONResponse(status_code=404, content={
+                "ok": False, "message": "Not a watched firm — take firms from the worklist."})
+        log.info("pulse_bot_findings", extra={"entity": entity_id, **{
+            k: v for k, v in out.items() if k not in unlogged}})
+        return {"ok": True, **out}
+
+    @app.get("/v1/news/bot/reading", tags=["News Radar"], include_in_schema=False)
+    async def bot_reading(request: Request, limit: int = 10, days: int = 7,
+                          x_bot_key: str | None = Header(default=None, alias="X-Bot-Key"),
+                          x_bot_agent: str | None = Header(default=None,
+                                                           alias="X-Bot-Agent"),
+                          ) -> Any:
+        """Stories PULSE filed unread, for the agent to read: adverse first."""
+        if (denied := _bot_denied(x_bot_key)) is not None:
+            return denied
+        stories = await request.app.state.monitor.reading_queue(
+            settings.bot_tenant, bot.agent_key(x_bot_agent), limit, days=days)
+        log.info("pulse_bot_reading", extra={"stories": len(stories)})
+        return _reading_answer(stories)
+
+    @app.post("/v1/news/bot/readings", tags=["News Radar"], include_in_schema=False)
+    async def bot_readings(payload: dict, request: Request,
+                           x_bot_key: str | None = Header(default=None, alias="X-Bot-Key"),
+                           x_bot_agent: str | None = Header(default=None,
+                                                            alias="X-Bot-Agent"),
+                           ) -> Any:
+        """The agent's verdicts on stories from the reading queue, applied to their rows."""
+        if (denied := _bot_denied(x_bot_key)) is not None:
+            return denied
+        readings, problem_ = _readings_of(payload)
+        if problem_:
+            return ORJSONResponse(status_code=400, content={"ok": False, "message": problem_})
+        out = await request.app.state.monitor.file_readings(
+            settings.bot_tenant, bot.agent_key(x_bot_agent), readings,
+            await request.app.state.search.http())
+        return {"ok": True, **out}
+
+    def _reading_answer(stories: list[dict[str, Any]]) -> dict[str, Any]:
+        if stories:
+            return {"stories": stories, "done": False}
+        return {"stories": [], "done": True,
+                "reason": "Every story filed in the window has been read. Stop reading."}
+
+    def _readings_of(payload: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
+        given = payload.get("readings")
+        readings = [r for r in given if isinstance(r, dict)] if isinstance(given, list) else []
+        if not readings:
+            return [], "Send readings: one per story read, each with its \"story\" id."
+        if len(readings) > rd.READ_MAX:
+            return [], f"At most {rd.READ_MAX} readings a call; send the rest in another."
+        return readings, ""
+
+    # The same three steps as an MCP server: a Grok Bot "custom connector" (Remote HTTPS,
+    # header X-Bot-Key) calls these from the connector service, so a seat without the
+    # Bot's cloud computer can still work the book. Stateless: one JSON answer a POST.
+    def _worklist_answer(request: Request, firms: list[dict[str, Any]],
+                         agent: str) -> dict[str, Any]:
+        """The worklist, and when it is empty, why — so the agent stops, and does not
+        keep asking (each ask spends the seat's weekly usage)."""
+        if firms:
+            return {"firms": firms, "done": False}
+        monitor = request.app.state.monitor
+        night = monitor.bot_night(settings.bot_tenant)
+        last = (monitor.agent_runs(settings.bot_tenant, limit=60) or [])
+        run = next((r for r in last if r["agent"] == agent), None)
+        if run is not None and run.get("ended") == "cap":
+            why = (f"This run's limit of {run['cap']} firms is reached; the rest are "
+                   "searched on the next run. Stop now.")
+        elif night.get("capped"):
+            why = (f"Tonight's allowance of {night['capped']} firms is used; the rest are "
+                   "searched on the next nights. Stop now.")
+        else:
+            why = "Every firm due today has been searched. Stop now."
+        return {"firms": [], "done": True, "reason": why}
+
+    async def _mcp_tool(request: Request, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        monitor = request.app.state.monitor
+        source = bot.agent_source(request.headers.get("X-Bot-Agent"))
+        agent = bot.agent_key(request.headers.get("X-Bot-Agent"))
+        if name == "get_sweep_instructions":
+            return {"instructions": newsmcp.instructions(agent)}
+        if name == "get_next_firms":
+            sweep, least = _bot_cfg()
+            try:
+                limit = max(1, min(int(args.get("limit") or 10), 25))
+            except (TypeError, ValueError):
+                limit = 5
+            firms = await monitor.bot_worklist(
+                settings.bot_tenant, limit, first_sweep_days=sweep, least_days=least,
+                lease_s=settings.bot_lease_minutes * 60,
+                per_night=settings.bot_firms_per_night, agent=agent)
+            log.info("pulse_bot_worklist", extra={"firms": len(firms), "via": "mcp"})
+            return _worklist_answer(request, firms, agent)
+        if name == "file_findings_batch":
+            given = args.get("reports")
+            reports = [r for r in given if isinstance(r, dict)] if isinstance(
+                given, list) else []
+            if not reports:
+                raise newsmcp.ToolError("Send reports: one per firm searched.")
+            if len(reports) > newsmcp.BATCH_MAX:
+                raise newsmcp.ToolError(f"At most {newsmcp.BATCH_MAX} reports a call; "
+                                        "send the rest in another call.")
+            client = await request.app.state.search.http()
+            results: list[dict[str, Any]] = []
+            for r in reports:
+                rid = str(r.get("firm") or "")
+                one = await monitor.bot_findings(settings.bot_tenant, rid, r, client,
+                                                 source=source, agent=agent)
+                if one is None:
+                    results.append({"firm": rid, "ok": False, "error":
+                                    "Not a watched firm: take firms from get_next_firms."})
+                    continue
+                log.info("pulse_bot_findings", extra={"entity": rid, "via": "mcp-batch", **{
+                    k: v for k, v in one.items() if k not in unlogged}})
+                results.append({"firm": rid, "ok": True, **one})
+            return {"ok": all(x["ok"] for x in results), "results": results,
+                    "filed": sum(int(x.get("filed") or 0) for x in results)}
+        if name == "get_stories_to_read":
+            try:
+                limit = max(1, min(int(args.get("limit") or 10), rd.READ_MAX))
+                days = int(args.get("days") or rd.READ_DAYS)
+            except (TypeError, ValueError):
+                limit, days = 10, rd.READ_DAYS
+            stories = await monitor.reading_queue(settings.bot_tenant, agent, limit,
+                                                  days=days)
+            log.info("pulse_bot_reading", extra={"stories": len(stories), "via": "mcp"})
+            return _reading_answer(stories)
+        if name == "file_readings":
+            readings, problem_ = _readings_of(args)
+            if problem_:
+                raise newsmcp.ToolError(problem_)
+            return {"ok": True, **await monitor.file_readings(
+                settings.bot_tenant, agent, readings, await request.app.state.search.http())}
+        entity_id = str(args.get("firm") or "")
+        out = await monitor.bot_findings(settings.bot_tenant, entity_id, args,
+                                         await request.app.state.search.http(),
+                                         source=source, agent=agent)
+        if out is None:
+            raise newsmcp.ToolError("Not a watched firm: take firms from get_next_firms.")
+        log.info("pulse_bot_findings", extra={"entity": entity_id, "via": "mcp", **{
+            k: v for k, v in out.items() if k not in unlogged}})
+        return {"ok": True, **out}
+
+    # ------------------------------------------- one firm's digital presence, on request
+    def _research_denied(request: Request, key: str | None) -> ORJSONResponse | None:
+        """For the orchestrator only: a run costs part of the Claude plan, so research is
+        started by a CAM or an IRG report, never from a signed-in browser."""
+        if (denied := _require_api_key(settings, key)) is not None:
+            return denied
+        if request.headers.get("X-User-Email") or request.headers.get("X-Internal-Context"):
+            return ORJSONResponse(status_code=403, content={
+                "ok": False, "message": "Research is started by a CAM or an IRG report."})
+        return None
+
+    @app.post("/v1/research/requests", tags=["News Radar"], include_in_schema=False)
+    async def research_ask(payload: dict, request: Request, tenant: str = Depends(tenant_of),
+                           x_api_key: str | None = Header(default=None,
+                                                          alias="X-API-Key")) -> Any:
+        """One firm's digital presence for a report being written: the recent dossier, the
+        run in progress, or a new run. ``{"entity_id", "name", …, "max_age_days"}``."""
+        if (denied := _research_denied(request, x_api_key)) is not None:
+            return denied
+        if len(settings.bot_key.strip()) < 32 and not settings.mirror_of.strip():
+            return ORJSONResponse(status_code=503, content={
+                "ok": False, "message": "The research agent's door is off (PULSE_BOT_KEY)."})
+        if tenant.upper() != settings.bot_tenant.upper():
+            return ORJSONResponse(status_code=403, content={
+                "ok": False, "message": "The search agents work for another tenant."})
+        eid = str(payload.get("entity_id") or "").strip()
+        if not eid or not str(payload.get("name") or payload.get("legal_name") or "").strip():
+            return ORJSONResponse(status_code=422, content={
+                "ok": False, "message": "Send entity_id and the firm's name."})
+        try:
+            age = max(0, min(int(payload.get("max_age_days", 14)), 90))
+        except (TypeError, ValueError):
+            age = 14
+        client = await request.app.state.search.http()
+
+        async def start(text: str) -> None:
+            if settings.mirror_of.strip():
+                # A copy answers with the dossier its source already made (it came over
+                # with the copy); it never starts a run of its own, and says so.
+                raise RuntimeError(f"research runs on {settings.mirror_of.strip()}, and this "
+                                   "PRISM is a copy of it: a dossier made there arrives "
+                                   "here with the next copy")
+            await agentrun.start(client, settings.claude_research_fire_url,
+                                 settings.claude_research_fire_token, text,
+                                 "PULSE_CLAUDE_RESEARCH_FIRE")
+
+        # Read without opening a record: a firm the news watch does not follow stays out of it.
+        known = request.app.state.monitor_store.tenant(settings.bot_tenant)["firms"].get(eid)
+        card = (known or {}).get("card")
+        out = await request.app.state.presence.ask(
+            settings.bot_tenant, {**payload, "entity_id": eid}, card, max_age_days=age,
+            per_day=settings.claude_research_per_day, start=start)
+        log.info("pulse_research_asked", extra={"entity": eid, "state": out["state"],
+                                                "started": out["started"], "why": out["why"]})
+        return out
+
+    @app.get("/v1/research/requests/{rid}", tags=["News Radar"], include_in_schema=False)
+    async def research_view(rid: str, request: Request, tenant: str = Depends(tenant_of),
+                            x_api_key: str | None = Header(default=None,
+                                                           alias="X-API-Key")) -> Any:
+        if (denied := _research_denied(request, x_api_key)) is not None:
+            return denied
+        out = (request.app.state.presence.view(rid, settings.bot_tenant)
+               if tenant.upper() == settings.bot_tenant.upper() else None)
+        return out or ORJSONResponse(status_code=404, content={
+            "ok": False, "message": "No such research request."})
+
+    @app.get("/v1/news/bot/research/skill", tags=["News Radar"], include_in_schema=False)
+    async def bot_research_skill(x_bot_key: str | None = Header(
+            default=None, alias="X-Bot-Key")) -> Any:
+        if (denied := _bot_denied(x_bot_key)) is not None:
+            return denied
+        base = settings.bot_base_url.rstrip("/") or "<PRISM address>/pulse/v1/news/bot"
+        return PlainTextResponse(presence.instructions(base))
+
+    @app.get("/v1/news/bot/research/next", tags=["News Radar"], include_in_schema=False)
+    async def bot_research_next(request: Request,
+                                rid: str = Query(default="", alias="request"),
+                                x_bot_key: str | None = Header(
+                                    default=None, alias="X-Bot-Key")) -> Any:
+        """The firm a report is waiting on: its public identity and what to look for."""
+        if (denied := _bot_denied(x_bot_key)) is not None:
+            return denied
+        row = request.app.state.presence.take(settings.bot_tenant, rid.strip())
+        if row is None:
+            return {"done": True, "reason": "No research request is waiting. Stop now."}
+        log.info("pulse_research_taken", extra={"request": row["request"]})
+        return {"done": False, **row}
+
+    @app.post("/v1/news/bot/research/findings", tags=["News Radar"], include_in_schema=False)
+    async def bot_research_findings(payload: dict, request: Request,
+                                    x_bot_key: str | None = Header(
+                                        default=None, alias="X-Bot-Key")) -> Any:
+        """Part of a dossier. PULSE opens every page and says what it could confirm."""
+        if (denied := _bot_denied(x_bot_key)) is not None:
+            return denied
+        out = await request.app.state.presence.report(
+            settings.bot_tenant, payload, await request.app.state.search.http())
+        if out is None:
+            return ORJSONResponse(status_code=404, content={
+                "ok": False, "message": "Not a request being worked: it is finished, has "
+                                        "lapsed, or was never handed out. Stop now."})
+        log.info("pulse_research_findings", extra={
+            "request": str(payload.get("request"))[:40], "kept": out["kept"],
+            "total": out["total"], "refused": len(out["refused"]), "finished": out["done"]})
+        return {"ok": True, **out}
+
+    # ------------------------------------------------------- the agents, from the screen
+    @app.get("/v1/news/agents", tags=["News Radar"],
+             summary="The search agents' runs, and whether Claude can be started here")
+    async def agents_status(request: Request, tenant: str = Depends(tenant_of),
+                            x_api_key: str | None = Header(default=None,
+                                                           alias="X-API-Key")) -> Any:
+        """Every agent run newest first — firms, the searches and pages the agent says
+        it used, minutes, and what was filed — and whether the Run button works.
+        Claude's service gives no token count per run; the answer says so rather than
+        showing a number it does not have."""
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        ok, why = agentrun.ready(settings.claude_fire_url, settings.claude_fire_token)
+        mine = tenant.upper() == settings.bot_tenant.upper()
+        copy = _mirror_info(settings)
+        if copy is not None:
+            ok, why = False, f"This PRISM is a copy of {copy['of']}; the agents run there."
+        return {"mirror": copy,
+                "claude": {"can_start": ok and mine, "why": why if mine else
+                           "The search agents work for another tenant.",
+                           "firms_per_run": settings.claude_run_firms},
+                "runs": request.app.state.monitor.agent_runs(tenant) if mine else [],
+                "sweeps": request.app.state.monitor.sweeps(tenant) if mine else {},
+                "tokens": ("Claude does not report tokens per run. Plan usage: "
+                           "https://claude.ai/settings/usage")}
+
+    @app.post("/v1/news/agents/claude/run", tags=["News Radar"],
+              summary="Start the Claude search agent now (Admin or Management)")
+    async def agents_claude_run(payload: dict, request: Request,
+                                tenant: str = Depends(tenant_of),
+                                x_api_key: str | None = Header(default=None,
+                                                               alias="X-API-Key")) -> Any:
+        """``{"firms": n}`` (optional, at most the server's limit). Refused while a
+        Claude run is working, so a second press cannot double the spend."""
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        if (denied := _mirror_refused(settings, "a search agent's run")) is not None:
+            return denied
+        email, roles = _caller(request)
+        if not _oversees(roles):
+            return ORJSONResponse(status_code=403, content={
+                "ok": False, "message": "Admin or Management only."})
+        if tenant.upper() != settings.bot_tenant.upper():
+            return ORJSONResponse(status_code=403, content={
+                "ok": False, "message": "The search agents work for another tenant."})
+        ok, why = agentrun.ready(settings.claude_fire_url, settings.claude_fire_token)
+        if not ok:
+            return ORJSONResponse(status_code=503, content={"ok": False, "message": why})
+        monitor: mon.Monitor = request.app.state.monitor
+        live = monitor.agent_run(tenant, "claude", open_one=False)
+        if live is not None:
+            return ORJSONResponse(status_code=409, content={
+                "ok": False, "message": "A Claude run is already working "
+                f"({live['reported']} firms reported so far).", "run": live})
+        try:
+            cap = int(payload.get("firms") or settings.claude_run_firms)
+        except (TypeError, ValueError):
+            cap = settings.claude_run_firms
+        cap = max(1, min(cap, settings.claude_run_firms))
+        try:
+            started = await agentrun.fire(await request.app.state.search.http(),
+                                          settings.claude_fire_url,
+                                          settings.claude_fire_token, cap)
+        except agentrun.FireError as exc:
+            log.warning("pulse_claude_run_refused", extra={"why": str(exc)})
+            return ORJSONResponse(status_code=502, content={"ok": False,
+                                                            "message": str(exc)})
+        run = monitor.start_agent_run(tenant, "claude", by=email or "screen", cap=cap,
+                                      session_url=started["session_url"])
+        log.info("pulse_claude_run_started", extra={"cap": cap})
+        return ORJSONResponse(status_code=202, content={
+            "ok": True, "run": run,
+            "message": f"Claude is starting: up to {cap} firms. It shows here as it "
+                       "reports."})
+
+    @app.post("/v1/news/agents/{agent}/sweep", tags=["News Radar"],
+              summary="Sweep every firm again over the last N days (Admin or Management)")
+    async def agents_sweep(agent: str, payload: dict, request: Request,
+                           tenant: str = Depends(tenant_of),
+                           x_api_key: str | None = Header(default=None,
+                                                          alias="X-API-Key")) -> Any:
+        """``{"days": n, "deep": bool}`` (default 30, at most 90). Every watched firm is
+        handed to the agent once more at full depth over that window — or, ``deep``, at
+        the deep depth, covered only when the deep check passes — by its scheduled runs
+        and any started from the screen, until all are covered. Opening a sweep spends
+        nothing by itself; replacing an open one starts it over."""
+        if (denied := _require_api_key(settings, x_api_key)) is not None:
+            return denied
+        if (denied := _mirror_refused(settings, "a search agents' sweep")) is not None:
+            return denied
+        email, roles = _caller(request)
+        if not _oversees(roles):
+            return ORJSONResponse(status_code=403, content={
+                "ok": False, "message": "Admin or Management only."})
+        if agent not in ("claude", "grok"):
+            return ORJSONResponse(status_code=404, content={
+                "ok": False, "message": "No such search agent."})
+        if tenant.upper() != settings.bot_tenant.upper():
+            return ORJSONResponse(status_code=403, content={
+                "ok": False, "message": "The search agents work for another tenant."})
+        try:
+            days = int(payload.get("days") or 30)
+        except (TypeError, ValueError):
+            days = 30
+        deep = payload.get("deep") is True
+        sweep = await request.app.state.monitor.start_sweep(tenant, agent, days,
+                                                            by=email or "screen", deep=deep)
+        log.info("pulse_agent_sweep_opened", extra={"agent": agent, "days": sweep["days"],
+                                                     "firms": sweep["total"], "deep": deep})
+        return ORJSONResponse(status_code=201, content={
+            "ok": True, "sweep": {k: v for k, v in sweep.items()
+                                  if k not in ("done", "tries")},
+            "message": f"{'Deep sweep' if deep else 'Sweep'} open: {sweep['total']} firms over the last "
+                       f"{sweep['days']} days, worked through by the agent's runs."})
+
+    @app.post("/v1/news/bot/mcp", tags=["News Radar"], include_in_schema=False)
+    async def bot_mcp(request: Request,
+                      x_bot_key: str | None = Header(default=None, alias="X-Bot-Key"),
+                      ) -> Any:
+        if (denied := _bot_denied(x_bot_key)) is not None:
+            return denied
+        try:
+            body = await request.json()
+        except ValueError:
+            return ORJSONResponse(status_code=400, content={
+                "jsonrpc": "2.0", "id": None,
+                "error": {"code": -32700, "message": "Parse error"}})
+
+        async def call(name: str, args: dict[str, Any]) -> dict[str, Any]:
+            return await _mcp_tool(request, name, args)
+
+        if isinstance(body, list):          # a batch (older clients): answer each request
+            # Twenty at most: each call can open fifteen links, and the door is one lane.
+            # A longer batch is refused whole, with the reason, rather than half-done.
+            if len(body) > 20:
+                return ORJSONResponse(status_code=413, content={
+                    "jsonrpc": "2.0", "id": None, "error": {
+                        "code": -32600,
+                        "message": f"A batch of {len(body)} calls; send at most 20 at a time."}})
+            answers = [a for a in [await newsmcp.handle(m, call) for m in body] if a]
+            return ORJSONResponse(answers) if answers else Response(status_code=202)
+        answer = await newsmcp.handle(body, call)
+        return ORJSONResponse(answer) if answer is not None else Response(status_code=202)
+
+    @app.api_route("/v1/news/bot/mcp", methods=["GET", "DELETE"], include_in_schema=False)
+    async def bot_mcp_other(x_bot_key: str | None = Header(default=None,
+                                                           alias="X-Bot-Key")) -> Any:
+        """No event stream and no session to end: the protocol's answer is 405."""
+        if (denied := _bot_denied(x_bot_key)) is not None:
+            return denied
+        return Response(status_code=405, headers={"Allow": "POST"})
 
     # ------------------------------------------------------------------ the mailbox reader
     async def _mail_firms(tenant: str) -> list[Firm]:
@@ -1094,6 +1757,12 @@ def create_app() -> FastAPI:
                                                       "error": f"{type(exc).__name__}: {exc}"[:300]})
         return await _tenant_client(app, tenant).ingest_document(
             entity_id, content, filename, content_type=mime, **fields)
+
+    async def _news_mail(tenant: str, message_id: str, sender: str,
+                         text: str) -> dict[str, Any] | None:
+        """The Grok app's e-mailed sweep, found by the mail reader: to the news monitor."""
+        return await app.state.monitor.grok_mail(tenant, message_id, sender, text,
+                                                 await app.state.search.http())
 
     async def _mail_intel(tenant: str, key: str, row: dict[str, Any]) -> Any:
         return await _tenant_client(app, tenant).create("external-intelligence", row, idempotency_key=key)
@@ -1247,7 +1916,12 @@ def create_app() -> FastAPI:
         reader: mailr.MailReader = request.app.state.mail_reader
         key = str(payload.get("key") or "")
         entry = reader.store.queue(tenant).get(key)
-        if entry is not None and entry.get("mailbox") != email and not _oversees(roles):
+        # Only a conversation actually waiting can be dropped: an id that is not queued
+        # could otherwise be ignored for everyone, by anyone, with no way back.
+        if entry is None:
+            return ORJSONResponse(status_code=404, content={
+                "ok": False, "message": "No such conversation is waiting."})
+        if entry.get("mailbox") != email and not _oversees(roles):
             return ORJSONResponse(status_code=403, content={
                 "ok": False, "message": "Not your mailbox's conversation."})
         return {"ok": True, "ignored": reader.ignore(tenant, key)}
@@ -1813,7 +2487,10 @@ def create_app() -> FastAPI:
         dr: driver.DriveReader = request.app.state.drive_reader
         fid = str(payload.get("folder_id") or "")
         entry = dr._sec(tenant, "drive_queue").get(fid)  # noqa: SLF001
-        if entry is not None and entry.get("owner") != email and not _oversees(roles):
+        if entry is None:      # the same rule as the mailbox: only a queued folder
+            return ORJSONResponse(status_code=404, content={
+                "ok": False, "message": "No such folder is waiting."})
+        if entry.get("owner") != email and not _oversees(roles):
             return ORJSONResponse(status_code=403, content={"ok": False, "message": "Not your folder."})
         return {"ok": True, "ignored": dr.ignore_folder(tenant, fid)}
 
@@ -1880,7 +2557,8 @@ def create_app() -> FastAPI:
             return denied
         _, roles = _caller(request)
         if not _oversees(roles):
-            return ORJSONResponse(status_code=403, content={"ok": False, "message": "Admin or Management only."})
+            return ORJSONResponse(status_code=403, content={
+                "ok": False, "message": "Admin or Management only."})
         dr: driver.DriveReader = request.app.state.drive_reader
         return {"items": dr.coverage(tenant), "enabled": settings.drive_enabled,
                 "configured": dr.google.configured, "queue": len(dr.queue(tenant))}

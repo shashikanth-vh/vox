@@ -58,6 +58,9 @@ const VIEW_ROWS: Record<string, Access[]> = {
   audit:    [F, N, N, N, N, N, N, N, N, N, N, N],
   activity: [F, N, N, N, N, N, N, N, N, N, N, N],
   tools:    [F, R, R, R, R, R, R, R, R, R, R, R],
+  // Studio — the chat bench over Sarvam's APIs: Admin only (the orchestrator enforces
+  // the same from the signed context, and the tab also needs the deployment's opt-in).
+  studio:   [F, N, N, N, N, N, N, N, N, N, N, N],
 };
 
 export const VIEW_ACCESS: Record<string, Record<Role, Access>> = Object.fromEntries(
@@ -139,7 +142,7 @@ export type Op =
   | 'deleteRow' | 'requestStageChange' | 'approveRequest'
   | 'exportCsv' | 'backupRestore' | 'newsScan'
   | 'lmsOperate' | 'lmsAuthorize'
-  | 'workProspect' | 'manageProspects';
+  | 'workProspect' | 'manageProspects' | 'editIntel';
 
 const ALL: Role[] = [...ROLES];
 
@@ -181,6 +184,12 @@ const OPS: Record<Op, Role[]> = {
   workProspect:       ['Admin', 'Management', 'BD Head', 'BDRM', 'Credit Head',
                        'Deal Analyst', 'Syn Head', 'Syn RM', 'AM Head', 'AM RM'],
   manageProspects:    ['Admin', 'Management'],
+  // Shared triage of a news finding ("Seen", "Not relevant"): the Register gates both on
+  // its edit_intel operation (evam_backend_core.rbac OPERATIONS), so this is that row.
+  // The credit pair read the radar but may not mark it; the RM roles hold it SCOPED,
+  // so the Register can still refuse them on a firm they do not cover.
+  editIntel:          ['Admin', 'Management', 'BD Head', 'BDRM', 'Syn Head', 'Syn RM',
+                       'AM Head', 'AM RM'],
   lmsOperate:         ['Admin', 'Management', 'Credit Head', 'Deal Analyst', 'LMS Operator', 'LMS Management'],
   // v3.8: booking approval is the SERVICING desk's check — the credit desk records
   // the attestation but never settles it (Admin/Management keep the override).

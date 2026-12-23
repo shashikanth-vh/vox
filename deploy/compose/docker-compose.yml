@@ -462,12 +462,84 @@ services:
       # the all-firms digest reading them. Its memory lives on the same volume.
       PULSE_MONITOR_ENABLED: "${PULSE_MONITOR_ENABLED:-true}"
       PULSE_MONITOR_FILE: "/data/pulse/monitor.json"
+      # A copy of another PRISM (the test box receiving production): the name of the box
+      # it copies. Set, this PULSE runs none of its loops and refuses work with the
+      # reason; the copy itself arrives with `prism-deploy.sh mirror-receive`.
+      PULSE_MIRROR_OF: "${PULSE_MIRROR_OF:-}"
+      PULSE_MIRROR_FILE: "/data/pulse/mirror.json"
+      # Past this many companies the rest are not watched (and the screen says so).
+      PULSE_WATCHLIST_MAX_ENTITIES: "${PULSE_WATCHLIST_MAX_ENTITIES:-2000}"
       PULSE_MONITOR_GOOGLE_PER_HOUR: "${PULSE_MONITOR_GOOGLE_PER_HOUR:-300}"
       PULSE_MONITOR_HOURS: "${PULSE_MONITOR_HOURS:-0-6}"
       PULSE_MONITOR_REFRESH_HOURS: "${PULSE_MONITOR_REFRESH_HOURS:-20}"
       PULSE_OFFICIAL_SEBI: "${PULSE_OFFICIAL_SEBI:-true}"
       PULSE_OFFICIAL_IBBI: "${PULSE_OFFICIAL_IBBI:-true}"
       PULSE_OFFICIAL_NSE: "${PULSE_OFFICIAL_NSE:-true}"
+      PULSE_OFFICIAL_RATINGS: "${PULSE_OFFICIAL_RATINGS:-true}"
+      PULSE_OFFICIAL_NCLT: "${PULSE_OFFICIAL_NCLT:-true}"
+      # The analyst (app/news/analyst.py): a model that opens each new story before it is
+      # filed — namesake or not, whose event it is, what stage — and, for a few firms a
+      # night, searches for what the headline search does not find. Off until a key is
+      # set in deploy/compose/.env (PULSE_GROK_API_KEY, or GROK_API_KEY). Only a firm's
+      # public identity and the public story are sent. DAILY_USD caps the day's spend;
+      # DISCOVER_PER_NIGHT = firms it searches for itself (0 = it only reads).
+      PULSE_GROK_API_KEY: "${PULSE_GROK_API_KEY:-${GROK_API_KEY:-}}"
+      PULSE_ANALYST_MODEL: "${PULSE_ANALYST_MODEL:-grok-4.7}"
+      PULSE_ANALYST_DAILY_USD: "${PULSE_ANALYST_DAILY_USD:-1}"
+      PULSE_ANALYST_ADVERSE_ONLY: "${PULSE_ANALYST_ADVERSE_ONLY:-true}"
+      PULSE_ANALYST_DISCOVER_PER_NIGHT: "${PULSE_ANALYST_DISCOVER_PER_NIGHT:-0}"
+      PULSE_ANALYST_DISCOVER_WINDOW_DAYS: "${PULSE_ANALYST_DISCOVER_WINDOW_DAYS:-2}"
+      PULSE_ANALYST_FIRST_SWEEP_DAYS: "${PULSE_ANALYST_FIRST_SWEEP_DAYS:-30}"
+      PULSE_ANALYST_DISCOVER_DESKS: "${PULSE_ANALYST_DISCOVER_DESKS:-news,ratings,filings}"
+      PULSE_ANALYST_EFFORT: "${PULSE_ANALYST_EFFORT:-low}"
+      PULSE_ANALYST_READ_TOOL_CALLS: "${PULSE_ANALYST_READ_TOOL_CALLS:-6}"
+      PULSE_ANALYST_DISCOVER_TOOL_CALLS: "${PULSE_ANALYST_DISCOVER_TOOL_CALLS:-14}"
+      PULSE_ANALYST_X_SEARCH: "${PULSE_ANALYST_X_SEARCH:-true}"
+      PULSE_GROK_BASE_URL: "${PULSE_GROK_BASE_URL:-https://api.x.ai/v1}"
+      # The live channel: ~50 publishers' feeds and a few sector-wide searches read every
+      # PULSE_LIVE_EVERY_S, all day; a story naming a watched firm is filed within
+      # minutes and handed to the search agents as a lead. Official records hourly.
+      PULSE_LIVE_ENABLED: "${PULSE_LIVE_ENABLED:-true}"
+      PULSE_LIVE_EVERY_S: "${PULSE_LIVE_EVERY_S:-300}"
+      PULSE_LIVE_GOOGLE_PER_CYCLE: "${PULSE_LIVE_GOOGLE_PER_CYCLE:-4}"
+      PULSE_LIVE_OFFICIAL_EVERY_S: "${PULSE_LIVE_OFFICIAL_EVERY_S:-3600}"
+      PULSE_LIVE_MAX_AGE_DAYS: "${PULSE_LIVE_MAX_AGE_DAYS:-3}"
+      PULSE_LIVE_EXTRA_FEEDS: "${PULSE_LIVE_EXTRA_FEEDS:-}"
+      # The outside search agent (a Grok Bot routine on a monthly seat) instead of the
+      # paid API search: it reaches /pulse/v1/news/bot/* with this secret as X-Bot-Key.
+      # Blank = off. Set PULSE_ANALYST_DISCOVER_PER_NIGHT=0 when the Bot searches.
+      PULSE_BOT_KEY: "${PULSE_BOT_KEY:-}"
+      PULSE_BOT_TENANT: "${PULSE_BOT_TENANT:-EVAM}"
+      PULSE_BOT_BASE_URL: "${PULSE_BOT_BASE_URL:-}"
+      # How long a firm handed to an agent stays its own before it can be handed again.
+      PULSE_BOT_LEASE_MINUTES: "${PULSE_BOT_LEASE_MINUTES:-180}"
+      # Every firm every day: 0 = no cap. A number is an emergency brake (weekly pool dry).
+      PULSE_BOT_FIRMS_PER_NIGHT: "${PULSE_BOT_FIRMS_PER_NIGHT:-0}"
+      # Every firm, every day, at the short depth (a search or two over the last day).
+      PULSE_BOT_DAILY_ONLY: "${PULSE_BOT_DAILY_ONLY:-true}"
+      # A firm with no adverse news in 3 months, no lead, not a client: 1 = every night,
+      # 2 = every second night (half of them each night, no day skipped).
+      PULSE_BOT_QUIET_EVERY_DAYS: "${PULSE_BOT_QUIET_EVERY_DAYS:-1}"
+      # Or once a week, on the last nights of the plan's usage week, e.g. "sun,mon".
+      PULSE_BOT_QUIET_WEEKDAYS: "${PULSE_BOT_QUIET_WEEKDAYS:-}"
+      # The weekly deep check: firms a night, and how often a client is checked deeply.
+      PULSE_BOT_DEEP_PER_NIGHT: "${PULSE_BOT_DEEP_PER_NIGHT:-15}"
+      PULSE_BOT_DEEP_EVERY_DAYS: "${PULSE_BOT_DEEP_EVERY_DAYS:-7}"
+      # News Radar's "Run Claude now": the Claude Code scheduled task's API trigger
+      # (claude.ai/code/routines → task → Trigger → API). Blank = no button. A run from
+      # the screen searches at most PULSE_CLAUDE_RUN_FIRMS firms; PULSE enforces it.
+      PULSE_CLAUDE_FIRE_URL: "${PULSE_CLAUDE_FIRE_URL:-}"
+      PULSE_CLAUDE_FIRE_TOKEN: "${PULSE_CLAUDE_FIRE_TOKEN:-}"
+      PULSE_CLAUDE_RUN_FIRMS: "${PULSE_CLAUDE_RUN_FIRMS:-50}"
+      # Digital presence research for a CAM or an IRG report: the second scheduled task's
+      # API trigger, made the same way, and the most runs a day (0 = no limit).
+      PULSE_CLAUDE_RESEARCH_FIRE_URL: "${PULSE_CLAUDE_RESEARCH_FIRE_URL:-}"
+      PULSE_CLAUDE_RESEARCH_FIRE_TOKEN: "${PULSE_CLAUDE_RESEARCH_FIRE_TOKEN:-}"
+      PULSE_CLAUDE_RESEARCH_PER_DAY: "${PULSE_CLAUDE_RESEARCH_PER_DAY:-20}"
+      PULSE_PRESENCE_FILE: "/data/pulse/presence.json"
+      # The Grok app's scheduled sweep, e-mailed to a connected mailbox: only mail from
+      # these domains (or the internal ones, a forward) is read as a sweep.
+      PULSE_GROK_MAIL_SENDERS: "${PULSE_GROK_MAIL_SENDERS:-x.ai,grok.com}"
       # The mailbox reader (opt-in per person): a person connects their work mailbox
       # once; it is read every hour and each conversation with a company becomes an
       # interaction on that company's timeline. The Google OAuth client is the login
@@ -502,6 +574,9 @@ services:
       PULSE_DRIVE_MAX_FILES_PER_RUN: "${PULSE_DRIVE_MAX_FILES_PER_RUN:-300}"
       PULSE_GOOGLE_PICKER_KEY: "${GOOGLE_PICKER_API_KEY:-}"
       PULSE_GOOGLE_PROJECT_NUMBER: "${GOOGLE_PROJECT_NUMBER:-}"
+      PULSE_DRIVE_MAX_DEPTH: "${PULSE_DRIVE_MAX_DEPTH:-5}"
+      PULSE_DRIVE_MIN_CONFIDENCE: "${PULSE_DRIVE_MIN_CONFIDENCE:-0.75}"
+      PULSE_MAIL_ATTACHMENT_BACKFILL_THREADS: "${PULSE_MAIL_ATTACHMENT_BACKFILL_THREADS:-300}"
     volumes:
       - pulsedata:/data/pulse
       # Google Workspace (admin-chosen mailboxes and Drives): the service account's key
@@ -829,8 +904,11 @@ services:
     command: ["python", "-m", "app.api"]
     # The CAM's fact sheets (extracted client figures, as DocRAG's cache holds text):
     # derived, rebuilt by the next draft if lost — not backed up.
+    # Studio's chats and their versions (app.studio_store): the Admins' own work — backed
+    # up nightly by filebackup.
     volumes:
       - camcache:/data/cam-cache
+      - studiodata:/data/studio
     depends_on:
       - temporal
       - workflows
@@ -876,6 +954,37 @@ services:
       WORKFLOWS_SARVAM_BASE_URL: "${WORKFLOWS_SARVAM_BASE_URL:-https://api.sarvam.ai/v2}"
       WORKFLOWS_SARVAM_MAX_TOKENS: "${WORKFLOWS_SARVAM_MAX_TOKENS:-32000}"
       WORKFLOWS_SARVAM_REASONING_EFFORT: "${WORKFLOWS_SARVAM_REASONING_EFFORT-high}"
+      # Studio — the Admin-only chat bench over Sarvam's APIs (GLM + Sarvam models,
+      # translation, speech, document reading, token usage). Off unless the box opts in
+      # (cipher-test: WORKFLOWS_STUDIO_ENABLED=true in .env). Uses the Sarvam key above.
+      WORKFLOWS_STUDIO_ENABLED: "${WORKFLOWS_STUDIO_ENABLED:-false}"
+      # Studio → CAM: the largest single upload (MB); the edge caps a request at 64 MB.
+      WORKFLOWS_STUDIO_CAM_MAX_FILE_MB: "${WORKFLOWS_STUDIO_CAM_MAX_FILE_MB:-45}"
+      # Studio chats kept on the server with versions (the studiodata volume, backed up).
+      WORKFLOWS_STUDIO_DATA_DIR: /data/studio
+      # Studio's public-record agents (GST, EPFO, EPR, courts, CERSAI, customers, news,
+      # industry). Off unless the box opts in, on top of Studio. The web search behind the
+      # automatic checks: "brave" (+ key) or "searxng" (+ URL); empty = those checks are
+      # handed to a person with the searches written out. A captcha/fee portal always is.
+      WORKFLOWS_PUBLIC_RECORD_ENABLED: "${WORKFLOWS_PUBLIC_RECORD_ENABLED:-false}"
+      WORKFLOWS_PUBLIC_RECORD_SEARCH_KIND: "${WORKFLOWS_PUBLIC_RECORD_SEARCH_KIND:-}"
+      WORKFLOWS_PUBLIC_RECORD_SEARCH_URL: "${WORKFLOWS_PUBLIC_RECORD_SEARCH_URL:-}"
+      WORKFLOWS_PUBLIC_RECORD_SEARCH_API_KEY: "${WORKFLOWS_PUBLIC_RECORD_SEARCH_API_KEY:-}"
+      WORKFLOWS_PUBLIC_RECORD_NOTIFY_EMAIL: "${WORKFLOWS_PUBLIC_RECORD_NOTIFY_EMAIL:-false}"
+      # How far an agent may explore for one question (model turns; 0 = read the
+      # standard pages once, no exploring), and how many leads a run may follow up.
+      WORKFLOWS_PUBLIC_RECORD_EXPLORE_STEPS: "${WORKFLOWS_PUBLIC_RECORD_EXPLORE_STEPS:-8}"
+      WORKFLOWS_PUBLIC_RECORD_LEADS: "${WORKFLOWS_PUBLIC_RECORD_LEADS:-3}"
+      # Governance: tokens one run may spend, runs one Admin may start in an hour, and
+      # sources switched off (comma list of hosts — refused on every fetch at once).
+      WORKFLOWS_PUBLIC_RECORD_RUN_MAX_TOKENS: "${WORKFLOWS_PUBLIC_RECORD_RUN_MAX_TOKENS:-600000}"
+      WORKFLOWS_PUBLIC_RECORD_RUNS_PER_HOUR: "${WORKFLOWS_PUBLIC_RECORD_RUNS_PER_HOUR:-12}"
+      WORKFLOWS_PUBLIC_RECORD_BLOCKED_HOSTS: "${WORKFLOWS_PUBLIC_RECORD_BLOCKED_HOSTS:-}"
+      # A CAM or an IRG report has the firm's digital presence researched through PULSE
+      # while the documents are read, waits at most this long, and reuses a recent dossier.
+      WORKFLOWS_DIGITAL_PRESENCE_ENABLED: "${WORKFLOWS_DIGITAL_PRESENCE_ENABLED:-false}"
+      WORKFLOWS_DIGITAL_PRESENCE_WAIT_S: "${WORKFLOWS_DIGITAL_PRESENCE_WAIT_S:-1500}"
+      WORKFLOWS_DIGITAL_PRESENCE_MAX_AGE_DAYS: "${WORKFLOWS_DIGITAL_PRESENCE_MAX_AGE_DAYS:-14}"
       # Documents are read into fact sheets at "low" (extraction, not judgment — ~12 s a
       # part instead of ~90 s); the analysis keeps the effort above. 8 calls at a time.
       # Fact sheets are kept on the camcache volume, so a deploy or a re-draft on the
@@ -884,6 +993,10 @@ services:
       WORKFLOWS_CAM_REPAIR_REASONING_EFFORT: "${WORKFLOWS_CAM_REPAIR_REASONING_EFFORT-low}"
       # v1 | v2 — v2: PRISM reads known layouts into a fact ledger and renders their tables
       WORKFLOWS_CAM_HARNESS: "${WORKFLOWS_CAM_HARNESS:-v1}"
+      # v2: the finished memo is read end to end; contradictions and unclear passages rewritten
+      WORKFLOWS_CAM_WHOLE_REVIEW: "${WORKFLOWS_CAM_WHOLE_REVIEW:-false}"
+      # v2: a part's sub-sections that were sent back are corrected in one call, not one each
+      WORKFLOWS_CAM_REPAIR_TOGETHER: "${WORKFLOWS_CAM_REPAIR_TOGETHER:-false}"
       # v2 reviewer: "" = the CAM engine reviews; "provider:model" = a stronger engine for review only
       WORKFLOWS_CAM_CRITIC_ENGINE: "${WORKFLOWS_CAM_CRITIC_ENGINE:-}"
       # the credit rubric v2 sets signals from: "" = packaged (A3 bands); a path = the team's copy
@@ -891,6 +1004,10 @@ services:
       # v2: fact sheets per sub-section call, most relevant first (0 = the part's whole context)
       WORKFLOWS_CAM_SUB_SHEET_CHARS: "${WORKFLOWS_CAM_SUB_SHEET_CHARS:-60000}"
       WORKFLOWS_CAM_PIPELINE_CONCURRENCY: "${WORKFLOWS_CAM_PIPELINE_CONCURRENCY:-8}"
+      # The IRG: which Data Register sections the grade reads ("all", or codes such as
+      # fin,bank,comp), and the reasoning effort of each section's reading.
+      WORKFLOWS_RISK_GRADE_DOC_SECTIONS: "${WORKFLOWS_RISK_GRADE_DOC_SECTIONS:-all}"
+      WORKFLOWS_IRG_SECTION_REASONING_EFFORT: "${WORKFLOWS_IRG_SECTION_REASONING_EFFORT:-low}"
       WORKFLOWS_CAM_DIGEST_CACHE_DIR: /data/cam-cache
       # CAM documents are read by DocRAG (OpenDataLoader + Sarvam OCR for scans). If DocRAG
       # is down the workbench falls back to its basic text pass and says so per document.
@@ -1055,6 +1172,7 @@ services:
     volumes:
       - miniodata:/data:ro
       - docragdata:/docrag:ro
+      - studiodata:/studio:ro
       - pgbackups:/backups
     entrypoint: ["/bin/sh", "-c"]
     # Same verified-or-nothing discipline as pgbackup: archive to a .partial,
@@ -1087,6 +1205,17 @@ services:
             echo "[filebackup] DOCRAG ARCHIVE FAILED — nothing kept"
           fi
           find /backups -name 'docrag-*.tar.gz' -mtime "+$$KEEP_DAYS" -delete
+          # Studio's chats and their versions, same discipline.
+          stmp="/backups/.studio-$$ts.partial"
+          if tar -czf "$$stmp" -C /studio . && gzip -t "$$stmp"; then
+            mv "$$stmp" "/backups/studio-$$ts.tar.gz"
+            echo "[filebackup] wrote /backups/studio-$$ts.tar.gz (verified)"
+          else
+            rm -f "$$stmp"
+            echo "$$ts studio archive failed" >> /backups/FILEBACKUP_FAILED
+            echo "[filebackup] STUDIO ARCHIVE FAILED — nothing kept"
+          fi
+          find /backups -name 'studio-*.tar.gz' -mtime "+$$KEEP_DAYS" -delete
           sleep 86400
         done
     restart: unless-stopped
@@ -1105,6 +1234,8 @@ volumes:
   pulsedata:
   # The CAM's fact sheets between drafts and deploys (derived; safe to lose).
   camcache:
+  # Studio chats with their versions (backed up by filebackup).
+  studiodata:
   # DocRAG's documents, knowledge objects and chunks (source of truth — back it up).
   docragdata:
   # DocRAG's Qdrant storage (derived; rebuilt from docragdata if lost).

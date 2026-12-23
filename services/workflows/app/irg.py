@@ -64,7 +64,9 @@ SECTIONS: list[tuple[str, str, bool]] = [
      "registered office, PAN/GSTIN/Udyam, sector, line of activity, years in business, "
      "group). Promoters table (Name | Role | Age | Stake / capital | Bureau score | "
      "Background). What the business does in plain terms, from the company profile and "
-     "the documents (products, customers, plants, certifications). The proposed facility "
+     "the documents (products, customers, plants, certifications), then what the firm's "
+     "digital presence adds or contradicts (plants, certifications, group firms, directors), "
+     "where the PUBLIC SOURCES block carries that research. The proposed facility "
      "as the term sheet words it (amount, type, rate, tenor, security, guarantees). Key-man "
      "and governance observations.", False),
     ("SECTION 2: FINANCIAL ANALYSIS — Pillar A, Financial strength (700–1,100 words + tables)",
@@ -96,15 +98,18 @@ SECTIONS: list[tuple[str, str, bool]] = [
      "lenders (400–650 words + tables)",
      "Order book table (Customer | Scope | Value | Date) and customer concentration "
      "(top-1/3/5 shares from the debtor ageing), repeat customers, debtor ageing buckets "
-     "and stuck debtors; suppliers and input dependence; what other lenders' sanctions and "
+     "and stuck debtors; customers, orders and tenders seen in public sources, set against "
+     "the documents; suppliers and input dependence; what other lenders' sanctions and "
      "the Register's deal lines say about the borrower's standing (approved, declined, "
      "pending)." + _PILLAR_RULE, False),
     ("SECTION 6: NEWS, LEGAL & COMPLIANCE — Pillar D, Reputation (300–500 words + tables)",
      "The legal / litigation report's findings by court and forum; statutory compliance "
      "(GST registration and filing, MSME, ITR); the news (PULSE) and the intelligence on "
      "the Register (SEBI, IBBI, NSE, adverse findings) in a table (Date | Source | Finding "
-     "| Signal), each judged for whether it is about this borrower. Say plainly when a "
-     "search found nothing." + _PILLAR_RULE, False),
+     "| Signal), each judged for whether it is about this borrower; the public-record checks; "
+     "then a paragraph on the firm's digital presence where it was researched: ratings, "
+     "courts and regulators, reviews, hiring, and how active and consistent the firm is in "
+     "public. Say plainly when a search found nothing or was not done." + _PILLAR_RULE, False),
     ("SECTION 7: DOCUMENTATION & TRANSPARENCY — Pillar E (200–350 words + table)",
      "What the file holds by kind (financials, ITRs, bank statements and analyses, bureau, "
      "KYC, constitution, sanction letters, orders, legal) and what it lacks for this "
@@ -116,7 +121,7 @@ SECTIONS: list[tuple[str, str, bool]] = [
     ("SECTION 9: SECTOR & STRUCTURE — Pillar G, Industry (200–350 words)",
      "The borrower's sector and its risk, the structure of the proposal (ask against net "
      "worth and turnover, tenor against the cash cycle), concentration and climate "
-     "relevance." + _PILLAR_RULE, False),
+     "relevance; named competitors and market facts from the public research, with their year." + _PILLAR_RULE, False),
     ("SECTION 10: KEY RISKS, MITIGANTS, CONDITIONS & RECOMMENDATION (450–700 words + tables)",
      "A risk table (Risk | Severity | How it reaches cash flow | Mitigant), 6–10 rows, each "
      "tied to a figure. Conditions precedent and monitoring covenants, each measurable (a "

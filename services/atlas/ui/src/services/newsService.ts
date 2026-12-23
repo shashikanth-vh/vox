@@ -3,7 +3,7 @@ import { writeAudit } from './auditService';
 import { PULSE_URL, USE_REAL_API } from '../api/axiosClient';
 import { authHeaders } from '../auth/session';
 import { entitiesService } from './entitiesService';
-import { api, nextCursorOf } from '../api/http';
+import { api, apiErr, nextCursorOf } from '../api/http';
 
 // Port of v12 AUGMENT 16 — India News Radar. Every item stored here is a REAL
 // article scraped live from GDELT; when a source is unreachable the scan reports
@@ -25,6 +25,53 @@ export interface NewsItem {
   /** Monitor findings only: the Register row, so Seen / Not relevant is shared. */
   intelId?: string; about?: string; evidence?: Evidence; official?: boolean;
   acknowledged?: boolean;
+  /** Why the story is held: PULSE could not confirm its link, or the reader was unsure. */
+  unconfirmed?: string;
+  /** Found by an outside search agent (PULSE still opened and checked the link). */
+  agent?: 'Claude' | 'Grok';
+  /** Who found it first: the live channel, PULSE's own name search, an official
+   *  record, or an agent — the proof panel counts by this. */
+  foundBy?: FoundBy;
+  /** Live channel only: the feed, and minutes from publication to PULSE seeing it. */
+  feed?: string; lagMin?: number;
+  /** A post on LinkedIn, X …, read by an agent through a search index. */
+  channel?: string; quote?: string;
+  /** A red held at amber because it rests on one post. */
+  capped?: boolean;
+  /** Filed on the headline, then read by an agent: who, and what it made of it. */
+  readBy?: string; readNote?: string;
+  /** How the agent read it: the page itself, or only the headline and snippet (the page
+   *  would not open). Absent on readings filed before PULSE recorded it. */
+  readHow?: 'opened' | 'headline_only';
+  /** Filed by the rules alone: the analyst did not read it, and why. */
+  notRead?: string;
+  /** A live borrower's good-graded story whose headline words would make the browser's
+   *  rules ask for a check. A hint beside the grade, never the grade. */
+  hint?: string;
+}
+
+/** Only an http(s) address may become a link: a `javascript:` or `data:` url stored in a
+ *  finding must never be clickable. Anything else reads back as no link at all. */
+export function safeUrl(u: unknown): string {
+  const s = String(u || '').trim();
+  return /^https?:\/\//i.test(s) ? s : '';
+}
+
+export type FoundBy = 'live' | 'search' | 'official' | 'agent';
+
+/** Who found a filed story first, from the label PULSE filed it under. */
+export function foundByOf(via: unknown, official: boolean): FoundBy {
+  const v = String(via || '');
+  if (v.startsWith('Live:')) return 'live';
+  if (agentOf(v)) return 'agent';
+  return official ? 'official' : 'search';
+}
+
+/** The search agent behind a finding, from the label PULSE files it under
+ *  ("Claude search", "Grok Bot search", "Grok task search"); none for PULSE's own. */
+export function agentOf(via: unknown): 'Claude' | 'Grok' | undefined {
+  const v = String(via || '');
+  return v.startsWith('Claude') ? 'Claude' : v.startsWith('Grok') ? 'Grok' : undefined;
 }
 
 export interface Article {
@@ -205,6 +252,14 @@ export const SEV_OF: Record<string, Severity> = {
 };
 
 export const SEV_LABEL: Record<Severity, string> = { GREEN: 'GOOD', AMBER: 'BAD', RED: 'UGLY', BLUE: 'POLICY' };
+
+/* Amber is four different things, and only one of them is bad news about the firm. */
+const AMBER_LABEL: Record<string, string> = {
+  watch: 'WATCH', group: 'GROUP', verify: 'VERIFY', 'context-review': 'CHECK',
+};
+export function sevLabel(severity: Severity, category?: string): string {
+  return (severity === 'AMBER' && AMBER_LABEL[category || '']) || SEV_LABEL[severity];
+}
 
 /* ---------------- adapters ----------------
    PULSE is the source of record: it searches Google News + GDELT + Bing server-side,
@@ -451,7 +506,7 @@ async function policyThemes(): Promise<string[]> {
    hydrateAll() REPLACES the cache with the register's own entity list — the same source,
    and the same rows, the Clients table renders. Refreshed on every sweep, so the two
    screens cannot drift apart within a session. */
-async function refreshFirms(): Promise<void> {
+async function refreshFirms(): Promise<string> {
   try {
     const [{ clientsService }, { lendingService }] = await Promise.all([
       import('./clientsService'), import('./lendingService')]);
@@ -462,7 +517,12 @@ async function refreshFirms(): Promise<void> {
     // appeared, and the context flip never fired, so "raises fresh debt" on a live
     // borrower was filed as good news instead of raising the ⚠ review flag.
     await Promise.all([clientsService.hydrateAll(), lendingService.hydrateAll()]);
-  } catch { /* offline / mock mode: keep whatever the store already holds */ }
+    return '';
+  } catch (e: any) {
+    // Offline / mock mode: keep whatever the store already holds. The reason goes back
+    // to the caller: a stale roster means findings that cannot be put to a firm.
+    return String(e?.message || e || 'the firm list could not be read');
+  }
 }
 
 /* ================= THE MONITOR =================
@@ -472,7 +532,13 @@ async function refreshFirms(): Promise<void> {
    RBAC decides what this desk sees — and asks PULSE only for the monitor's coverage
    and to scan now. */
 
+/** A PULSE that shows a copy of another server's radar and runs nothing itself (the
+ *  test box mirroring production). Times are ISO; absent on servers without mirror mode. */
+export interface Mirror { of: string; taken_at: string | null; applied_at: string | null }
+
 export interface MonitorStatus {
+  /** Set when this radar is a copy: every search and agent runs on `of`, none here. */
+  mirror?: Mirror | null;
   enabled: boolean; firms: number; searched_fresh: number; searched_24h: number;
   never_searched: number; refresh_hours: number; google_per_hour: number;
   hours?: string | null;   // when batches run, desk time ("00:00–06:00"); absent = all day
@@ -485,6 +551,14 @@ export interface MonitorStatus {
   not_covered: Record<string, string>;
   /** Whose promoters / directors are searched, and how many came from leads. */
   people?: { firms_with_people: number; from_leads: number; people: number };
+  /** The paid Grok reader beside the monitor: today's work and its last error. */
+  analyst?: { enabled: boolean; daily_usd?: number; budget_spent?: boolean;
+    today?: { usd?: number; read?: number; filed?: number; last_error?: string;
+      /** When the last error happened (ISO), and when it last read a story cleanly.
+       *  Both absent on an older PULSE. */
+      last_error_at?: string | null; last_ok_at?: string | null } };
+  /** The weekly deep check: clients and recently flagged firms, and how many had one. */
+  deep?: { per_night: number; every_days: number; priority: number; priority_done_7d: number; done_7d: number };
 }
 
 const SEV_OF_SERVER: Record<string, Severity> = { UGLY: 'RED', BAD: 'AMBER', GOOD: 'GREEN', POLICY: 'BLUE' };
@@ -499,21 +573,30 @@ function codeOfEntity(): Map<string, string> {
   return out;
 }
 
-function findingOf(row: any, code: string): NewsItem {
+export function findingOf(row: any, code: string): NewsItem {
   const p = row?.payload || {};
-  const stored: Severity = SEV_OF_SERVER[p.severity]
+  const sev: Severity = SEV_OF_SERVER[p.severity]
     || (SIGNALS.has(row?.signal) ? row.signal : 'AMBER');
-  // Polarity is ours to judge, not the monitor's: it filed without knowing the book, so
-  // good-looking news on a live borrower is re-read as the review flag it is.
-  const live = isLiveBorrower(code);
-  const [sev, cat] = live && stored === 'GREEN' ? classify(row?.title || '', true)
-    : [stored, p.category || 'neutral'];
-  const why = cat === 'context-review' ? contextReason(row?.title || '') : (p.reason || '');
+  const cat: string = p.category || 'neutral';
+  /* THE STORED GRADE IS THE GRADE. This used to re-grade a GOOD story on a live
+     borrower by the browser's headline keywords, so the same story read Good in the
+     digest and Ugly here, and an analyst's considered reading lost to a word list. The
+     keyword rules still have something to say about good-looking news on a firm we lend
+     to, so they say it as a hint beside PULSE's grade. */
+  const hintOf = (): string => {
+    if (sev !== 'GREEN' || !isLiveBorrower(code)) return '';
+    const [ks] = classify(row?.title || '', true);
+    return ks === 'GREEN' ? '' : (contextReason(row?.title || '')
+      || 'the headline uses words the rules read as adverse');
+  };
+  const hint = hintOf();
+  const why = cat === 'context-review' ? (p.reason || contextReason(row?.title || '')) : (p.reason || '');
   const official = row?.intel_type === 'Regulatory';
+  const readKind = String(p.analyst?.read || '');
   return {
     id: 'I-' + row.id, intelId: String(row.id), code,
     term: p.about || p.matched || '', about: p.about || undefined,
-    headline: row?.title || '', url: row?.url || '',
+    headline: row?.title || '', url: safeUrl(row?.url),
     source: p.publisher || String(row?.source || '').replace(/^PULSE:/, ''),
     when: p.when || String(row?.observed_at || '').slice(0, 10).replace(/-/g, ''),
     severity: sev, category: cat, ...(why ? { reason: why } : {}),
@@ -521,36 +604,177 @@ function findingOf(row: any, code: string): NewsItem {
     at: String(row?.created_at || '').slice(0, 16).replace('T', ' '),
     evidence: p.evidence || undefined, official,
     acknowledged: Boolean(row?.acknowledged_at),
+    ...(agentOf(p.via) ? { agent: agentOf(p.via) } : {}),
+    foundBy: foundByOf(p.via, official),
+    ...(String(p.via || '').startsWith('Live:') ? { feed: String(p.via).slice(6) } : {}),
+    ...(lagOf(p.seen_at, p.published_at) !== undefined ? { lagMin: lagOf(p.seen_at, p.published_at) } : {}),
+    ...(p.channel || p.analyst?.channel ? { channel: p.channel || p.analyst?.channel } : {}),
+    ...(p.analyst?.capped_from ? { capped: true } : {}),
+    ...(p.analyst?.bucket === 'VERIFY' && p.analyst?.evidence_note
+      ? { unconfirmed: String(p.analyst.evidence_note) } : {}),
+    ...(p.analyst?.quote ? { quote: String(p.analyst.quote) } : {}),
+    ...(p.read_by && (p.analyst?.meaning || p.analyst?.what) ? {
+      readBy: p.read_by === 'claude' ? 'Claude' : p.read_by === 'grok' ? 'Grok' : String(p.read_by),
+      readNote: String(p.analyst.meaning || p.analyst.what).slice(0, 300),
+      ...(readKind === 'opened' || readKind === 'headline_only' ? { readHow: readKind } : {}),
+    } : {}),
+    ...(readKind === 'not_read' ? { notRead: String(p.analyst?.why || 'no reason recorded') } : {}),
+    ...(hint ? { hint } : {}),
   };
 }
 
+/** Minutes from publication to PULSE first seeing the story; none without both times. */
+function lagOf(seenAt: unknown, publishedAt: unknown): number | undefined {
+  const seen = Number(seenAt);
+  const pub = Date.parse(String(publishedAt || ''));
+  if (!seen || Number.isNaN(pub)) return undefined;
+  return Math.max(0, Math.round((seen * 1000 - pub) / 60_000));
+}
+
+/* The search agents (Claude, Grok) work PULSE's worklist from outside. PULSE keeps one
+   record a run — started here or by the agent's own schedule — with what it can count
+   itself. Claude's service reports no tokens per run, so none is shown; `tokens` says
+   where the plan's usage is. */
+export interface AgentRun {
+  id: string; agent: string; by: string; cap: number; started_at: number;
+  /** Why the run ended (PULSE monitor._end_run): 'done' (no firm left to hand out),
+   *  'cap' (the run's own firm limit), 'night_cap' (the night's allowance), 'quiet'
+   *  (the agent stopped calling for 45 min); '' while it runs. */
+  last_at: number; ended_at: number; ended: string; running: boolean; minutes: number;
+  session_url: string; handed: number; reported: number; searches: number; pages: number;
+  filed: number; held: number; already_on_file: number;
+  /** PULSE's own leads the run took further; LinkedIn/X posts filed, and refused. */
+  leads?: number; social?: number; social_refused?: number;
+  /** Stories filed unread that the agent read, re-graded, set aside; readings not applied. */
+  to_read?: number; read?: number; regraded?: number; set_aside?: number; failed?: number;
+  /** Full-depth reports short of the full method (filed all the same). */
+  shallow?: number;
+  /** Stories it read with the page opened (the rest were judged on the headline). */
+  opened?: number;
+  /** Weekly deep checks reported, and those that met the deep check's floor. */
+  deep?: number; deep_ok?: number;
+}
+/* The live channel: publishers' feeds and sector searches read all day by PULSE. */
+export interface LiveFeed {
+  name: string; url: string; kind: string; at: number; ok: boolean; items: number;
+  newest: number | null; error: string; new: number; matched: number; ok_at: number | null;
+}
+export interface LiveCatch {
+  firm: string; entity_id: string; title: string; url: string; source: string; feed: string;
+  severity: string; seen_at: number; published_at: string | null; lag_minutes: number | null;
+}
+export interface LiveStatus {
+  enabled: boolean; every_s: number;
+  cycle: { at?: number; running?: boolean; seconds?: number; feeds?: number; feeds_ok?: number;
+    searches?: number; search_error?: string; new?: number; matched?: number; filed?: number;
+    official_filed?: number; firms?: number };
+  today: { date?: string; cycles?: number; new?: number; matched?: number; filed?: number; searches?: number };
+  yesterday: { date?: string; cycles?: number; new?: number; matched?: number; filed?: number };
+  feeds: LiveFeed[]; feeds_total: number; queries_total: number; google_per_cycle: number;
+  recent: LiveCatch[]; median_lag_minutes: number | null;
+}
+
+export const liveService = {
+  async status(): Promise<LiveStatus> {
+    const r = await fetch(PULSE_URL + '/v1/news/live', { headers: pulseHeaders() });
+    const j = await r.json().catch(() => null);
+    if (!r.ok || !j) throw new Error('HTTP ' + r.status + (detailOf(j) ? ' — ' + detailOf(j) : ''));
+    return j;
+  },
+};
+
+export interface AgentsStatus {
+  mirror?: Mirror | null;
+  claude: { can_start: boolean; why: string; firms_per_run: number };
+  runs: AgentRun[]; tokens: string;
+  /** A back-search over the whole book, worked across runs: firms covered so far. */
+  sweeps?: Record<string, { days: number; total: number; covered: number; open: boolean; started_at: number }>;
+}
+
+export const agentsService = {
+  async status(): Promise<AgentsStatus> {
+    const r = await fetch(PULSE_URL + '/v1/news/agents', { headers: pulseHeaders() });
+    const j = await r.json().catch(() => null);
+    if (!r.ok || !j) throw new Error('HTTP ' + r.status + (detailOf(j) ? ' — ' + detailOf(j) : ''));
+    return j;
+  },
+  async runClaude(by: string, firms: number): Promise<{ ok: boolean; message: string }> {
+    let r: Response;
+    try {
+      r = await fetch(PULSE_URL + '/v1/news/agents/claude/run', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', ...pulseHeaders() },
+        body: JSON.stringify({ firms }),
+      });
+    } catch (e: any) {
+      // Never reached PULSE: nothing was started, and the desk is told so.
+      return { ok: false, message: 'PULSE could not be reached, so the agent was not started'
+        + (e?.message ? ` (${e.message})` : '') + '.' };
+    }
+    const j = await r.json().catch(() => null);
+    writeAudit(by, 'News agent run', 'ALL', r.ok ? `Claude, up to ${firms} firms` : 'refused');
+    return { ok: r.ok, message: j?.message || detailOf(j) || ('HTTP ' + r.status) };
+  },
+};
+
+/** One read of the monitor's findings. `gaps` names every part that could not be read
+ *  or placed; an empty list is the only state in which "nothing is waiting" may be said. */
+export interface FindingsRead { items: NewsItem[]; gaps: string[] }
+
+/** Is this read complete enough to call clean? Only with no gaps at all. */
+export const readIsWhole = (r: { gaps: string[] } | null | undefined): boolean =>
+  Boolean(r) && r!.gaps.length === 0;
+
 export const monitorService = {
-  /** The monitor's findings for the last `days`, newest first, dismissed ones left out. */
-  async findings(days: number): Promise<NewsItem[]> {
-    if (!USE_REAL_API) return [];        // the offline build has no Register to read
-    await refreshFirms();
+  /** The monitor's findings for the last `days`, newest first, dismissed ones left out.
+   *
+   *  NEVER A SILENT EMPTY LIST. Everything that used to fall through to "no findings"
+   *  (the offline build, a firm list that would not load, the official records' page
+   *  failing after the news page worked, rows on firms this screen cannot name) is
+   *  returned as a gap, so the brief can say what it could not read instead of reading
+   *  as an all-clear. A failure of the whole read still throws. */
+  async findings(days: number): Promise<FindingsRead> {
+    if (!USE_REAL_API) {
+      return { items: [], gaps: ['this build has no Register, so the monitor’s findings cannot be read here'] };
+    }
+    const gaps: string[] = [];
+    const rosterErr = await refreshFirms();
     const codes = codeOfEntity();
+    if (rosterErr) gaps.push(`the firm list did not load (${rosterErr}), so findings on firms added since may be missing`);
     const since = Date.now() - days * 86400_000;
     const out: NewsItem[] = [];
+    let unplaced = 0;
+    let readAny = false;
     for (const intel_type of ['News', 'Regulatory']) {
       let cursor: string | undefined;
-      // Newest first; stop at the first row older than the window, so a long history
-      // is never read whole for a 30-day view.
-      do {
-        const page: any = await api.get<any>('/external-intelligence', {
-          intel_type, limit: 200, ...(cursor ? { cursor } : {}) });
-        const rows: any[] = page?.items ?? page?.data ?? (Array.isArray(page) ? page : []);
-        let older = false;
-        for (const row of rows) {
-          if (row?.created_at && Date.parse(row.created_at) < since) { older = true; break; }
-          if (row?.is_dismissed || !row?.payload?.monitor) continue;
-          const code = codes.get(String(row.entity_id));
-          if (code) out.push(findingOf(row, code));
-        }
-        cursor = older ? undefined : (nextCursorOf(page) || undefined);
-      } while (cursor);
+      try {
+        // Newest first; stop at the first row older than the window, so a long history
+        // is never read whole for a 30-day view.
+        do {
+          const page: any = await api.get<any>('/external-intelligence', {
+            intel_type, limit: 200, ...(cursor ? { cursor } : {}) });
+          const rows: any[] = page?.items ?? page?.data ?? (Array.isArray(page) ? page : []);
+          let older = false;
+          for (const row of rows) {
+            if (row?.created_at && Date.parse(row.created_at) < since) { older = true; break; }
+            if (row?.is_dismissed || !row?.payload?.monitor) continue;
+            const code = codes.get(String(row.entity_id));
+            if (code) out.push(findingOf(row, code));
+            else unplaced++;
+          }
+          cursor = older ? undefined : (nextCursorOf(page) || undefined);
+        } while (cursor);
+        readAny = true;
+      } catch (e: any) {
+        const what = intel_type === 'News' ? 'news findings' : 'official-record findings';
+        gaps.push(`the ${what} could not be read${cursor ? ' in full' : ''}: ${apiErr(e, `read the ${what}`)}`);
+      }
     }
-    return out;
+    // Neither kind could be read: that is a failed read, not a partial one.
+    if (!readAny) throw new Error(gaps.filter((g) => !g.startsWith('the firm list')).join('; '));
+    if (unplaced) {
+      gaps.push(`${unplaced} finding${unplaced === 1 ? ' is' : 's are'} on firms this screen could not name, so ${unplaced === 1 ? 'it is' : 'they are'} not shown`);
+    }
+    return { items: out, gaps };
   },
 
   async status(): Promise<MonitorStatus> {
@@ -566,10 +790,16 @@ export const monitorService = {
   async scanAll(by: string, mode: 'all' | 'history' | 'official' = 'all'): Promise<{ ok: boolean; message: string }> {
     const body = mode === 'official' ? { scope: 'official' }
       : { scope: 'all', history: mode === 'history' };
-    const r = await fetch(PULSE_URL + '/v1/news/monitor/scan', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', ...pulseHeaders() },
-      body: JSON.stringify(body),
-    });
+    let r: Response;
+    try {
+      r = await fetch(PULSE_URL + '/v1/news/monitor/scan', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', ...pulseHeaders() },
+        body: JSON.stringify(body),
+      });
+    } catch (e: any) {
+      return { ok: false, message: 'PULSE could not be reached, so no search was started'
+        + (e?.message ? ` (${e.message})` : '') + '.' };
+    }
     const j = await r.json().catch(() => null);
     writeAudit(by, 'News scan', 'ALL', { all: 'scan all now', history: '12-month history',
       official: 'official records history' }[mode]);
@@ -580,10 +810,16 @@ export const monitorService = {
   async scanFirm(code: string, by: string): Promise<{ ok: boolean; message: string }> {
     const entityId = (db().clients as any)?.[code]?.entityId;
     if (!entityId) return { ok: false, message: 'This firm is not on the Register yet.' };
-    const r = await fetch(PULSE_URL + '/v1/news/monitor/scan', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', ...pulseHeaders() },
-      body: JSON.stringify({ scope: 'firm', entity_id: entityId }),
-    });
+    let r: Response;
+    try {
+      r = await fetch(PULSE_URL + '/v1/news/monitor/scan', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', ...pulseHeaders() },
+        body: JSON.stringify({ scope: 'firm', entity_id: entityId }),
+      });
+    } catch (e: any) {
+      return { ok: false, message: 'PULSE could not be reached, so the firm was not searched'
+        + (e?.message ? ` (${e.message})` : '') + '.' };
+    }
     const j = await r.json().catch(() => null);
     writeAudit(by, 'News scan', code, j?.done ? `${j.filed} new` : 'scan started');
     return { ok: r.ok, message: j?.done ? `${j.filed} new finding${j.filed === 1 ? '' : 's'}`

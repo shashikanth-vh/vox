@@ -245,7 +245,8 @@ class FakeDrive:
             data: bytes = b"", md5: str | None = None, version: int = 1) -> None:
         self.items[fid] = {"id": fid, "name": name, "mimeType": mime, "version": str(version),
                            "md5Checksum": md5 if md5 is not None else (
-                               None if mime.startswith("application/vnd.google-apps") else f"md5-{fid}-{version}"),
+                               None if mime.startswith("application/vnd.google-apps")
+                               else f"md5-{fid}-{version}"),
                            "size": str(len(data)), "webViewLink": f"https://drive/{fid}",
                            "modifiedTime": "2026-10-01T10:00:00Z"}
         self.bytes[fid] = data
@@ -341,6 +342,22 @@ async def test_drive_files_each_customer_folder_and_queues_the_unknown_one(tmp_p
     await dr.run_drive("EVAM", "ravi@evamfinance.com")
     g = [c for c in ingest.calls if c["filename"] == "Bank statement.pdf"]
     assert g and g[0]["entity_id"] == "e-gamma" and g[0]["section"] == "bank"
+
+
+@pytest.mark.asyncio
+async def test_drive_counts_what_is_too_deep_and_what_waits_for_the_next_pass(tmp_path):
+    """A subfolder past the depth and files past the pass's budget are not read — and
+    counted with the reason, never left out in silence."""
+    drive, ingest = _tree("ravi@evamfinance.com"), FakeIngest()
+    drive.add("F-fin", "F-deep", "Archive", FOLDER)
+    drive.add("F-deep", "x-deep", "FY19.pdf", data=b"%PDF fy19")
+    drive.add("F-acme", "x-more", "Sanction letter.pdf", data=b"%PDF sanction")
+    dr = await _connected_drive(tmp_path, drive, [ACME, BETA], ingest)
+    dr.config = driver.DriveConfig(max_depth=1, max_files_per_run=2)
+    stats = await dr.run_drive("EVAM", "ravi@evamfinance.com")
+    assert stats["skipped"]["subfolder deeper than 1 levels, not read"] == 1
+    assert stats["skipped"]["past this pass's 2 files, read next pass"] == 1
+    assert stats["files"] == 2 and "x-deep" not in drive.downloads
 
 
 @pytest.mark.asyncio

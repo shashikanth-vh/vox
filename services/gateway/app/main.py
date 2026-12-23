@@ -14,6 +14,7 @@ No ``X-User-Email``  → forward unchanged (machine caller; Register applies its
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from urllib.parse import unquote
 
 import anyio
 import httpx
@@ -29,7 +30,7 @@ from evam_backend_core.oidc import (
 )
 from evam_backend_core.rbac_catalog import POLICY_VERSION
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import ORJSONResponse
+from fastapi.responses import ORJSONResponse, StreamingResponse
 
 from app.chitti_proxy import proxy_chitti
 from app.config import get_settings
@@ -83,9 +84,25 @@ _SLOW_PATHS = ("/vocx/v1/capture_audio", "/vocx/v1/capture", "/vocx/v1/vox/captu
                # sources. Minutes, legitimately — and cutting it short throws away a
                # scan that was working, which is exactly what the short budget did.
                "/pulse/v1/news/sweep",
+               # The search agents' door: one report opens every link it cites before it
+               # is filed (up to fifteen, some slow), and a batch carries ten reports. Cut
+               # at the short budget the agent saw a 504 while PULSE went on filing, sent
+               # the batch again and lost its counts. Judging every filed story again
+               # grows with the book, the same way.
+               "/pulse/v1/news/bot/",
+               "/pulse/v1/news/monitor/recheck",
                # A generative answer waits on the Sarvam chat model (up to 120s). Uploads
                # are NOT here: ingestion is asynchronous, the upload itself returns at once.
-               "/docrag/v1/query")
+               "/docrag/v1/query",
+               # Studio (Admin): a chat answer at high reasoning effort, a scanned file
+               # read through OCR, a long recording transcribed clip by clip.
+               "/orchestrator/v1/studio/")
+
+# Routes whose answer is written while it is read — a Studio chat reply, token by token.
+# Relayed chunk by chunk instead of buffered whole, or the screen would sit blank for
+# the minute the model takes and then show everything at once. Exact paths only:
+# everything else keeps the buffered forward.
+_STREAM_PATHS = frozenset({"/orchestrator/v1/studio/chat"})
 
 
 def _timeout_for(settings, full_path: str) -> float:  # noqa: ANN001
@@ -93,6 +110,27 @@ def _timeout_for(settings, full_path: str) -> float:  # noqa: ANN001
     if any(full_path.startswith(p) for p in _SLOW_PATHS):
         return max(settings.upstream_timeout_s, settings.slow_upstream_timeout_s)
     return settings.upstream_timeout_s
+
+
+async def _relay(client: httpx.AsyncClient, request: httpx.Request) -> Response:
+    """Forward one request and stream its answer back as it arrives (``_STREAM_PATHS``).
+    The upstream connection is closed when the answer ends or the browser goes away —
+    a Stop pressed on screen stops the upstream call too."""
+    try:
+        resp = await client.send(request, stream=True)
+    except httpx.HTTPError as exc:
+        return _problem(502, f"Upstream unreachable: {exc}")
+
+    async def body():  # noqa: ANN202
+        try:
+            async for chunk in resp.aiter_raw():
+                yield chunk
+        finally:
+            await resp.aclose()
+
+    headers = {k: v for k, v in resp.headers.items()
+               if k.lower() not in _SKIP_RESPONSE_HEADERS}
+    return StreamingResponse(body(), status_code=resp.status_code, headers=headers)
 
 
 def _is_tenant_admin_route(method: str, path: str) -> bool:
@@ -129,6 +167,40 @@ def _route(settings, full_path: str) -> tuple[str, str, str]:  # noqa: ANN001
     return settings.register_url, settings.register_api_key, full_path
 
 
+def _unsafe_path(full_path: str) -> str | None:
+    """Why this path must not be routed, or None when it is plain.
+
+    Every decision the gateway makes — is it on the bearer-less list, which role may
+    call it, which service it goes to — is made on the path AS RECEIVED, while the HTTP
+    client that forwards it tidies the URL first: ``/pulse/v1/news/bot/../monitor``
+    passed the bot door's exemption and arrived at PULSE as ``/v1/news/monitor`` with
+    PULSE's own key attached and no user. So a path that would be rewritten on the way
+    out is refused before anything is decided on it: a ``.`` or ``..`` segment, an empty
+    segment, a backslash, a ``?`` or ``#`` hidden in the path, or a control character.
+    It is checked as received and again after each further round of percent-decoding
+    (the server has already decoded once), so ``%2e%2e`` and ``%252e%252e`` read the
+    same as ``..``. No route of any fronted service needs one of these.
+    """
+    seen = full_path
+    for _ in range(4):
+        if "\\" in seen:
+            return "a backslash"
+        if "?" in seen or "#" in seen:
+            return "an encoded '?' or '#'"
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in seen):
+            return "a control character"
+        segments = seen.split("/")[1:]
+        if any(seg in (".", "..") for seg in segments):
+            return "a '.' or '..' segment"
+        if any(seg == "" for seg in segments[:-1]):
+            return "an empty segment"
+        decoded = unquote(seen)
+        if decoded == seen:
+            return None
+        seen = decoded
+    return "too many layers of percent-encoding"
+
+
 def _is_exempt(settings, full_path: str) -> bool:  # noqa: ANN001
     """Is this path on the bearer-less list? Exact entries match exactly; an
     entry ending in ``/*`` matches everything under that prefix."""
@@ -147,6 +219,7 @@ def _is_exempt(settings, full_path: str) -> bool:  # noqa: ANN001
 def _problem(status: int, detail: str) -> ORJSONResponse:
     # Title/type by status — a 401 must read as an auth refusal, not a broken upstream.
     kind, title = {
+        400: ("bad_request", "Bad request"),
         401: ("unauthorized", "Authentication required"),
         403: ("forbidden", "Forbidden"),
         404: ("not_found", "Not found"),
@@ -357,6 +430,10 @@ def create_app() -> FastAPI:
     async def proxy(path: str, request: Request) -> Response:
         method = request.method
         full_path = "/" + path
+        unsafe = _unsafe_path(full_path)
+        if unsafe is not None:
+            log.warning("gateway_path_refused", extra={"reason": unsafe, "method": method})
+            return _problem(400, f"The request path is not accepted: it contains {unsafe}.")
         is_chitti = full_path == "/chitti" or full_path.startswith("/chitti/")
         tenant = request.headers.get("X-Tenant", settings.default_tenant_code)
         verifier: TokenVerifier | None = request.app.state.oidc
@@ -433,6 +510,13 @@ def create_app() -> FastAPI:
                 and user is not None and "Admin" in set(user.roles)):
             admin_key = settings.register_admin_api_key
         body = await request.body()
+        if full_path in _STREAM_PATHS:
+            return await _relay(request.app.state.client, request.app.state.client.build_request(
+                method, upstream, content=body, params=request.query_params,
+                timeout=_timeout_for(settings, full_path),
+                headers=_forward_headers(request, user, decision, method=method,
+                                         path=downstream_path, api_key=api_key,
+                                         admin_key=admin_key)))
         try:
             resp = await request.app.state.client.request(
                 method, upstream, content=body,

@@ -1,0 +1,36 @@
+# The public-record fetcher WITH its headless browser (python -m app.fetch_service).
+# The orchestrator, worker and notifier keep the plain Dockerfile: no browser there.
+# Build context is the REPO ROOT:
+#   docker build -f services/workflows/Dockerfile.fetcher -t prism-fetcher:0.1.0 .
+FROM python:3.12-slim-bookworm AS builder
+
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
+WORKDIR /app
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+COPY packages/evam-backend-core /tmp/evam-backend-core
+COPY packages/evam-register-client /tmp/evam-register-client
+RUN pip install --upgrade pip \
+ && pip install --no-deps /tmp/evam-backend-core /tmp/evam-register-client
+
+COPY services/workflows/pyproject.toml ./
+COPY services/workflows/app ./app
+# Playwright is pinned: its version decides which Chromium build is downloaded below.
+RUN pip install . && pip install playwright==1.64.1
+
+# ---- runtime ---------------------------------------------------------------
+# Debian 12, named: Playwright installs the system libraries for a release it knows.
+FROM python:3.12-slim-bookworm AS runtime
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PATH="/opt/venv/bin:$PATH" \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright HOME=/tmp
+RUN groupadd -r worker && useradd -r -g worker worker && mkdir -p /app && chown worker:worker /app
+COPY --from=builder /opt/venv /opt/venv
+# Chromium's headless shell and the system libraries it needs — before the code, so a
+# code change does not download the browser again.
+RUN playwright install --with-deps --only-shell chromium \
+ && rm -rf /var/lib/apt/lists/* && chmod -R a+rX /ms-playwright
+WORKDIR /app
+COPY --chown=worker:worker services/workflows/app ./app
+USER worker
+CMD ["python", "-m", "app.fetch_service"]

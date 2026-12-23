@@ -27,9 +27,11 @@ more words.
     insolvency, regulatory actions and orders, auditor and director resignations,
     credit-rating actions, pledges): a board-meeting notice is not news.
 
-Sources a server cannot read are not pretended: checked from the test box on 16 Oct,
-MCA and BSE refuse a server outright, and NCLT's order and case search needs a captcha.
-They are named as not covered (``NOT_COVERED``) so the screen can say so.
+Rating agencies' actions (``ratings``) and NCLT's daily cause lists (``nclt``) are read
+beside these and matched here too. Sources a server cannot read are not pretended:
+checked from the test box on 16 Oct, MCA and BSE refuse a server outright, and NCLT's
+order and case search needs a captcha. They are named as not covered (``NOT_COVERED``)
+so the screen can say so.
 """
 
 from __future__ import annotations
@@ -46,6 +48,7 @@ import httpx
 from evam_backend_core.logging import get_logger
 
 from app.news.evidence import read_evidence
+from app.news.schedules import desk_tz
 from app.news.triage import triage
 
 log = get_logger("pulse.official")
@@ -64,10 +67,13 @@ NSE_HEADERS = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36
 NOT_COVERED = {
     "MCA": "refuses requests from servers; company status needs a data.gov.in key or a "
            "paid MCA data provider",
-    "NCLT / eCourts": "order and case search needs a captcha (insolvency admissions are "
-                      "covered through IBBI)",
+    "NCLT orders / eCourts": "order and case search needs a captcha (listings are read "
+                             "from NCLT's daily cause lists; admissions through IBBI)",
     "BSE": "refuses requests from servers (listed firms are covered through NSE)",
 }
+
+# Rating agencies whose lists name the company by its registered name (``ratings``).
+RATING_SOURCES = ("CRISIL", "ICRA", "CARE")
 
 # The words that say what FORM a company takes, not which company it is.
 _FORM = re.compile(
@@ -308,7 +314,7 @@ def parse_nse(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 async def fetch_nse(client: httpx.AsyncClient, days: int = 2,
                     timeout: float = 30.0) -> list[dict[str, Any]]:
     """The last ``days`` of announcements for every listed company, adverse only."""
-    today = datetime.now()
+    today = datetime.now(desk_tz())
     frm = (today - timedelta(days=max(1, days))).strftime("%d-%m-%Y")
     resp = await client.get(NSE_ANN % (frm, today.strftime("%d-%m-%Y")),
                             headers=NSE_HEADERS, timeout=timeout, follow_redirects=True)
@@ -355,9 +361,28 @@ async def fetch_ibbi(client: httpx.AsyncClient, pages: int = 3, *, timeout: floa
     return out, read
 
 
-def match_official(records: list[dict[str, Any]], firm: dict[str, Any]) -> list[dict[str, Any]]:
+# One record with its names already normalised: (record, registered-name key, the
+# title's words without the form words, the title's words).
+Prepared = tuple[dict[str, Any], str, str, str]
+
+
+def prepare_records(records: list[dict[str, Any]]) -> list[Prepared]:
+    """Each record's names normalised once for the whole book, not once per firm."""
+    out: list[Prepared] = []
+    for r in records:
+        if r.get("source") in ("IBBI", "NSE", *RATING_SOURCES):
+            out.append((r, norm_company(r.get("debtor") or r.get("company") or ""), "", ""))
+        else:
+            title = r.get("title") or ""
+            out.append((r, "", _words(norm_company(title)), _words(title)))
+    return out
+
+
+def match_official(records: list[dict[str, Any]], firm: dict[str, Any],
+                   prepared: list[Prepared] | None = None) -> list[dict[str, Any]]:
     """The records about THIS firm or one of its key people, each with ``matched`` (the
-    name it was found under) and, for a person, ``about``.
+    name it was found under) and, for a person, ``about``. ``prepared``: the same records
+    through ``prepare_records``, when many firms are matched against them.
 
     IBBI: the debtor's registered name must equal one of the firm's names once the
     company-form words are stripped. SEBI: the firm's full name, or a key person's
@@ -367,30 +392,40 @@ def match_official(records: list[dict[str, Any]], firm: dict[str, Any]) -> list[
     normed = {norm_company(str(n)): str(n) for n in names if len(norm_company(str(n))) >= 4}
     people = [p for p in (firm.get("people") or [])
               if len(str(p.get("name") or "").split()) >= 2]
+    # The needles, once: a firm's names as whole words.
+    firm_needles = [(_words(key), orig) for key, orig in normed.items()
+                    if len(key.split()) >= 2 or len(key) >= 6]
+    people_needles = [(_words(str(p["name"])), p) for p in people]
     out: list[dict[str, Any]] = []
-    for r in records:
-        if r.get("source") in ("IBBI", "NSE"):
+    for r, reg, bare, words in (prepared if prepared is not None
+                                else prepare_records(records)):
+        if r.get("source") in ("IBBI", "NSE", *RATING_SOURCES):
             # Both name the company by its registered name: exact, after the form words.
-            hit = normed.get(norm_company(r.get("debtor") or r.get("company") or ""))
+            hit = normed.get(reg)
             if hit:
                 out.append({**r, "matched": hit})
             continue
-        title = r.get("title") or ""
         # Both sides without the company-form words: the order says "XYZ Ltd", the
         # register "XYZ Limited". A one-word name must be six letters or more.
-        bare = norm_company(title)
-        hit = next((orig for key, orig in normed.items()
-                    if (len(key.split()) >= 2 or len(key) >= 6) and names_in(bare, key)),
-                   None)
+        hit = next((orig for needle, orig in firm_needles
+                    if needle.strip() and needle in bare), None)
         if hit:
             out.append({**r, "matched": hit})
             continue
-        person = next((p for p in people if names_in(title, str(p["name"]))), None)
+        person = next((p for needle, p in people_needles
+                       if needle.strip() and needle in words), None)
         if person:
             role = str(person.get("role") or "").strip()
             label = f"{role} · {person['name']}" if role else str(person["name"])
             out.append({**r, "matched": str(person["name"]), "about": label})
-    forums = {"IBBI": ["IBBI", "NCLT"], "SEBI": ["SEBI"], "NSE": ["Exchange"]}
+    return with_evidence(out)
+
+
+def with_evidence(out: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The evidence reading of each matched record, as an official record: where it was
+    published, and for an action the regulator took, that it was taken."""
+    forums = {"IBBI": ["IBBI", "NCLT"], "SEBI": ["SEBI"], "NSE": ["Exchange"],
+              "NCLT": ["NCLT"], **{a: ["Rating agency"] for a in RATING_SOURCES}}
     for r in out:
         ev = read_evidence(r.get("title", ""), r.get("snippet", ""))
         # The company's own disclosure that something WAS done to it is an action:

@@ -31,17 +31,23 @@ class _Tally:
     input_tokens: int = 0
     output_tokens: int = 0
     seconds: float = 0.0
+    # Of the input, what the provider had on record from an earlier call and charged at
+    # its lower rate (0 where the provider does not say).
+    cached_tokens: int = 0
 
-    def add(self, *, ok: bool, input_tokens: int, output_tokens: int, seconds: float) -> None:
+    def add(self, *, ok: bool, input_tokens: int, output_tokens: int, seconds: float,
+            cached_tokens: int = 0) -> None:
         self.calls += 1
         self.failed += 0 if ok else 1
         self.input_tokens += input_tokens
+        self.cached_tokens += cached_tokens
         self.output_tokens += output_tokens
         self.seconds += seconds
 
     def as_dict(self) -> dict[str, Any]:
         return {"calls": self.calls, "failed": self.failed,
                 "input_tokens": self.input_tokens, "output_tokens": self.output_tokens,
+                "cached_tokens": self.cached_tokens,
                 "total_tokens": self.input_tokens + self.output_tokens,
                 "seconds": round(self.seconds, 1)}
 
@@ -60,12 +66,24 @@ class UsageMeter:
         "sarvam_pages_submitted": 0, "sarvam_pages_succeeded": 0,
         "sarvam_pages_failed": 0})
     doc_formats: dict[str, int] = field(default_factory=dict)
+    # The last model call that came back: which step, when (wall clock), and whether it
+    # hit the output cap — so a screen can show work inside a long step, not "0 of 1".
+    last_stage: str = ""
+    last_at: float = 0.0
+    last_finish: str = ""
 
     def summary(self) -> dict[str, Any]:
         return {"llm": {**self.llm.as_dict(), "engines": sorted(self.engines),
                         "calls_without_usage": self.unreported_calls,
-                        "by_stage": {k: v.as_dict() for k, v in self.by_stage.items()}},
+                        "by_stage": {k: v.as_dict() for k, v in self.by_stage.items()},
+                        "last_stage": self.last_stage, "last_at": self.last_at,
+                        "last_finish": self.last_finish},
                 "documents": {**self.documents, "formats": dict(self.doc_formats)}}
+
+
+def current_stage() -> str:
+    """The step the current model call is made for ("digest", "section" …)."""
+    return _stage.get()
 
 
 def current_meter() -> UsageMeter | None:
@@ -93,6 +111,21 @@ def stage(name: str) -> Iterator[None]:
         _stage.reset(token)
 
 
+def cached_of(usage: dict[str, Any]) -> int:
+    """The input tokens a provider says it already held: OpenAI's dialect nests the count
+    (``prompt_tokens_details.cached_tokens``), Anthropic's and some others give it flat."""
+    details = usage.get("prompt_tokens_details") or usage.get("input_tokens_details") or {}
+    for got in ((details.get("cached_tokens") if isinstance(details, dict) else None),
+                usage.get("cached_tokens"), usage.get("prompt_cache_hit_tokens"),
+                usage.get("cache_read_input_tokens")):
+        try:
+            if got:
+                return int(got)
+        except (TypeError, ValueError):
+            continue
+    return 0
+
+
 def record_llm_call(*, engine: str, ok: bool, started: float,
                     usage: dict[str, Any] | None, finish: str = "",
                     error: str = "") -> None:
@@ -102,21 +135,27 @@ def record_llm_call(*, engine: str, ok: bool, started: float,
     usage = usage or {}
     inp = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
     out = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
+    cached = cached_of(usage)
     name = _stage.get() or "request"
     log.info(
-        "cam_llm_call engine=%s stage=%s ok=%s input_tokens=%d output_tokens=%d "
-        "seconds=%.1f finish=%s%s", engine, name, ok, inp, out, seconds, finish or "-",
-        f" error={error[:200]}" if error else "",
+        "cam_llm_call engine=%s stage=%s ok=%s input_tokens=%d cached_tokens=%d "
+        "output_tokens=%d seconds=%.1f finish=%s%s", engine, name, ok, inp, cached, out,
+        seconds, finish or "-", f" error={error[:200]}" if error else "",
         extra={"event": "cam_llm_call", "engine": engine, "stage": name, "ok": ok,
-               "input_tokens": inp, "output_tokens": out, "seconds": round(seconds, 2),
-               "finish": finish, "usage_reported": bool(usage), "error": error[:500]})
+               "input_tokens": inp, "cached_tokens": cached, "output_tokens": out,
+               "seconds": round(seconds, 2), "finish": finish, "usage_reported": bool(usage),
+               # The names the provider counts under: how a new provider's report is learnt.
+               "usage_keys": sorted(str(k) for k in usage if not str(k).startswith("_")),
+               "error": error[:500]})
     meter = _meter.get()
     if meter is None:
         return
     meter.engines.add(engine)
-    meter.llm.add(ok=ok, input_tokens=inp, output_tokens=out, seconds=seconds)
+    meter.llm.add(ok=ok, input_tokens=inp, output_tokens=out, seconds=seconds,
+                  cached_tokens=cached)
     meter.by_stage.setdefault(name, _Tally()).add(
-        ok=ok, input_tokens=inp, output_tokens=out, seconds=seconds)
+        ok=ok, input_tokens=inp, output_tokens=out, seconds=seconds, cached_tokens=cached)
+    meter.last_stage, meter.last_at, meter.last_finish = name, time.time(), finish
     if ok and not usage:
         meter.unreported_calls += 1
 

@@ -11,10 +11,9 @@ name-match the ask-box scopes by.
 Honesty rules:
 
 * Only DocRAG-supported types travel (.pdf, .xlsx, images). A .zip is UNPACKED
-  server-side and its readable members are indexed as "<zip>/<member>" — with
-  bomb guards (member count, per-file and total size, no nested zips) — and
-  anything unreadable is reported as skipped WITH ITS REASON, never silently
-  dropped.
+  server-side (``app.archive``: bomb guards, one nested level) and its readable
+  members are indexed as "<zip>/<member>"; anything unreadable is reported as
+  skipped WITH ITS REASON, never silently dropped.
 * Uploads are idempotent on DocRAG's side (same bytes → duplicate flag), so
   pressing the button twice indexes nothing twice.
 * The caller needs the same document grant the files already require — the
@@ -23,8 +22,6 @@ Honesty rules:
 
 from __future__ import annotations
 
-import io
-import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +29,7 @@ import httpx
 from fastapi import Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.archive import unpack_zip
 from evam_backend_core.logging import get_logger
 
 log = get_logger("panorama.bridge")
@@ -40,55 +38,22 @@ log = get_logger("panorama.bridge")
 # a new suffix lands there first, then here).
 _SUPPORTED = {".pdf", ".xlsx", ".xls", ".png", ".jpg", ".jpeg", ".webp", ".tiff", ".tif"}
 
-# Zip guards: a desk archive holds a handful of scans, not thousands — anything
-# past these bounds is a mistake or a bomb, and is refused with its reason.
-_ZIP_MAX_MEMBERS = 50
-_ZIP_MAX_MEMBER_BYTES = 30 * 1024 * 1024
-_ZIP_MAX_TOTAL_BYTES = 120 * 1024 * 1024
 
-
-def unpack_zip(blob: bytes, zip_name: str
-               ) -> tuple[list[tuple[str, bytes, str]], list[dict[str, str]]]:
-    """The indexable members of a desk zip: (name-inside-zip, bytes, suffix)
-    plus skipped entries WITH reasons. Names are flattened to their basename —
-    an archive's folder layout is packaging, and a crafted path must never
-    travel anywhere. Nested zips stay closed (one level is a desk archive;
-    two is a bomb's favourite shape)."""
+def indexable_members(blob: bytes, zip_name: str
+                      ) -> tuple[list[tuple[str, bytes, str]], list[dict[str, str]]]:
+    """The members of a desk zip the INDEX can take: (path-inside-zip, bytes, suffix),
+    plus everything else WITH its reason. The reports read HTML and Word from the same
+    archive in-process; DocRAG's index takes only its own types."""
+    members, skips = unpack_zip(blob, zip_name)
     files: list[tuple[str, bytes, str]] = []
-    skipped: list[dict[str, str]] = []
-    try:
-        zf = zipfile.ZipFile(io.BytesIO(blob))
-    except zipfile.BadZipFile:
-        return [], [{"file": zip_name, "reason": "not a readable zip archive"}]
-    members = [m for m in zf.infolist() if not m.is_dir()]
-    if len(members) > _ZIP_MAX_MEMBERS:
-        return [], [{"file": zip_name,
-                     "reason": f"holds {len(members)} files — more than the "
-                               f"{_ZIP_MAX_MEMBERS} an archive of documents has"}]
-    total = 0
+    skipped = [{"file": s["file"], "reason": s["reason"]} for s in skips]
     for m in members:
-        name = Path(m.filename).name
-        suffix = Path(name).suffix.lower()
-        label = f"{zip_name}/{name}"
-        if suffix not in _SUPPORTED:
-            skipped.append({"file": label,
-                            "reason": f"{suffix or 'no extension'} is not "
+        if m.suffix not in _SUPPORTED:
+            skipped.append({"file": f"{zip_name} / {m.name}",
+                            "reason": f"{m.suffix or 'no extension'} is not "
                                       f"readable by the document AI"})
             continue
-        if m.file_size > _ZIP_MAX_MEMBER_BYTES:
-            skipped.append({"file": label, "reason": "larger than 30 MB"})
-            continue
-        total += m.file_size
-        if total > _ZIP_MAX_TOTAL_BYTES:
-            skipped.append({"file": label,
-                            "reason": "archive exceeds the 120 MB indexing budget"})
-            continue
-        try:
-            data = zf.read(m)
-        except Exception:  # noqa: BLE001 - a corrupt member must not kill the rest
-            skipped.append({"file": label, "reason": "could not be read from the zip"})
-            continue
-        files.append((name, data, suffix))
+        files.append((m.name, m.data, m.suffix))
     return files, skipped
 
 
@@ -266,7 +231,7 @@ def mount_panorama_bridge(app: Any, settings: Any, *, denied: Any, verified_emai
                 if blob is None:
                     skipped.append({"file": fname, "reason": why})
                     continue
-                inner, inner_skips = unpack_zip(blob, fname)
+                inner, inner_skips = indexable_members(blob, fname)
                 skipped.extend(inner_skips)
                 for name, data, _sfx in inner:
                     if not _have(f"{fname}/{name}"):
