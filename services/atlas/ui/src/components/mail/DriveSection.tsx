@@ -193,7 +193,7 @@ export default function DriveSection({ open }: { open: boolean }) {
           {st.last_pass?.note && <Typography sx={{ fontSize: 12.5, color: 'text.secondary' }}>{st.last_pass.note}</Typography>}
           {(st.waiting ?? 0) > 0 && (
             <Typography sx={{ fontSize: 12.5, color: 'text.secondary' }}>
-              Folders whose company could not be told from the name wait under Tools → Mail review queue.
+              Folders whose company could not be told from the name wait under Tools → Review queue.
             </Typography>
           )}
           {pasting && (

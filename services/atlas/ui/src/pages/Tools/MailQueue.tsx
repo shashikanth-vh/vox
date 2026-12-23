@@ -6,7 +6,9 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../../auth/AuthContext';
 import { entitiesService } from '../../services/entitiesService';
 import { driveService, mailboxService, placedService, type DriveFolder, type FetchItem, type FiledItem, type LeftOutItem, type PlacedItem, type QueueItem } from '../../services/mailboxService';
-import { REQ_DOCS, documentsService } from '../../services/documentsService';
+import { REQ_DOCS, documentsService, duplicatesService } from '../../services/documentsService';
+import { clientsService } from '../../services/clientsService';
+import DuplicatesPanel from './DuplicatesPanel';
 import { tokens } from '../../theme';
 
 // Personal mail providers: a domain here says nothing about who the sender works for.
@@ -19,8 +21,41 @@ const day = (iso: string) => (iso ? iso.slice(0, 10) : '');
 /** A domain that reads as a bank, NBFC or other financier (esafbank, jiocredit, northernarc…). */
 const LENDER_RX = /bank|fin(ance|serv|corp)?|credit|capital|leas|lend|nbfc|arc$|oxyzo|orix|aerem/i;
 
+/** Everything that waits for a person, read once and shared by the tab counts and the lists. */
+function useWaiting() {
+  const queue = useQuery({
+    queryKey: ['mailbox', 'queue'],
+    queryFn: async () => { const r = await mailboxService.queue(); if (!r.ok) throw new Error(r.error); return r.data!.items; },
+    refetchInterval: 60_000,
+  });
+  const drive = useQuery({
+    queryKey: ['drive', 'queue'],
+    queryFn: async () => { const r = await driveService.queue(); if (!r.ok) throw new Error(r.error); return r.data!.items; },
+    refetchInterval: 60_000,
+  });
+  const links = useQuery({
+    queryKey: ['mailbox', 'fetch'],
+    queryFn: async () => { const r = await mailboxService.fetchList(); if (!r.ok) throw new Error(r.error); return r.data!.items; },
+    refetchInterval: 120_000,
+  });
+  return { queue, drive, links };
+}
+/** The same link sent in several mails is one thing to ask for. */
+const linkLines = (items: FetchItem[]) => new Set(items.map((it) => `${it.entity_id}|${it.url}`)).size;
+
+/** A company PRISM does not have yet, added from the queue: its registered name is asked
+ *  for (the folder's name is offered) and it is created as a client — the same as Clients
+ *  → Add, which refuses a name already on the register. */
+async function addCompany(offer: string, by: string): Promise<{ pick?: Pick; error?: string }> {
+  const name = (window.prompt('Add a new company to PRISM — its registered name:', offer.trim()) || '').trim();
+  if (!name) return {};
+  const r = await clientsService.create({ name }, by);
+  if (!r.ok || !r.entityId) return { error: r.error || 'The company could not be added.' };
+  return { pick: { entityId: r.entityId, label: name } };
+}
+
 /**
- * Tools → Mail review queue: conversations the reader could not place on a company
+ * Tools → Review queue → Needs you: conversations the reader could not place on a company
  * with confidence. A person picks the company (the reader's best guess is offered
  * first), optionally teaches the Register the outside domain so the next one files
  * itself, or ignores the conversation for good. Each person sees their own
@@ -35,11 +70,12 @@ function NeedsYou() {
   const [busy, setBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<{ sev: 'success' | 'error'; msg: string } | null>(null);
 
-  const { data: queue, isLoading, error } = useQuery({
-    queryKey: ['mailbox', 'queue'],
-    queryFn: async () => { const r = await mailboxService.queue(); if (!r.ok) throw new Error(r.error); return r.data!.items; },
-    refetchInterval: 60_000,
-  });
+  const waiting = useWaiting();
+  const { data: queue, isLoading, error } = waiting.queue;
+  const folders = waiting.drive.data || [];
+  const fetchItems = waiting.links.data || [];
+  // One list at a time: mail, Drive and links used to be one page several screens long.
+  const [sec, setSec] = useState<'mail' | 'drive' | 'links' | null>(null);
   const { data: companies = [] } = useQuery({
     queryKey: ['mailbox', 'companies'],
     queryFn: async () => (await entitiesService.list()).filter((c) => c.entityId)
@@ -70,6 +106,16 @@ function NeedsYou() {
     setBusy(null);
     if (!r.ok) { setToast({ sev: 'error', msg: r.error || 'Could not ignore it.' }); return; }
     void qc.invalidateQueries({ queryKey: ['mailbox', 'queue'] });
+  };
+
+  // The company is not in PRISM yet: add it here and the conversation is ready to file.
+  const newCompany = async (it: QueueItem) => {
+    const r = await addCompany('', user.full);
+    if (r.error) { setToast({ sev: 'error', msg: r.error }); return; }
+    if (!r.pick) return;
+    setPicks((s) => ({ ...s, [it.key]: r.pick! }));
+    setToast({ sev: 'success', msg: `${r.pick.label} added to PRISM. Press File on this company to place the conversation.` });
+    void qc.invalidateQueries({ queryKey: ['mailbox', 'companies'] });
   };
 
   const ignoreDomain = async (domain: string, n: number) => {
@@ -175,6 +221,11 @@ function NeedsYou() {
                 <Button size="small" variant="contained" disabled={!p || busy === it.key} onClick={() => attach(it)}>
                   {busy === it.key ? 'Filing…' : 'File on this company'}
                 </Button>
+                {!p && (
+                  <Tooltip title="The company is not in PRISM yet: add it, then file this conversation on it">
+                    <Button size="small" disabled={!!busy} onClick={() => void newCompany(it)}>New company…</Button>
+                  </Tooltip>
+                )}
                 <Button size="small" color="inherit" disabled={busy === it.key} onClick={() => ignore(it)}>Ignore</Button>
                 {domainOf(it) && (
                   <Button size="small" color="inherit" disabled={!!busy}
@@ -186,11 +237,33 @@ function NeedsYou() {
             </Paper>
           );
   };
+  const counts = { mail: items.filter((it) => it.priority !== 'low').length, drive: folders.length, links: linkLines(fetchItems) };
+  const shown = sec ?? (isLoading || counts.mail ? 'mail' : counts.drive ? 'drive' : counts.links ? 'links' : 'mail');
   return (
     <Box>
-      <DriveFolders companies={companies} byId={byId} oversees={oversees}
-        onToast={(t) => setToast(t)} />
-      <FetchList oversees={oversees} onToast={(t) => setToast(t)} />
+      <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap sx={{ mb: 1.5 }}>
+        {([['mail', 'Mail conversations'], ['drive', 'Drive folders and files'], ['links', 'Links to fetch']] as const).map(([k, t]) => (
+          <Chip key={k} label={`${t} · ${counts[k]}`} onClick={() => setSec(k)}
+            color={shown === k ? 'primary' : 'default'} variant={shown === k ? 'filled' : 'outlined'} />
+        ))}
+      </Stack>
+      {/* A failed read says so; it used to return nothing, which reads as "no folder waiting". */}
+      {waiting.drive.error && (
+        <Alert severity="error" sx={{ fontSize: 12.5, mb: 1.5 }}>
+          The Drive folders waiting for a company could not be read: {String((waiting.drive.error as Error).message)}
+        </Alert>
+      )}
+      {waiting.links.error && (
+        <Alert severity="error" sx={{ fontSize: 12.5, mb: 1.5 }}>
+          The links waiting to be fetched could not be read: {String((waiting.links.error as Error).message)}
+        </Alert>
+      )}
+      {shown === 'drive' && (
+        <DriveFolders folders={folders} companies={companies} byId={byId} oversees={oversees} by={user.full}
+          onToast={(t) => setToast(t)} />
+      )}
+      {shown === 'links' && <FetchList items={fetchItems} oversees={oversees} onToast={(t) => setToast(t)} />}
+      {shown === 'mail' && (<>
       <Typography sx={{ fontSize: 13, color: tokens.muted, mb: 1 }}>
         Conversations from connected mailboxes that could not be placed on a company. Pick the company and file it;
         with <b>remember the domain</b> ticked, the next mail from that address files by itself.
@@ -241,6 +314,7 @@ function NeedsYou() {
           <AccordionDetails><Stack spacing={1}>{low.map(renderCard)}</Stack></AccordionDetails>
         </Accordion>
       )}
+      </>)}
       <Snackbar open={!!toast} autoHideDuration={5000} onClose={() => setToast(null)} anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}>
         <Alert severity={toast?.sev || 'success'} onClose={() => setToast(null)} sx={{ fontSize: 12.5 }}>{toast?.msg}</Alert>
       </Snackbar>
@@ -256,27 +330,16 @@ function NeedsYou() {
 /** The book a Progressed Deals folder sits in. */
 const BOOK: Record<string, string> = { own_book: 'Own Book · lending', syndication: 'Syndication · platform deal' };
 
-function DriveFolders({ companies, byId, oversees, onToast }: {
-  companies: Pick[]; byId: Map<string, Pick>; oversees: boolean;
+function DriveFolders({ folders, companies, byId, oversees, by, onToast }: {
+  folders: DriveFolder[]; companies: Pick[]; byId: Map<string, Pick>; oversees: boolean; by: string;
   onToast: (t: { sev: 'success' | 'error'; msg: string }) => void;
 }) {
   const qc = useQueryClient();
   const [picks, setPicks] = useState<Record<string, Pick | null>>({});
   const [busy, setBusy] = useState<string | null>(null);
-  const { data: folders = [], error } = useQuery({
-    queryKey: ['drive', 'queue'],
-    queryFn: async () => { const r = await driveService.queue(); if (!r.ok) throw new Error(r.error); return r.data!.items; },
-    refetchInterval: 60_000,
-  });
-  // A failed read says so; it used to return nothing, which reads as "no folder waiting".
-  if (error) {
-    return (
-      <Alert severity="error" sx={{ fontSize: 12.5, mb: 2.5 }}>
-        The Drive folders waiting for a company could not be read: {String((error as Error).message)}
-      </Alert>
-    );
+  if (folders.length === 0) {
+    return <Typography sx={{ fontSize: 13, color: tokens.muted }}>No Drive folder or file is waiting.</Typography>;
   }
-  if (folders.length === 0) return null;
 
   const pickFor = (f: DriveFolder): Pick | null => {
     if (f.folder_id in picks) return picks[f.folder_id];
@@ -290,6 +353,24 @@ function DriveFolders({ companies, byId, oversees, onToast }: {
     setBusy(null);
     if (!r.ok) { onToast({ sev: 'error', msg: r.error || 'Could not map the folder.' }); return; }
     onToast({ sev: 'success', msg: `“${f.name}” is ${p.label}. Its files are being filed in the Data Register.` });
+    void qc.invalidateQueries({ queryKey: ['drive'] });
+  };
+  // A folder of a company PRISM does not have: add the company and place the folder on
+  // it in one step (it used to mean leaving for Clients and waiting for the next pass).
+  const addNew = async (f: DriveFolder) => {
+    const r = await addCompany((f.path || f.name).split('/').pop() || f.name, by);
+    if (r.error) { onToast({ sev: 'error', msg: r.error }); return; }
+    if (!r.pick) return;
+    setBusy(f.folder_id);
+    const m = await driveService.map(f.folder_id, r.pick.entityId);
+    setBusy(null);
+    void qc.invalidateQueries({ queryKey: ['mailbox', 'companies'] });
+    if (!m.ok) {
+      setPicks((s) => ({ ...s, [f.folder_id]: r.pick! }));
+      onToast({ sev: 'error', msg: `${r.pick.label} was added to PRISM, but the folder could not be placed on it: ${m.error || 'try This is the company'}` });
+      return;
+    }
+    onToast({ sev: 'success', msg: `${r.pick.label} added to PRISM and “${f.name}” placed on it. Its files are being filed in the Data Register.` });
     void qc.invalidateQueries({ queryKey: ['drive'] });
   };
   const ignore = async (f: DriveFolder) => {
@@ -310,6 +391,8 @@ function DriveFolders({ companies, byId, oversees, onToast }: {
     .reduce<Record<string, DriveFolder[]>>((acc, f) => {
       const k = parentOf(f); if (k) (acc[k] = acc[k] || []).push(f); return acc;
     }, {})).filter(([, fs]) => fs.length >= 2).sort((a, b) => b[1].length - a[1].length);
+  // What a group row carries is shown under that row (Show), not again in the list below.
+  const inGroup = new Set(groups.flatMap(([, fs]) => fs.map((f) => f.folder_id)));
   const guessOf = (fs: DriveFolder[]): Pick | null => {
     const s = fs.find((f) => f.suggested)?.suggested;
     return s ? (byId.get(s.entity_id) || { entityId: s.entity_id, label: s.name }) : null;
@@ -340,33 +423,7 @@ function DriveFolders({ companies, byId, oversees, onToast }: {
     void qc.invalidateQueries({ queryKey: ['drive', 'queue'] });
   };
 
-  return (
-    <Box sx={{ mb: 2.5 }}>
-      <Typography sx={{ fontSize: 14, fontWeight: 700, mb: 0.5 }}>Drive folders and files waiting</Typography>
-      {groups.length > 0 && (
-        <GroupPanel
-          title="Several items waiting inside one group's folder"
-          help="Papers and folders inside one group's folder (e.g. Own Book / Sri Chakra): PRISM's best guess is filled in — check it and place them all at once."
-          groups={groups.map(([k, fs]) => ({ key: k, label: `📁 ${k}`, count: fs.length, guess: guessOf(fs) }))}
-          companies={companies} busy={busy?.startsWith('g:') ? `@${busy.slice(2)}` : busy}
-          fileLabel="Place all on this company"
-          onFile={(g, p) => void mapGroup(g.key, p)}
-          onIgnore={(g) => void ignoreGroup(g.key)} />
-      )}
-      {Object.keys(unknownBy).length > 0 && (
-        <Typography sx={{ fontSize: 12.5, color: tokens.muted, mb: 1 }}>
-          Companies not in PRISM yet (each its own folder): {Object.entries(unknownBy).map(([k, n]) => `${k} ${n}`).join(' · ')}.
-          Add them under Clients (an Own Book company is a lending deal, a Syndication one a platform deal) and they
-          file on the next pass; or pick an existing company below, or Ignore.
-        </Typography>
-      )}
-      <Typography sx={{ fontSize: 13, color: tokens.muted, mb: 1 }}>
-        Customer folders whose company could not be told from the name, and files lying outside any company
-        folder whose name names no company. Say which company each one is — once; it is remembered even if it is
-        renamed. <b>Ignore</b> means it is never read.
-      </Typography>
-      <Stack spacing={1}>
-        {folders.map((f) => {
+  const renderFolder = (f: DriveFolder) => {
           const p = pickFor(f);
           return (
             <Paper key={f.folder_id} variant="outlined" sx={{ p: 1.5, borderRadius: 2 }}>
@@ -390,11 +447,44 @@ function DriveFolders({ companies, byId, oversees, onToast }: {
                 <Button size="small" variant="contained" disabled={!p || busy === f.folder_id} onClick={() => map(f)}>
                   {busy === f.folder_id ? 'Saving…' : 'This is the company'}
                 </Button>
+                {f.kind !== 'file' && (
+                  <Tooltip title="This company is not in PRISM yet: add it and place this folder on it">
+                    <Button size="small" disabled={busy === f.folder_id} onClick={() => void addNew(f)}>Add as a new company</Button>
+                  </Tooltip>
+                )}
                 <Button size="small" color="inherit" disabled={busy === f.folder_id} onClick={() => ignore(f)}>Ignore</Button>
               </Stack>
             </Paper>
           );
-        })}
+  };
+  return (
+    <Box sx={{ mb: 2.5 }}>
+      {groups.length > 0 && (
+        <GroupPanel
+          title="Several items waiting inside one group's folder"
+          help="Papers and folders inside one group's folder (e.g. Own Book / Sri Chakra): PRISM's best guess is filled in — check it and place them all at once."
+          groups={groups.map(([k, fs]) => ({ key: k, label: `📁 ${k}`, count: fs.length, guess: guessOf(fs) }))}
+          companies={companies} busy={busy?.startsWith('g:') ? `@${busy.slice(2)}` : busy}
+          fileLabel="Place all on this company"
+          renderItems={(k) => (groups.find(([key]) => key === k)?.[1] || []).map(renderFolder)}
+          onFile={(g, p) => void mapGroup(g.key, p)}
+          onIgnore={(g) => void ignoreGroup(g.key)} />
+      )}
+      {Object.keys(unknownBy).length > 0 && (
+        <Typography sx={{ fontSize: 12.5, color: tokens.muted, mb: 1 }}>
+          Companies not in PRISM yet (each its own folder): {Object.entries(unknownBy).map(([k, n]) => `${k} ${n}`).join(' · ')}.
+          <b> Add as a new company</b> on a folder's line adds it to PRISM (you can correct the name) and places the
+          folder on it; or pick an existing company, or Ignore. Its deal — a lending deal for Own Book, a platform
+          deal for Syndication — is added under Clients as before.
+        </Typography>
+      )}
+      <Typography sx={{ fontSize: 13, color: tokens.muted, mb: 1 }}>
+        Customer folders whose company could not be told from the name, and files lying outside any company
+        folder whose name names no company. Say which company each one is — once; it is remembered even if it is
+        renamed. <b>Ignore</b> means it is never read.
+      </Typography>
+      <Stack spacing={1}>
+        {folders.filter((f) => !inGroup.has(f.folder_id)).map(renderFolder)}
       </Stack>
     </Box>
   );
@@ -407,48 +497,86 @@ function DriveFolders({ companies, byId, oversees, onToast }: {
  * the file (as an attachment, or shared to them) and dismisses the item. Google Drive
  * items are tried again by themselves every few hours.
  */
-function FetchList({ oversees, onToast }: {
-  oversees: boolean; onToast: (t: { sev: 'success' | 'error'; msg: string }) => void;
+function FetchList({ items, oversees, onToast }: {
+  items: FetchItem[]; oversees: boolean; onToast: (t: { sev: 'success' | 'error'; msg: string }) => void;
 }) {
   const qc = useQueryClient();
   const [busy, setBusy] = useState<string | null>(null);
-  const { data: items = [] } = useQuery({
-    queryKey: ['mailbox', 'fetch'],
-    queryFn: async () => { const r = await mailboxService.fetchList(); if (!r.ok) throw new Error(r.error); return r.data!.items; },
-    refetchInterval: 120_000,
+  const [open, setOpen] = useState<Record<string, boolean>>({});
+  if (items.length === 0) {
+    return <Typography sx={{ fontSize: 13, color: tokens.muted }}>No linked document is waiting.</Typography>;
+  }
+  // By company, and a link once: the same share sent in three mails is one file to ask for.
+  type Line = { first: FetchItem; all: FetchItem[] };
+  const byCo = new Map<string, { name: string; lines: Line[] }>();
+  items.forEach((it) => {
+    const k = it.entity_id || 'unknown';
+    const co = byCo.get(k) || { name: it.entity_name || 'Unknown company', lines: [] };
+    const line = co.lines.find((l) => l.first.url === it.url);
+    if (line) line.all.push(it); else co.lines.push({ first: it, all: [it] });
+    byCo.set(k, co);
   });
-  if (items.length === 0) return null;
-  const dismiss = async (it: FetchItem) => {
-    setBusy(it.key);
-    const r = await mailboxService.dismissFetch(it.key);
+  const cos = [...byCo.entries()].sort((a, b) => b[1].lines.length - a[1].lines.length || a[1].name.localeCompare(b[1].name));
+  const dismiss = async (key: string, its: FetchItem[]) => {
+    setBusy(key);
+    const bad: string[] = [];
+    for (const it of its) { const r = await mailboxService.dismissFetch(it.key); if (!r.ok) bad.push(r.error || 'not dismissed'); }
     setBusy(null);
-    if (!r.ok) { onToast({ sev: 'error', msg: r.error || 'Could not dismiss it.' }); return; }
+    if (bad.length) onToast({ sev: 'error', msg: `Could not dismiss ${bad.length} of ${its.length}: ${bad[0]}` });
     void qc.invalidateQueries({ queryKey: ['mailbox', 'fetch'] });
   };
   return (
     <Box sx={{ mb: 2.5 }}>
-      <Typography sx={{ fontSize: 14, fontWeight: 700, mb: 0.5 }}>Fetch list — linked documents not yet in PRISM</Typography>
       <Typography sx={{ fontSize: 13, color: tokens.muted, mb: 1 }}>
-        Files a customer sent as a link that PRISM could not open. Ask the sender for the file, then dismiss the
-        line. Google Drive links are tried again by themselves once the file is shared or the mailbox owner connects Drive.
+        Files a customer sent as a link that PRISM could not open, by company. Ask the sender for the file, then dismiss
+        the line. Google Drive links are tried again by themselves once the file is shared or the mailbox owner connects Drive.
       </Typography>
       <Stack spacing={0.75}>
-        {items.map((it) => (
-          <Paper key={it.key} variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
-            <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
-              <Chip size="small" label={it.service} variant="outlined" />
-              <Typography sx={{ fontSize: 13.5, fontWeight: 600 }}>{it.entity_name || 'Unknown company'}</Typography>
-              <Typography sx={{ fontSize: 12, color: tokens.muted }}>
-                {it.subject ? `“${it.subject}”` : ''}{it.date ? ` · ${it.date.slice(0, 10)}` : ''}
-                {it.who ? ` · from ${it.who}` : ''}{oversees ? ` · ${it.mailbox}` : ''}
-              </Typography>
-              <Box sx={{ flex: 1 }} />
-              <Button size="small" href={it.url} target="_blank" rel="noreferrer">Open link</Button>
-              <Button size="small" color="inherit" disabled={busy === it.key} onClick={() => void dismiss(it)}>Dismiss</Button>
-            </Stack>
-            <Typography sx={{ fontSize: 12, color: tokens.muted, mt: 0.25 }}>Why: {it.reason}</Typography>
-          </Paper>
-        ))}
+        {cos.map(([k, co]) => {
+          const all = co.lines.flatMap((l) => l.all);
+          const isOpen = open[k] ?? co.lines.length <= 2;
+          const services = Object.entries(co.lines.reduce<Record<string, number>>((acc, l) => {
+            acc[l.first.service] = (acc[l.first.service] || 0) + 1; return acc; }, {})).map(([sv, n]) => `${sv} ${n}`).join(' · ');
+          return (
+            <Paper key={k} variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
+              <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+                <Typography sx={{ fontSize: 13.5, fontWeight: 600 }}>{co.name}</Typography>
+                <Typography sx={{ fontSize: 12, color: tokens.muted }}>{services}</Typography>
+                <Box sx={{ flex: 1 }} />
+                <Button size="small" variant="text" onClick={() => setOpen((o) => ({ ...o, [k]: !isOpen }))}
+                  endIcon={<ExpandMoreIcon sx={{ transform: isOpen ? 'rotate(180deg)' : 'none' }} />}>
+                  {isOpen ? 'Hide' : 'Show'} the {co.lines.length} {co.lines.length === 1 ? 'link' : 'links'}
+                </Button>
+                {co.lines.length > 1 && (
+                  <Button size="small" color="inherit" disabled={!!busy}
+                    onClick={() => { if (window.confirm(`Dismiss all ${co.lines.length} links waiting for ${co.name}?`)) void dismiss(k, all); }}>
+                    {busy === k ? 'Dismissing…' : 'Dismiss all'}
+                  </Button>
+                )}
+              </Stack>
+              {isOpen && co.lines.map(({ first: it, all: same }) => (
+                <Stack key={it.key} direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap
+                  sx={{ borderTop: `1px solid ${tokens.line}`, mt: 0.75, pt: 0.75 }}>
+                  <Chip size="small" label={it.service} variant="outlined" />
+                  <Box sx={{ flex: 1, minWidth: 240 }}>
+                    <Typography sx={{ fontSize: 12.5 }}>
+                      {it.subject ? `“${it.subject}”` : 'A linked file'}
+                      {same.length > 1 ? <b> · sent {same.length} times</b> : null}
+                    </Typography>
+                    <Typography sx={{ fontSize: 12, color: tokens.muted }}>
+                      {[it.date ? it.date.slice(0, 10) : '', it.who ? `from ${it.who}` : '', oversees ? it.mailbox : '', it.reason]
+                        .filter(Boolean).join(' · ')}
+                    </Typography>
+                  </Box>
+                  <Button size="small" href={it.url} target="_blank" rel="noreferrer">Open link</Button>
+                  <Button size="small" color="inherit" disabled={!!busy} onClick={() => void dismiss(it.key, same)}>
+                    {busy === it.key ? 'Dismissing…' : 'Dismiss'}
+                  </Button>
+                </Stack>
+              ))}
+            </Paper>
+          );
+        })}
       </Stack>
     </Box>
   );
@@ -521,21 +649,33 @@ function GroupPanel({ title, help, groups, companies, busy, fileLabel, onFile, o
 
 
 /**
- * Tools → Mail review queue, in three views. **Needs you** is the only list that waits on
- * a person (and the only one counted); **Filed by PRISM** and **Left out** are there to
- * look at when you want to check the reader's work.
+ * Tools → Review queue: everything PRISM leaves to a person, in one place. **Needs you**
+ * (mail, Drive folders, links) and **Duplicates** wait on a person and are counted;
+ * **Filed by PRISM**, **Documents placed** and **Left out** are there to check the
+ * reader's work. (Duplicates was a separate card and dialog until release 408.)
  */
 export default function MailQueue() {
-  const [tab, setTab] = useState<'needs' | 'filed' | 'placed' | 'left'>('needs');
+  const [tab, setTab] = useState<'needs' | 'dups' | 'filed' | 'placed' | 'left'>('needs');
+  const w = useWaiting();
+  const needs = (w.queue.data || []).filter((it) => it.priority !== 'low').length + (w.drive.data || []).length
+    + linkLines(w.links.data || []);
+  const { data: dupCheck = 0 } = useQuery({
+    queryKey: ['duplicates', 'to-check'],
+    queryFn: async () => { const r = await duplicatesService.overview(); return r.ok ? r.items.reduce((n, c) => n + c.to_check, 0) : 0; },
+    staleTime: 5 * 60_000,
+  });
   return (
     <Box>
-      <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ mb: 1.5, borderBottom: 1, borderColor: 'divider' }}>
-        <Tab value="needs" label="Needs you" />
+      <Tabs value={tab} onChange={(_, v) => setTab(v)} variant="scrollable" allowScrollButtonsMobile
+        sx={{ mb: 1.5, borderBottom: 1, borderColor: 'divider' }}>
+        <Tab value="needs" label={needs ? `Needs you (${needs})` : 'Needs you'} />
+        <Tab value="dups" label={dupCheck ? `Duplicates (${dupCheck})` : 'Duplicates'} />
         <Tab value="filed" label="Filed by PRISM" />
         <Tab value="placed" label="Documents placed by PRISM" />
         <Tab value="left" label="Left out" />
       </Tabs>
       {tab === 'needs' && <NeedsYou />}
+      {tab === 'dups' && <DuplicatesPanel />}
       {tab === 'filed' && <FiledByPrism />}
       {tab === 'placed' && <PlacedByPrism />}
       {tab === 'left' && <LeftOut />}

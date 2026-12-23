@@ -473,9 +473,10 @@ export const explorerService = {
 };
 
 /* ------------------------------------------------------------------ duplicates (release 401)
- * Tools → Duplicates. The register keeps one copy of each document by CONTENT: exact
- * copies (same cells / text, any bytes) are folded into the best one on their own and can
- * be put back; look-alike scans and same-name versions wait for a person. */
+ * Tools → Review queue → Duplicates. The register keeps one copy of each document by
+ * CONTENT: exact copies (same cells / text, any bytes) are folded into the best one on
+ * their own and can be put back; a file whose content differs is never a duplicate. Only
+ * same-name scans whose numbers could not be read wait for a person. */
 export interface DupDoc {
   id: string; title: string; filename?: string | null; section?: string | null; row?: string | null;
   status: string; size?: number | null; at?: string | null; by?: string | null; sources: string[];
@@ -492,7 +493,10 @@ const dupErr = (e: any, what: string) =>
 export const duplicatesService = {
   async overview(): Promise<{ ok: boolean; items: DupCompany[]; stillReading: number; error?: string }> {
     try {
-      const r: any = await api.get('/documents/duplicates/overview');
+      // Longer than the usual 15 s: right after an upgrade the register is busy reading
+      // every file again, and a list that gives up reads as "no duplicates".
+      const { default: axiosClient } = await import('../api/axiosClient');
+      const r: any = (await axiosClient.get('/documents/duplicates/overview', { timeout: 90_000 })).data;
       return { ok: true, items: r?.items || [], stillReading: Number(r?.still_reading || 0) };
     } catch (e: any) {
       return { ok: false, items: [], stillReading: 0, error: dupErr(e, 'Could not load duplicates') };
@@ -500,7 +504,8 @@ export const duplicatesService = {
   },
   async company(entityId: string): Promise<{ ok: boolean; folded: DupDoc[]; check: DupGroup[]; stillReading: number; error?: string }> {
     try {
-      const r: any = await api.get(`/documents/duplicates/company/${entityId}`);
+      const { default: axiosClient } = await import('../api/axiosClient');
+      const r: any = (await axiosClient.get(`/documents/duplicates/company/${entityId}`, { timeout: 90_000 })).data;
       return { ok: true, folded: r?.folded || [], check: r?.check || [], stillReading: Number(r?.still_reading || 0) };
     } catch (e: any) {
       return { ok: false, folded: [], check: [], stillReading: 0, error: dupErr(e, 'Could not load this company') };

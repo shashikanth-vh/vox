@@ -59,6 +59,20 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **Tools: one Review queue (release 408).** The Duplicates card and the Mail review
+  queue are one card, **Review queue**, with tabs: Needs you, Duplicates, Filed by PRISM,
+  Documents placed by PRISM, Left out. Needs you and Duplicates carry their counts. Needs
+  you shows one list at a time (Mail conversations, Drive folders and files, Links to
+  fetch) instead of one page several screens long. Drive: the items of a group's folder
+  sit under the group's row and are no longer repeated below; **Add as a new company** on
+  a folder adds the company to PRISM (name offered from the folder, editable) and places
+  the folder on it, and **New company…** does the same for a conversation with no company
+  picked. Links to fetch: by company, a link once however many mails carried it, Dismiss
+  all per company. Duplicates: the company list no longer times out on a large register
+  ("Could not load duplicates (HTTP no response)"): it asked every company with two
+  documents for its scans, and now asks only those with two scans already read; the screen
+  waits 90 s instead of 15 s, a failed read no longer says "No duplicates found yet", and
+  it has Try again. No change to what the reader files or to what counts as a duplicate.
 - **Security: a door open without sign-in can no longer be walked out of.** The search
   agents' door (`/pulse/v1/news/bot/*`) and the enquiry links are open without a bearer,
   by prefix. The gateway tested the prefix on the path as received, but the client that

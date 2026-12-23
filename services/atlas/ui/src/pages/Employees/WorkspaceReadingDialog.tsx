@@ -321,7 +321,7 @@ export default function WorkspaceReadingDialog({ onClose }: { onClose: () => voi
         </Box>
         <Typography sx={{ fontSize: 12, color: 'text.secondary', mt: 1.5 }}>
           What each person's reading produced: on the server, <code>python3 deploy/mailbox-report.py &lt;email&gt;</code>.
-          Conversations and folders PRISM could not place wait under Tools → Mail review queue. Model: {ws?.engine || '—'}.
+          Conversations and folders PRISM could not place wait under Tools → Review queue. Model: {ws?.engine || '—'}.
         </Typography>
       </DialogContent>
       <DialogActions>

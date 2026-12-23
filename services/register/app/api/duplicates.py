@@ -1,7 +1,7 @@
-"""Tools → Duplicates: one copy per company, by content (release 401, Dec 2026).
+"""Tools → Review queue → Duplicates: one copy per company, by content (release 401, Dec 2026).
 
 * ``GET  /v1/documents/duplicates/overview`` — per company: copies PRISM folded, and
-  groups for a person to check (look-alike scans, same-name versions).
+  groups for a person to check (same-name scans whose numbers could not be read).
 * ``GET  /v1/documents/duplicates/company/{entity_id}`` — that company's folded copies
   (each can be put back) and its groups to check.
 * ``POST /v1/documents/duplicates/check?entity_id=`` — read that company's files now

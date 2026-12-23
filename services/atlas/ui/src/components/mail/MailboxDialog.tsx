@@ -162,7 +162,7 @@ export default function MailboxDialog({ open, onClose }: { open: boolean; onClos
               </Typography>
             )}
             <Typography sx={{ fontSize: 12.5, color: 'text.secondary' }}>
-              Conversations the reader could not place on a company wait under Tools → Mail review queue.
+              Conversations the reader could not place on a company wait under Tools → Review queue.
             </Typography>
           </Stack>
         )}

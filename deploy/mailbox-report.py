@@ -192,7 +192,7 @@ def build(email: str, since: str, inter: list[dict], docs: list[dict], store: di
         f"and only linked)",
         f"On file from the team's Drive (no review needed): {len(team_docs)}; probably-not-needed mail: "
         f"{len(low_q)}; left out (last 30 days): {len(left)}",
-        f"Waiting for a person: {len(queue)} conversation(s)/meeting(s) in the Mail review queue, "
+        f"Waiting for a person: {len(queue)} conversation(s)/meeting(s) in the Review queue, "
         f"{len(dqueue)} Drive folder(s)/file(s), {len(fetch)} link(s) PRISM could not open, "
         f"{len(pending_docs)} filed document(s) marked Needs review",
     ]
@@ -254,7 +254,7 @@ def build(email: str, since: str, inter: list[dict], docs: list[dict], store: di
 
     # waiting
     parts.append('<h2 id="waiting">Waiting for a person</h2>')
-    parts.append("<h3>Mail review queue (Tools &rarr; Mail review queue)</h3>")
+    parts.append("<h3>Review queue (Tools &rarr; Review queue)</h3>")
     parts.append(table(["Last message", "Subject", "Outside parties", "PRISM's guess"], [
         [ts(q.get("last_at")), q.get("subject"),
          ", ".join(p.get("email") or "" for p in q.get("parties") or [])[:200],

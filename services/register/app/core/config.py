@@ -69,7 +69,7 @@ class Settings(BaseServiceSettings):
     intake_sweep_interval_s: int = 3600
     # Release 401: the duplicates pass reads files already on record (fingerprints them,
     # repairs damaged PDFs) and folds same-content copies; then it looks again every
-    # dedupe_interval_s (0 = off; Tools → Duplicates "Check now" still works).
+    # dedupe_interval_s (0 = off; Tools → Review queue → Duplicates "Check now" still works).
     dedupe_interval_s: int = 1800
 
     # ---- Tracxn (the Company-360 market feed) ----------------------------

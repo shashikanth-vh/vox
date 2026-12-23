@@ -2,7 +2,7 @@
 
 New files are matched by content as they arrive (``ingest`` and ``store_and_register``).
 This module is the clean-up of everything filed before, and the screen behind
-Tools → Duplicates:
+Tools → Review queue → Duplicates:
 
 * :func:`fingerprint_some` — reads a batch of documents that have no fingerprint yet:
   a damaged PDF is REPAIRED in place (new bytes stored beside the old, which are kept),
@@ -502,11 +502,14 @@ async def overview(session: AsyncSession, tenant_id: uuid.UUID, scope_clause: An
     folded = dict((await session.execute(select(Document.entity_id, func.count()).where(
         *base, Document.status == "Superseded", Document.meta.has_key("duplicate"))
         .group_by(Document.entity_id))).all())
-    # companies where a check can find something: more than one live document
-    cand = (await session.execute(select(Document.entity_id).where(
-        *base, Document.status.notin_(DEAD))
-        .group_by(Document.entity_id).having(func.count() > 1))).scalars().all()
-    ids = set(folded) | set(cand)
+    # companies where there can be something to ask: two or more live SCANS already read.
+    # (Asking every company with two documents made this list take longer than the
+    # screen waits once a few thousand files were on record.)
+    cand = set((await session.execute(select(Document.entity_id).where(
+        *base, Document.status.notin_(DEAD), Document.scan_print.is_not(None),
+        Document.meta["fp_v"].as_integer() >= fingerprint.FINGERPRINT_VERSION)
+        .group_by(Document.entity_id).having(func.count() > 1))).scalars().all())
+    ids = set(folded) | cand
     ents = {e.id: e for e in (await session.execute(select(Entity).where(
         Entity.tenant_id == tenant_id, Entity.id.in_(ids)))).scalars()} if ids else {}
     items = []
@@ -514,7 +517,7 @@ async def overview(session: AsyncSession, tenant_id: uuid.UUID, scope_clause: An
         e = ents.get(eid)
         if e is None or e.deleted_at is not None:
             continue
-        check = await suggestions(session, tenant_id, eid) if eid in set(cand) else []
+        check = await suggestions(session, tenant_id, eid) if eid in cand else []
         if not folded.get(eid) and not check:
             continue
         items.append({"entity_id": str(eid), "code": e.code, "name": e.display_name or e.legal_name,

@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Alert, Box, Button, Chip, CircularProgress, Dialog, DialogContent, IconButton, InputAdornment,
+  Alert, Box, Button, Chip, CircularProgress, IconButton, InputAdornment,
   Paper, Radio, Snackbar, Stack, TextField, Tooltip, Typography, useMediaQuery, useTheme,
 } from '@mui/material';
-import CloseIcon from '@mui/icons-material/Close';
 import SearchIcon from '@mui/icons-material/Search';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import UndoIcon from '@mui/icons-material/Undo';
@@ -15,14 +14,14 @@ import {
 import { tokens } from '../../theme';
 
 /**
- * Tools → Duplicates (release 401).
+ * Tools → Review queue → Duplicates (release 401; inside the review queue since 408).
  *
  * PRISM keeps ONE copy of each document per company, by what the file says — not its
  * bytes. Exact copies (the same cells or text: a "(2)" download, the same file from mail
  * and from Drive) are folded into the best copy on their own; each can be put back here.
- * Two things only a person can settle wait under "To check": scans whose pages all look
- * the same (PRISM cannot read a scan, so it never folds one by itself), and files with
- * the same name but different content (which one is current?).
+ * A file whose content differs is never a duplicate. Only one thing waits for a person
+ * under "To check": two scans with the same name and the same pages whose printed
+ * numbers PRISM could not read well enough to be sure.
  */
 
 const FOLDER: Record<string, string> = Object.fromEntries([
@@ -250,7 +249,7 @@ function CompanyPanel({ company, onChanged, onBack }: { company: DupCompany; onC
   );
 }
 
-export default function DuplicatesDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+export default function DuplicatesPanel() {
   const theme = useTheme();
   const phone = useMediaQuery(theme.breakpoints.down('md'));
   const [items, setItems] = useState<DupCompany[]>([]);
@@ -268,7 +267,7 @@ export default function DuplicatesDialog({ open, onClose }: { open: boolean; onC
     setErr(null); setItems(r.items); setReading(r.stillReading);
     if (!keepSel) setSel(null);
   };
-  useEffect(() => { if (open) void load(false); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { void load(false); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const shown = useMemo(() => {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
@@ -283,7 +282,7 @@ export default function DuplicatesDialog({ open, onClose }: { open: boolean; onC
       {loading && <CircularProgress size={20} />}
       {!loading && shown.length === 0 && (
         <Typography sx={{ fontSize: 13, color: tokens.muted, p: 1 }}>
-          {items.length ? 'No company matches.' : 'No duplicates found yet.'}
+          {items.length ? 'No company matches.' : err ? '' : 'No duplicates found yet.'}
         </Typography>
       )}
       <Stack spacing={0.5}>
@@ -304,34 +303,29 @@ export default function DuplicatesDialog({ open, onClose }: { open: boolean; onC
   );
 
   return (
-    <Dialog open={open} onClose={onClose} fullWidth maxWidth="lg" fullScreen={phone}>
-      <Stack direction="row" alignItems="flex-start" sx={{ px: 2.5, pt: 2, pb: 1 }}>
-        <Box sx={{ flex: 1 }}>
-          <Typography sx={{ fontSize: 18, fontWeight: 700 }}>Duplicates</Typography>
-          <Typography sx={{ fontSize: 12.5, color: tokens.muted }}>
-            PRISM keeps one copy of each document: a file that says exactly the same as another is put away on its own
-            (and can be put back). A file whose content differs is never a duplicate. You are asked only about same-name
-            scans whose numbers PRISM could not read well enough.
-            {totals.check || totals.folded ? ` ${totals.check} to check · ${totals.folded} copies removed.` : ''}
-            {reading ? ` Still reading ${reading} older files — this list grows as it goes.` : ''}
-          </Typography>
+    <Box>
+      <Typography sx={{ fontSize: 13, color: tokens.muted, mb: 1.25 }}>
+        PRISM keeps one copy of each document: a file that says exactly the same as another is put away on its own
+        (and can be put back). A file whose content differs is never a duplicate. You are asked only about same-name
+        scans whose numbers PRISM could not read well enough.
+        {totals.check || totals.folded ? ` ${totals.check} to check · ${totals.folded} copies removed.` : ''}
+        {reading ? ` Still reading ${reading} older files — this list grows as it goes.` : ''}
+      </Typography>
+      {err && (
+        <Alert severity="error" sx={{ mb: 1.5 }}
+          action={<Button size="small" color="inherit" onClick={() => void load()}>Try again</Button>}>{err}</Alert>
+      )}
+      {phone ? (sel ? <CompanyPanel company={sel} onChanged={() => void load()} onBack={() => setSel(null)} /> : list) : (
+        <Box sx={{ display: 'grid', gridTemplateColumns: '280px minmax(0,1fr)', gap: 2.5, minHeight: 360 }}>
+          <Box sx={{ maxHeight: '70vh', overflow: 'auto', pr: 0.5 }}>{list}</Box>
+          {sel ? <CompanyPanel key={sel.entity_id} company={sel} onChanged={() => void load()} />
+            : (
+              <Stack alignItems="center" justifyContent="center" sx={{ color: tokens.muted, textAlign: 'center', p: 3 }}>
+                <Typography sx={{ fontSize: 14 }}>{err ? 'The list could not be read.' : 'Pick a company on the left.'}</Typography>
+              </Stack>
+            )}
         </Box>
-        <IconButton aria-label="Close" onClick={onClose}><CloseIcon /></IconButton>
-      </Stack>
-      <DialogContent sx={{ pt: 1 }}>
-        {err && <Alert severity="error" sx={{ mb: 1.5 }}>{err}</Alert>}
-        {phone ? (sel ? <CompanyPanel company={sel} onChanged={() => void load()} onBack={() => setSel(null)} /> : list) : (
-          <Box sx={{ display: 'grid', gridTemplateColumns: '280px minmax(0,1fr)', gap: 2.5, minHeight: 480 }}>
-            <Box sx={{ maxHeight: '70vh', overflow: 'auto', pr: 0.5 }}>{list}</Box>
-            {sel ? <CompanyPanel key={sel.entity_id} company={sel} onChanged={() => void load()} />
-              : (
-                <Stack alignItems="center" justifyContent="center" sx={{ color: tokens.muted, textAlign: 'center', p: 3 }}>
-                  <Typography sx={{ fontSize: 14 }}>Pick a company on the left.</Typography>
-                </Stack>
-              )}
-          </Box>
-        )}
-      </DialogContent>
-    </Dialog>
+      )}
+    </Box>
   );
 }

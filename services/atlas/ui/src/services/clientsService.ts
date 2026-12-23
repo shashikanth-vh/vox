@@ -59,7 +59,7 @@ export const clientsService = {
   // unknown sector) has to reach the user instead of console.warn. The local-store
   // insert stays optimistic so the grid updates instantly, and mock mode skips
   // straight to it.
-  async create(input: { name: string; sector?: string; lens?: string; state?: string; toi?: string; about?: string; cin?: string; city?: string; country?: string; address?: string }, by: string): Promise<{ ok: boolean; error?: string; code?: string }> {
+  async create(input: { name: string; sector?: string; lens?: string; state?: string; toi?: string; about?: string; cin?: string; city?: string; country?: string; address?: string }, by: string): Promise<{ ok: boolean; error?: string; code?: string; entityId?: string }> {
     const name = (input.name || '').trim();
     if (!name) return { ok: false, error: 'Company name is required' };
     // The duplicate check asks the REGISTER, not the browser's cache. That cache holds
@@ -103,7 +103,7 @@ export const clientsService = {
     }
     db().clients[code] = client;
     writeAudit(by, 'Client created', code, name);
-    return { ok: true, code };
+    return { ok: true, code, entityId: client.entityId };
   },
   // UI field → the EntityUpdate wire name. `/clients/{code}` never existed on the
   // register (a client IS an entity, addressed by UUID), so every client edit and

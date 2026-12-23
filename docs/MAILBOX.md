@@ -32,7 +32,7 @@ read until they connect it, and they can disconnect any time.
   (a password reset, the app revoked from your Google account, the account
   suspended). Nothing already filed is touched.
 
-## The review queue — Tools → Mail review queue
+## The review queue — Tools → Review queue
 
 A conversation the reader could not attach with confidence (no known domain, no
 company name in it, or a name match too weak to act on) waits here with its
@@ -87,7 +87,7 @@ own words. The Data Register shows under those four rows:
 All of a company's accounts count together (one account's statements do not show
 another's gaps yet). Files whose period PRISM could not read are counted on the line.
 
-**Documents placed by PRISM** (Tools → Mail review queue): what PRISM placed on file and
+**Documents placed by PRISM** (Tools → Review queue): what PRISM placed on file and
 nobody accepted yet, newest first. *Looks right* accepts it (or all shown at once);
 *Move…* re-files it in another folder / row and PRISM learns: files with the same kind
 of name — "Stock_AsOf_20251231.xlsx" and "Stock AsOf 20260131.xlsx" are both "stock" —
@@ -222,8 +222,14 @@ all read.
 
 ## Review in three views, and the reading schedule (release 383)
 
-**Tools → Mail review queue** has three tabs. Only the first waits on a person, and
-only it is counted:
+**Tools → Review queue** is one place for everything PRISM leaves to a person (release
+408; it was "Mail review queue" plus a separate Duplicates card). Five tabs; **Needs you**
+and **Duplicates** wait on a person and are counted on their tabs. Needs you shows one
+list at a time: Mail conversations, Drive folders and files, Links to fetch. A Drive
+group's items sit under the group's row (Show); links are listed by company, the same
+link once however many mails carried it. **Add as a new company** on a Drive folder (and
+**New company…** on a conversation with no company picked) adds a company PRISM does not
+have yet, as Clients → Add does, and places the folder on it.
 
 - **Needs you** — mail the reader could not place that looks like business (a likely
   company, a business domain, files or links, a real exchange); Drive folders and files
@@ -262,7 +268,7 @@ the next read.
 
 ## Keeping the review lists short (release 381)
 
-**Mail review queue.** A conversation reaches the queue only when no rule places it
+**Review queue.** A conversation reaches the queue only when no rule places it
 and it is not obviously a service provider's:
 
 - *Placed by itself now:* a sender's domain that looks like exactly one company's
@@ -364,7 +370,7 @@ python3 deploy/mailbox-report.py prateek@evamfinance.com --since 2026-11-01
 It reads the running database and Pulse's memory (nothing is changed) and writes
 `prism-activity-<name>-<date>.html`: the conversations and meetings logged as
 interactions and the documents filed, company by company; and what waits for a
-person — the Mail review queue, Drive folders and files waiting, the Fetch list, and
+person — the Review queue, Drive folders and files waiting, the Fetch list, and
 filed documents still marked *Needs review*.
 
 ## Meeting notes (Gemini) — filed as meetings
@@ -377,7 +383,7 @@ notes, and the outside invitees as attendees.
 
 - **Which company:** an outside invitee's address in the notes (acmesolar.in → Acme
   Solar), else the company's name in the meeting's title. A name only inside the notes
-  is a guess: the meeting waits in the Mail review queue as "Meeting: …".
+  is a guess: the meeting waits in the Review queue as "Meeting: …".
 - **Internal meetings** (no outside invitee, no company in the title — a pipeline
   review, a team sync) are left out and counted as *internal meeting notes*.
 - **Once per meeting:** every attendee gets their own copy of the notes; the meeting
@@ -421,7 +427,7 @@ Nothing is read until a folder is chosen. Every hour:
 
 * each folder inside it is matched to a company by its name (the client master's name,
   the legal name without Pvt Ltd, the company code, or a news alias). A folder whose
-  name does not clearly name ONE company waits under **Tools → Mail review queue →
+  name does not clearly name ONE company waits under **Tools → Review queue →
   Drive folders waiting**; saying which company it is happens once, remembered by the
   folder's id (renaming it later changes nothing). *Ignore* = never read;
 * each matched folder is read, subfolders too (five levels), and every file is filed in
@@ -460,7 +466,7 @@ filed like attachments — as Drive items, so the Drive reader and the mailbox r
 on their identity and never file one twice. Links PRISM cannot open — **SharePoint,
 OneDrive, Zoho WorkDrive, Dropbox, WeTransfer, Box, Read AI / Otter reports** — and Drive
 links that are not shared with the mailbox owner, or whose owner has not connected Drive,
-go on the **Fetch list** (Tools → Mail review queue): company, service, who sent it and
+go on the **Fetch list** (Tools → Review queue): company, service, who sent it and
 why it could not be opened. Someone asks the sender for the file and dismisses the line.
 Drive items on the list are tried again every six hours.
 
@@ -549,7 +555,7 @@ Formats are never mixed: a Word file and its PDF are both kept.
   whose numbers could not be read well enough are asked about; anything else is a
   different document. Files with the same name but different content (versions, other
   months) are never duplicates.
-**Tools → Duplicates** shows per company what was folded (each can be **Put back** — that
+**Tools → Review queue → Duplicates** shows per company what was folded (each can be **Put back** — that
 pair is then never folded or suggested again) and what is **To check** (keep one and
 remove the others, or "They are different documents"). **Check now** reads one company's
 files at once instead of waiting for the background pass.
