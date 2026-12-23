@@ -131,7 +131,8 @@ async def test_the_queue_is_read_again_once_under_the_new_rules(tmp_path):
     reg.firms = FIRMS
     reader.google.added = []
     stats = await reader.run_mailbox("EVAM", "prateek@evamfinance.com")
-    assert stats["filed"] == 1 and stats["queued"] == 1
+    # release 409: what still cannot be placed stays where it is (not taken off and re-queued)
+    assert stats["filed"] == 1 and stats["queued"] == 0
     assert [e["subject"] for e in reader.store.queue("EVAM").values()] == ["Hello"]
     assert rec["queue_sweep"] == mailr.QUEUE_SWEEP
     again = await reader.run_mailbox("EVAM", "prateek@evamfinance.com")

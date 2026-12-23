@@ -59,6 +59,22 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **Mail reader: less waits for a person (release 409).** Four changes to what reaches
+  Tools → Review queue. (1) A company the subject writes out that PRISM does not have is
+  recognised; the queue lists each such company once with its conversations and Drive
+  folders, and **Add to PRISM and file all** adds it and places them. A lender's mail
+  whose subject names a company no longer drops to "Probably not needed". (2) The queue is
+  read again whenever a company is added, renamed or given a domain (it was read again
+  only once per release), so mail that waited for a company files by itself once the
+  company exists. A waiting conversation is no longer taken off the queue before being
+  read again. (3) Left out instead of queued: conversations whose only outside party is a
+  machine's address, privacy and terms notices, temporary passwords, support tickets with
+  their surveys, portal log-in errors, and bare Teams / Meet / Zoom invitations. What
+  already waits and is now left out leaves the queue, except what a person sent there.
+  (4) A name found only in the text is no longer offered as a guess when the subject
+  names another company or the text names several; the queue says which. After the
+  upgrade every mailbox re-reads its queue once on its next pass (no model calls for what
+  still waits). No migration; no new settings.
 - **Tools: one Review queue (release 408).** The Duplicates card and the Mail review
   queue are one card, **Review queue**, with tabs: Needs you, Duplicates, Filed by PRISM,
   Documents placed by PRISM, Left out. Needs you and Duplicates carry their counts. Needs

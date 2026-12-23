@@ -30,7 +30,7 @@ from app.google_workspace import due as _due
 from app.mail.extract import EngineUnavailableError, Extractor
 from app.mail.google import SCOPE as GMAIL_SCOPE
 from app.mail.google import GoogleError, GoogleMail, RateLimitedError, TokenDeadError, decode_b64url
-from app.mail.match import Firm, Match, match_thread, meeting_outsiders
+from app.mail.match import Firm, Hints, Match, hints, match_thread, meeting_outsiders
 from app.mail.privacy import mask, mask_deep
 from app.mail.store import MailStore
 from app.mail.threads import PUBLIC_DOMAINS, SERVICE_SUBJECT_RX, Thread, parse_thread, skip_reason
@@ -47,9 +47,13 @@ MEETING_TYPE = "Virtual Meeting / Video Call"      # Gemini's notes of a Google 
 LEFT_OUT_LISTED = {"automated sender", "service provider", "service or marketing mail",
                    "personal address, no company named", "calendar reply", "multi-customer tracker",
                    "Evam fee record", "PRISM's own mail", "excluded subject", "no new information",
-                   "internal meeting notes"}
+                   "internal meeting notes", "meeting invitation"}
 RETRY_PASSES = 3               # a thread that fails is tried on this many passes
-QUEUE_SWEEP = 383              # bump to have every mailbox re-check its queued conversations once
+QUEUE_SWEEP = 409              # bump to have every mailbox re-check its queued conversations once
+# What a queued conversation is told again when it is re-read (a person's "this one
+# matters" and the day it was queued are kept).
+QUEUE_REFRESHED = ("subject", "last_at", "messages", "parties", "excerpt", "text", "suggested", "named",
+                   "several", "files")
 FirmsFn = Callable[[str], Awaitable[list[Firm]]]
 SubjectFn = Callable[[str, str], Awaitable[tuple[str, str]]]
 FileFn = Callable[[str, str, dict[str, Any]], Awaitable[dict[str, Any]]]
@@ -270,8 +274,9 @@ class MailReader:
             access = await self._access(rec)
             firms = await self._firms(tenant)
             budget = self.config.max_threads_per_run
-            # 0. new matching rules: what waits in the queue is read again, once
-            self._sweep_queue(tenant, email, rec)
+            # 0. new matching rules, or a company added / renamed / given a domain since
+            #    the last pass: what waits in the queue is read again
+            self._sweep_queue(tenant, email, rec, firms)
             # 1. what an earlier pass owes: threads it listed but did not reach, or
             #    could not finish (a refusal, retried up to RETRY_PASSES times) — first.
             retry = rec.setdefault("retry", {})
@@ -488,7 +493,11 @@ class MailReader:
             firm = next((f for f in firms if f.id == known["entity_id"]), None)
             if firm is not None:
                 match = Match(firm, 1.0, "continued")
-        if match is None:
+        weak = match is None or match.confidence < self.config.min_confidence
+        # What the queue is told: a company the subject writes out that PRISM does not
+        # have yet, or that the text names several companies.
+        hint = hints(t, firms, self.config.internal_domains) if weak else Hints()
+        if match is None and not hint:
             # Nothing names a company. Only personal addresses (gmail.com and the like),
             # or a service / marketing mail: not a customer conversation, so it does
             # not go to a person's queue — it is left out and counted.
@@ -501,20 +510,31 @@ class MailReader:
                 self._skip(stats, "service or marketing mail")
                 self._note_left_out(tenant, mailbox, t, "service or marketing mail")
                 return
-        if match is None or match.confidence < self.config.min_confidence:
+        if weak:
             if self._from_service(tenant, t.outsiders(self.config.internal_domains)):
                 # An office landlord, an expense card, a data vendor: names no company.
                 self._skip(stats, "service provider")
                 self._note_left_out(tenant, mailbox, t, "service provider")
                 return
-            if self.store.queue(tenant).get(key) is None:
-                self.store.enqueue(tenant, key, self._queue_entry(t, mailbox, match, tenant=tenant))
-                stats["queued"] += 1
+            self._to_queue(tenant, key, self._queue_entry(t, mailbox, match, tenant=tenant, hint=hint), stats)
             return
         await self.file_conversation(tenant, mailbox, t, match, known)
         stats["filed"] += 1
         await self._learn_domain(tenant, match)
         await self._attachments_of(tenant, mailbox, access, t, key, match.firm, stats)
+
+    def _to_queue(self, tenant: str, key: str, entry: dict[str, Any], stats: dict[str, Any]) -> None:
+        """Queue a conversation, or — already waiting — tell its entry what is known now
+        (it grew, a company was added, the rules changed)."""
+        old = self.store.queue(tenant).get(key)
+        if old is None:
+            self.store.enqueue(tenant, key, entry)
+            stats["queued"] += 1
+            return
+        for f in QUEUE_REFRESHED:
+            old[f] = entry.get(f)
+        if not old.get("rescued_by"):
+            old["priority"], old["why_low"] = entry.get("priority"), entry.get("why_low")
 
     def _service_domains(self, tenant: str) -> set[str]:
         return self.config.service_domains | set(self.store.ignored_domains(tenant))
@@ -527,7 +547,16 @@ class MailReader:
         return self._service_domains(tenant) | self._lender_domains(tenant)
 
     def _note_left_out(self, tenant: str, mailbox: str, t: Thread, why: str) -> None:
-        if why not in LEFT_OUT_LISTED or self.store.queue(tenant).get(t.key) is not None:
+        # Waiting in the queue and now left out (new rules, a domain ignored): it leaves
+        # the queue — unless a person sent it there ("This one matters"), then it stays.
+        q = self.store.queue(tenant)
+        for k in dict.fromkeys((t.key, t.legacy_key)):
+            e = q.get(k)
+            if e is not None and e.get("rescued_by"):
+                return
+            if e is not None:
+                self.store.dequeue(tenant, k)
+        if why not in LEFT_OUT_LISTED:
             return
         outsiders = t.outsiders(self.config.internal_domains)
         sender = next((m.sender for m in t.messages if m.sender.domain not in self.config.internal_domains),
@@ -539,10 +568,11 @@ class MailReader:
             "parties": [p.email for p in outsiders][:5], "messages": len(t.messages),
             "last_at": _iso(t.last.date), "at": time.time()})
 
-    def _priority(self, tenant: str, t: Thread, match: Match | None) -> tuple[str, str | None]:
+    def _priority(self, tenant: str, t: Thread, match: Match | None,
+                  hint: Hints | None = None) -> tuple[str, str | None]:
         """"normal" — a person should place it; "low" — shown under Probably not needed:
         a lender's mail naming no client, or one short note with no company and no files."""
-        if match is not None:
+        if match is not None or hint:
             return "normal", None
         doms = {p.domain for p in t.outsiders(self.config.internal_domains) if p.domain}
         business = doms - PUBLIC_DOMAINS
@@ -596,7 +626,8 @@ class MailReader:
         t.key_override = key          # placed under the identity it was left out under
         firms = await self._firms(tenant)
         match = match_thread(t, firms, self.config.internal_domains, skip_domains=self._not_company_domains(tenant))
-        q = self._queue_entry(t, entry["mailbox"], match, tenant=tenant)
+        q = self._queue_entry(t, entry["mailbox"], match, tenant=tenant,
+                              hint=hints(t, firms, self.config.internal_domains))
         q.update({"priority": "normal", "why_low": None, "rescued_by": by})
         self.store.enqueue(tenant, t.key, q)
         self.store.left_out(tenant).pop(key, None)
@@ -669,19 +700,32 @@ class MailReader:
             self.store.save()
         return gone
 
-    def _sweep_queue(self, tenant: str, email: str, rec: dict[str, Any]) -> None:
-        """Once per new set of matching rules: this mailbox's queued conversations are
-        read again (owed, first in the next passes), so what the new rules can place
-        is filed and what they leave out leaves the queue."""
-        if int(rec.get("queue_sweep") or 0) >= QUEUE_SWEEP:
+    @staticmethod
+    def _book_mark(firms: list[Firm]) -> str:
+        """Changes when a company is added, renamed, or given an alias or a domain."""
+        h = hashlib.sha256()
+        for f in sorted(firms, key=lambda f: f.id):
+            h.update("|".join([f.id, f.name, f.legal_name, *sorted(f.aliases), *sorted(f.domains)]).encode())
+        return h.hexdigest()[:16]
+
+    def _sweep_queue(self, tenant: str, email: str, rec: dict[str, Any], firms: list[Firm] | None = None) -> None:
+        """This mailbox's queued conversations are read again (owed, first in the next
+        passes) whenever they could now be placed: once per new set of matching rules,
+        and whenever the book changed — a company added under Clients or from the queue,
+        renamed, or given a domain. What can now be placed is filed; what the rules now
+        leave out leaves the queue; the rest stays where it is, with its guess refreshed.
+        Nothing is taken off the queue here: a conversation Gmail cannot give back for a
+        few passes keeps waiting for a person instead of vanishing (it used to be
+        dequeued first and re-queued on reading)."""
+        mark = self._book_mark(firms) if firms is not None else rec.get("book_mark")
+        if int(rec.get("queue_sweep") or 0) >= QUEUE_SWEEP and rec.get("book_mark") == mark:
             return
         retry = rec.setdefault("retry", {})
-        q = self.store.queue(tenant)
-        for k, e in list(q.items()):
+        for e in self.store.queue(tenant).values():
             if e.get("mailbox") == email and e.get("thread_id"):
                 retry.setdefault(str(e["thread_id"]), 0)
-                self.store.dequeue(tenant, k)
         rec["queue_sweep"] = QUEUE_SWEEP
+        rec["book_mark"] = mark
 
     async def _meeting_notes(self, tenant: str, mailbox: str, t: Thread, firms: list[Firm],
                              known: dict[str, Any] | None, stats: dict[str, Any], *,
@@ -700,9 +744,8 @@ class MailReader:
             self._note_left_out(tenant, mailbox, t, "internal meeting notes")
             return
         if weak:
-            if self.store.queue(tenant).get(t.key) is None:
-                self.store.enqueue(tenant, t.key, self._queue_entry(t, mailbox, match, tenant=tenant))
-                stats["queued"] += 1
+            self._to_queue(tenant, t.key, self._queue_entry(
+                t, mailbox, match, tenant=tenant, hint=hints(t, firms, self.config.internal_domains)), stats)
             return
         assert match is not None
         await self.file_conversation(tenant, mailbox, t, match, None)
@@ -972,7 +1015,7 @@ class MailReader:
                 break
 
     def _queue_entry(self, t: Thread, mailbox: str, match: Match | None, *,
-                     tenant: str | None = None) -> dict[str, Any]:
+                     tenant: str | None = None, hint: Hints | None = None) -> dict[str, Any]:
         outsiders = (meeting_outsiders(t, self.config.internal_domains) if t.is_meeting_notes
                      else t.outsiders(self.config.internal_domains))
         return {
@@ -985,9 +1028,12 @@ class MailReader:
             "text": mask(t.text(4000)),
             "suggested": ({"entity_id": match.firm.id, "name": match.firm.name,
                            "confidence": match.confidence, "how": match.how} if match else None),
+            # a company the subject writes out that PRISM does not have; several named
+            "named": list(hint.named) if hint else [],
+            "several": list(hint.several) if hint else [],
             "files": sum(1 for m in t.messages for a in m.attachments if not a.inline)
             + sum(len(m.links) for m in t.messages),
-            **dict(zip(("priority", "why_low"), self._priority(tenant, t, match) if tenant else ("normal", None),
+            **dict(zip(("priority", "why_low"), self._priority(tenant, t, match, hint) if tenant else ("normal", None),
                        strict=True)),
             "queued_at": time.time(),
         }

@@ -43,6 +43,12 @@ function useWaiting() {
 /** The same link sent in several mails is one thing to ask for. */
 const linkLines = (items: FetchItem[]) => new Set(items.map((it) => `${it.entity_id}|${it.url}`)).size;
 
+/** A company's name without its corporate tail, to tell "Dexler Energy Private Limited",
+ *  "Dexler Energy Pvt Ltd" and a Drive folder called "Dexler" are the same company. */
+const nameKey = (s: string) => s.toLowerCase().replace(/\(.*?\)/g, ' ')
+  .replace(/\b(private|pvt|limited|ltd|llp|inc|corp|corporation|company|co|plc|india)\b\.?/g, ' ')
+  .replace(/[^a-z0-9]+/g, ' ').trim();
+
 /** A company PRISM does not have yet, added from the queue: its registered name is asked
  *  for (the folder's name is offered) and it is created as a client — the same as Clients
  *  → Add, which refuses a name already on the register. */
@@ -110,7 +116,7 @@ function NeedsYou() {
 
   // The company is not in PRISM yet: add it here and the conversation is ready to file.
   const newCompany = async (it: QueueItem) => {
-    const r = await addCompany('', user.full);
+    const r = await addCompany(it.named?.[0] || '', user.full);
     if (r.error) { setToast({ sev: 'error', msg: r.error }); return; }
     if (!r.pick) return;
     setPicks((s) => ({ ...s, [it.key]: r.pick! }));
@@ -210,6 +216,14 @@ function NeedsYou() {
                 <Chip size="small" sx={{ mt: 0.75 }} variant="outlined" color="primary"
                   label={`Reader's guess: ${it.suggested.name} (${Math.round(it.suggested.confidence * 100)}%, ${it.suggested.how})`} />
               )}
+              {!!it.named?.length && (
+                <Chip size="small" sx={{ mt: 0.75, maxWidth: '100%' }} variant="outlined" color="warning"
+                  label={`Names a company PRISM does not have: ${it.named.join(', ')}`} />
+              )}
+              {!!it.several?.length && (
+                <Chip size="small" sx={{ mt: 0.75, maxWidth: '100%' }} variant="outlined"
+                  label={`Names several companies: ${it.several.join(', ')}`} />
+              )}
               <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" sx={{ mt: 1 }}>
                 <Autocomplete size="small" sx={{ minWidth: 280, flex: 1 }} options={companies}
                   value={p} isOptionEqualToValue={(a, b) => a.entityId === b.entityId}
@@ -237,10 +251,77 @@ function NeedsYou() {
             </Paper>
           );
   };
+  // Companies the queue names that PRISM does not have: one line each, with everything
+  // that waits only for it — conversations whose subject writes the name out, and Drive
+  // folders called by it. Added once, all of it is placed.
+  const missing = (() => {
+    const by = new Map<string, { key: string; name: string; mail: QueueItem[]; folders: DriveFolder[] }>();
+    items.forEach((it) => {
+      const name = it.named?.[0]; const k = name ? nameKey(name) : '';
+      if (!name || !k) return;
+      const g = by.get(k) || { key: k, name, mail: [], folders: [] };
+      g.mail.push(it); by.set(k, g);
+    });
+    folders.filter((f) => f.kind !== 'file' && !f.suggested).forEach((f) => {
+      const fk = nameKey((f.path || f.name).split('/').pop() || f.name);
+      if (!fk) return;
+      const g = [...by.values()].find((x) => x.key === fk || x.key.startsWith(`${fk} `) || fk.startsWith(`${x.key} `));
+      if (g) g.folders.push(f);
+    });
+    return [...by.values()].sort((a, b) => (b.mail.length + b.folders.length) - (a.mail.length + a.folders.length));
+  })();
+  const addMissing = async (g: (typeof missing)[number]) => {
+    const r = await addCompany(g.name, user.full);
+    if (r.error) { setToast({ sev: 'error', msg: r.error }); return; }
+    if (!r.pick) return;
+    setBusy(`n:${g.key}`);
+    const first = nameKey(r.pick.label).split(' ')[0] || '';
+    let ok = 0; const bad: string[] = [];
+    for (const it of g.mail) {
+      // The sender's own domain is remembered only when it is the company's (dexlerenergy.com
+      // for Dexler Energy) — never a lender's, whose mail is about many clients.
+      const d = domainOf(it); const label = (d || '').split('.')[0];
+      const own = !!d && !lenderish(d) && first.length >= 4 && label.length >= 4 && (label.startsWith(first) || first.startsWith(label));
+      const a = await mailboxService.attach(it.key, r.pick.entityId, own);
+      if (a.ok) ok += 1; else bad.push(`${it.subject}: ${a.error}`);
+    }
+    for (const f of g.folders) {
+      const m = await driveService.map(f.folder_id, r.pick.entityId);
+      if (m.ok) ok += 1; else bad.push(`${f.name}: ${m.error}`);
+    }
+    setBusy(null);
+    setToast(bad.length ? { sev: 'error', msg: `${r.pick.label} added; ${ok} placed, not placed: ${bad.slice(0, 3).join(' | ')}` }
+      : { sev: 'success', msg: `${r.pick.label} added to PRISM; ${ok} item(s) placed on it. Mail that names it from now on files by itself.` });
+    void qc.invalidateQueries({ queryKey: ['mailbox'] });
+    void qc.invalidateQueries({ queryKey: ['drive'] });
+  };
   const counts = { mail: items.filter((it) => it.priority !== 'low').length, drive: folders.length, links: linkLines(fetchItems) };
   const shown = sec ?? (isLoading || counts.mail ? 'mail' : counts.drive ? 'drive' : counts.links ? 'links' : 'mail');
   return (
     <Box>
+      {missing.length > 0 && (
+        <Paper variant="outlined" sx={{ p: 1.25, mb: 1.5, borderRadius: 2, bgcolor: tokens.paper }}>
+          <Typography sx={{ fontSize: 13, fontWeight: 700 }}>Companies named here that PRISM does not have yet</Typography>
+          <Typography sx={{ fontSize: 12.5, color: tokens.muted, mb: 0.5 }}>
+            These wait only because the company is missing. <b>Add to PRISM and file all</b> adds it (you can correct
+            the name) and places everything listed on it; mail that names it afterwards files by itself. A company
+            added under Clients has the same effect on the next reading pass.
+          </Typography>
+          {missing.map((g) => (
+            <Stack key={g.key} direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap
+              sx={{ borderTop: `1px solid ${tokens.line}`, py: 0.6 }}>
+              <Typography sx={{ fontSize: 13, fontWeight: 600, flex: '1 1 260px', minWidth: 0, overflowWrap: 'anywhere' }}>{g.name}</Typography>
+              <Typography sx={{ fontSize: 12, color: tokens.muted }}>
+                {[g.mail.length ? `${g.mail.length} conversation${g.mail.length === 1 ? '' : 's'}` : '',
+                  g.folders.length ? `${g.folders.length} Drive folder${g.folders.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ')}
+              </Typography>
+              <Button size="small" variant="contained" disabled={!!busy} onClick={() => void addMissing(g)}>
+                {busy === `n:${g.key}` ? 'Adding…' : 'Add to PRISM and file all'}
+              </Button>
+            </Stack>
+          ))}
+        </Paper>
+      )}
       <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap sx={{ mb: 1.5 }}>
         {([['mail', 'Mail conversations'], ['drive', 'Drive folders and files'], ['links', 'Links to fetch']] as const).map(([k, t]) => (
           <Chip key={k} label={`${t} · ${counts[k]}`} onClick={() => setSec(k)}

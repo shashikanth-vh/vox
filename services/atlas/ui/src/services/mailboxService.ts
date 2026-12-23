@@ -64,6 +64,10 @@ export interface QueueItem {
   priority?: 'normal' | 'low';
   why_low?: string | null;
   rescued_by?: string;
+  /** Companies the subject writes out that PRISM does not have ("Dexler Energy Private Limited"). */
+  named?: string[];
+  /** PRISM's companies named in the text, when it names more than one (a list of cases). */
+  several?: string[];
 }
 
 /** A conversation the reader left out (kept 30 days): subject, sender and why. */

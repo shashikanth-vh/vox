@@ -271,6 +271,30 @@ the next read.
 **Review queue.** A conversation reaches the queue only when no rule places it
 and it is not obviously a service provider's:
 
+- *Release 409, less waiting for a person:*
+  - **A company the subject writes out that PRISM does not have** ("Funding Proposal |
+    Dexler Energy Private Limited") is told to the queue (`named`). Such a conversation is
+    never "a lender's mail that names no client", and a name found only in its text is not
+    offered as a guess. The queue lists these companies once, with the conversations and
+    Drive folders that wait for each: **Add to PRISM and file all** adds the company and
+    places them. A name one typing slip from a company PRISM has ("KVGGN Synergy" for
+    "KVGGN Synrgy") is that company, not a new one; the firm's own name is never offered.
+  - **A text that names several of PRISM's companies** (a lender's list of cases, a
+    credit-committee agenda) carries no guess; the queue shows which companies (`several`).
+  - **The queue is read again whenever the book changes** — a company added (under Clients
+    or from the queue), renamed, or given an alias or a domain — and once after each
+    release that changes the rules. What can now be placed is filed, what is now left out
+    leaves the queue, the rest keeps waiting with its guess refreshed. A conversation a
+    person sent to the queue ("This one matters") is never taken off by a rule. Nothing is
+    taken off the queue before it is read again, so a conversation Gmail cannot return for
+    a few passes keeps waiting.
+  - **Left out, never queued:** a conversation whose every outside party is a machine's
+    address (no-reply, notices, mailer-daemon: colleagues passing round a temporary
+    password); privacy-policy and terms notices; temporary or new passwords; support
+    tickets (`[#20230390476] …`), their satisfaction surveys and portal log-in errors, when
+    nothing names a company; and a message that is only the join block of a Teams, Meet or
+    Zoom call ("meeting invitation": one that says what the call is about is kept).
+
 - *Placed by itself now:* a sender's domain that looks like exactly one company's
   name or code (`inframat.in` → Inframat Alloys — the domain is then added to the
   company, so later mail files at once), and a company's distinctive first word in the

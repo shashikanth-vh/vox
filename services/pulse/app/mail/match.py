@@ -11,10 +11,17 @@ Rules, strongest first; the best rule's score is the confidence:
   0.55  the company's name is in the conversation's text
 Public mail domains (gmail.com, …) never count as a domain match. A match below
 the configured confidence goes to the review queue with the best guess attached.
+
+A name found only in the TEXT is not offered as a guess when the conversation is plainly
+about someone else (release 409): the subject writes out a company PRISM does not have
+("Funding Proposal | Dexler Energy Private Limited"), or the text names several of
+PRISM's companies (a lender's list of cases, a credit-committee agenda). ``hints`` says
+which, for the review queue to show.
 """
 
 from __future__ import annotations
 
+import difflib
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -133,7 +140,8 @@ def match_thread(t: Thread, firms: list[Firm], internal_domains: set[str], *,
     nothing about the customer (never used for a domain look-alike)."""
     if t.is_meeting_notes:
         return match_meeting(t, firms, internal_domains)
-    return _match(t, firms, t.outsiders(internal_domains), t.subject, skip_domains=skip_domains or set())
+    return _match(t, firms, t.outsiders(internal_domains), t.subject, skip_domains=skip_domains or set(),
+                  internal_domains=internal_domains)
 
 
 def meeting_outsiders(t: Thread, internal_domains: set[str]) -> list:
@@ -146,11 +154,12 @@ def match_meeting(t: Thread, firms: list[Firm], internal_domains: set[str]) -> M
     """Gemini's notes of a meeting: the outside invitees' addresses written in the
     notes, then the company's name in the meeting's TITLE (as strong as a subject),
     then a name in the notes' text (weak: below the filing bar, a guess for the queue)."""
-    return _match(t, firms, meeting_outsiders(t, internal_domains), t.meeting_title)
+    return _match(t, firms, meeting_outsiders(t, internal_domains), t.meeting_title,
+                  internal_domains=internal_domains)
 
 
 def _match(t: Thread, firms: list[Firm], outsiders: list, subject_text: str, *,
-           skip_domains: set[str] | None = None) -> Match | None:
+           skip_domains: set[str] | None = None, internal_domains: set[str] | None = None) -> Match | None:
     by_domain = _domain_index(firms)
     by_contact = _contact_index(firms)
     for p in outsiders:
@@ -189,7 +198,96 @@ def _match(t: Thread, firms: list[Firm], outsiders: list, subject_text: str, *,
             if best is None or cand.confidence > best.confidence or (
                     cand.confidence == best.confidence and len(n) > len(best.how)):
                 best = cand
+    if best is not None and best.how.startswith("name in text"):
+        # A name in the text alone is a guess. It is not offered when the conversation is
+        # plainly about someone else: the subject writes out a company PRISM does not
+        # have, or the text names several of PRISM's companies.
+        own = internal_domains or set()
+        if any(not _own(n, own) and not _knows(n, firms) for n in written_names(subject_text)):
+            return None
+        if len(_named_in_text(body, firms)) > 1:
+            return None
     return best
+
+
+# --------------------------------------------------------------------------- #
+# A company written out in a subject, and what the text is about
+# --------------------------------------------------------------------------- #
+# "Dexler Energy Private Limited", "Cathode Power Pvt ltd", "Srichakra Polyplast (India)
+# Pvt Limited": capitalised words ending in a corporate tail.
+_TAIL = r"(?i:private\s+limited|pvt\.?\s*(?:ltd|limited)\.?|limited|ltd\.?|llp|industries)"
+_WORD = r"\(?[A-Z0-9][\w&.'\-]*\)?"
+_WRITTEN_RX = re.compile(r"(?<![\w&])((?:" + _WORD + r"\s+){1,6}" + _TAIL + r")(?![\w])")
+# Words of the request, not of the name ("Documents Required Cathode Power Pvt Ltd").
+_LEAD = set("""re fw fwd documents document docs required requirement requirements request requests proposal
+proposals funding loan sanction facility opportunity transaction new urgent case update updates regarding reg
+mandate application working capital term sheet kyc query queries pending data information details im ims
+in principle for of the and to on from with checklist check list login onboarding docus reminder gentle
+evaluation review final draft revised meeting call discussion note notes brief unsecured secured lease
+leasing financing finance debt syndication""".split())
+
+
+def written_names(subject: str) -> list[str]:
+    """Companies written out in a subject, in order, without the request's own words."""
+    text = re.sub(r"[_|:;,/<>\u2013\u2014]+|\s-\s|\s&\s", " . ", subject or "")
+    out: list[str] = []
+    for m in _WRITTEN_RX.finditer(text):
+        words = m.group(1).split()
+        while len(words) > 1 and words[0].strip("().").lower() in _LEAD:
+            words.pop(0)
+        name = " ".join(words).strip()
+        if len(_key(name)) >= 3 and name not in out:
+            out.append(name)
+    return out
+
+
+def _key(name: str) -> str:
+    """A name without its corporate tail: "dexler energy"."""
+    return _norm(_CORP_RX.sub(" ", name))
+
+
+def _knows(name: str, firms: list[Firm]) -> bool:
+    """PRISM has this company — the same name, or one a typing slip away ("KVGGN Synrgy")."""
+    k = _compact(_key(name))
+    if not k:
+        return True
+    for f in firms:
+        for raw in (f.name, f.legal_name, *f.aliases):
+            other = _compact(_key(raw))
+            if other and (other == k or (min(len(k), len(other)) >= 6
+                                         and difflib.SequenceMatcher(None, k, other).ratio() >= 0.88)):
+                return True
+    return False
+
+
+def _own(name: str, internal_domains: set[str]) -> bool:
+    """The firm itself ("Evam Finance Private Limited" at evamfinance.com)."""
+    k = _compact(_key(name))
+    return any(lab and (k.startswith(lab) or lab.startswith(k))
+               for lab in (d.split(".", 1)[0].lower() for d in internal_domains))
+
+
+@dataclass
+class Hints:
+    named: list[str] = field(default_factory=list)     # written in the subject, not in PRISM
+    several: list[str] = field(default_factory=list)   # PRISM companies named in the text, if 2+
+
+    def __bool__(self) -> bool:
+        return bool(self.named or self.several)
+
+
+def _named_in_text(body: str, firms: list[Firm]) -> list[Firm]:
+    return [f for f in firms if any(f" {n} " in f" {body} " for n in _short_names(f))]
+
+
+def hints(t: Thread, firms: list[Firm], internal_domains: set[str]) -> Hints:
+    """What the review queue is told about a conversation nothing could place: the company
+    its subject writes out that PRISM does not have, and whether it names several."""
+    subject = t.meeting_title if t.is_meeting_notes else t.subject
+    named = [n for n in written_names(subject) if not _own(n, internal_domains) and not _knows(n, firms)]
+    in_text = _named_in_text(_norm(t.text(6000)), firms)
+    in_subject = _named_in_text(_norm(subject), firms)
+    return Hints(named=named[:3], several=[f.name for f in in_text][:6] if len(in_text) > 1 and not in_subject else [])
 
 
 def firm_from_row(row: dict[str, Any]) -> Firm | None:
