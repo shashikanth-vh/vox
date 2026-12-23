@@ -59,6 +59,19 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **Documents: a file whose name says nothing is named from its content (release 410).**
+  "document (8).pdf", "scan0012.pdf", "IMG-…-WA0007.jpg", "New Microsoft Excel
+  Worksheet.xlsx" become what their first page says they are, e.g. "Independent Auditor's
+  Report - Inframat Industries Private Limited - FY 2024-25.pdf", "Bank Statement - HDFC
+  Bank - Apr 2025 to Mar 2026.pdf", "ITR-V Acknowledgement - Namita Banka - AY 2024-25.pdf".
+  The page is read as text, or by OCR for a scan or a photo; about seventy kinds of paper
+  are recognised, with the bank, the other party (only when it is not the company the file
+  is under) and the period. A page that does not say what it is leaves the name alone.
+  Identity and account numbers never go into a name. The original name is kept, shown and
+  searchable, and **Use the name it came with** (the file's details) puts it back for good.
+  New files are named as they are filed; files on record by the background reading pass
+  ("Still reading N older files" now counts them). Register: `app/repositories/naming.py`,
+  `POST /v1/documents/{id}/restore-name`. No migration, no settings, no model calls.
 - **Mail reader: less waits for a person (release 409).** Four changes to what reaches
   Tools → Review queue. (1) A company the subject writes out that PRISM does not have is
   recognised; the queue lists each such company once with its conversations and Drive

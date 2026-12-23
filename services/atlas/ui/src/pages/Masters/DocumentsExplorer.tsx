@@ -137,7 +137,8 @@ function FileTable({ files, withCompany, onOpen, onDownload }: {
             <Box sx={{ minWidth: 0 }}>
               <Typography noWrap sx={{ fontSize: 13.5, fontWeight: 600 }} title={f.entry.name}>{f.entry.name}</Typography>
               <Typography noWrap sx={{ fontSize: 11.5, color: tokens.muted }}>
-                {[size(f.entry.size), withCompany ? rowTitle(f.section, f.row) : '', f.entry.period ? periodText(f.entry.period) : ''].filter(Boolean).join(' · ')}
+                {[size(f.entry.size), withCompany ? rowTitle(f.section, f.row) : '', f.entry.period ? periodText(f.entry.period) : '',
+                  f.entry.cameAs ? `came as ${f.entry.cameAs}` : ''].filter(Boolean).join(' · ')}
               </Typography>
             </Box>
           </Stack>
@@ -210,10 +211,21 @@ function PreviewBody({ file, pv, err, loading, onDownload, minHeight = 480 }: {
 }
 
 /** The preview pane: the file in place where the browser can show it, its details beside. */
-function PreviewDrawer({ file, onClose, onDownload, onOpenRegister }: {
+function PreviewDrawer({ file, onClose, onDownload, onOpenRegister, onChanged }: {
   file: ExplorerFile | null; onClose: () => void; onDownload: (f: ExplorerFile) => void; onOpenRegister: (f: ExplorerFile) => void;
+  onChanged: () => void;
 }) {
   const { pv, err, loading } = usePreview(file);
+  const [nameBusy, setNameBusy] = useState(false);
+  const [nameErr, setNameErr] = useState<string | null>(null);
+  const restoreName = async () => {
+    if (!file?.id) return;
+    setNameBusy(true); setNameErr(null);
+    const r = await documentsService.restoreName(file.id);
+    setNameBusy(false);
+    if (!r.ok) { setNameErr(r.error || 'The name could not be put back.'); return; }
+    onChanged(); onClose();
+  };
   const e = file?.entry;
   const sources = (e?.sources || []).filter((s) => s.kind === 'email' || s.kind === 'drive');
   return (
@@ -242,6 +254,17 @@ function PreviewDrawer({ file, onClose, onDownload, onOpenRegister }: {
             <Box sx={{ p: 2, borderLeft: { md: `1px solid ${tokens.line}` }, overflow: 'auto' }}>
               <Stack spacing={1.25}>
                 <Box><Status f={file} /></Box>
+                {e.cameAs && (
+                  <Box sx={{ p: 1, borderRadius: 1.5, bgcolor: '#F0F8F6', border: `1px solid ${tokens.line}` }}>
+                    <Typography sx={{ fontSize: 12.5 }}>
+                      PRISM named this file from {e.namedFrom || 'its content'}. It came as <b style={{ overflowWrap: 'anywhere' }}>{e.cameAs}</b>.
+                    </Typography>
+                    <Button size="small" sx={{ mt: 0.5, px: 0 }} disabled={nameBusy} onClick={() => void restoreName()}>
+                      {nameBusy ? 'Putting it back…' : 'Use the name it came with'}
+                    </Button>
+                    {nameErr && <Typography sx={{ fontSize: 12, color: tokens.bad }}>{nameErr}</Typography>}
+                  </Box>
+                )}
                 {[['Folder', folderTitle(file.section)], ['Checklist row', rowTitle(file.section, file.row) || 'In the folder (no row)'],
                   ['Period', periodText(e.period) || '—'], ['Size', size(e.size) || '—'], ['Added', day(file.uploadedAt)],
                   ['By', e.by || '—'], ...(e.placedBy ? [['Placed by PRISM', e.placedBy]] : [])].map(([k, v]) => (
@@ -461,7 +484,8 @@ function ColumnsView({ tiles, counts, files, folder, onFolder, onOpen, onDownloa
               <Typography sx={{ fontSize: 14, fontWeight: 700, overflowWrap: 'anywhere' }}>{sel.entry.name}</Typography>
               <Box sx={{ my: 0.75 }}><Status f={sel} /></Box>
               {[['Checklist row', rowTitle(sel.section, sel.row) || 'In the folder'], ['Period', periodText(sel.entry.period) || '—'],
-                ['Size', size(sel.entry.size) || '—'], ['Added', day(sel.uploadedAt)], ['Source', sourceOf(sel)], ['By', sel.entry.by || '—']].map(([k, v]) => (
+                ['Size', size(sel.entry.size) || '—'], ['Added', day(sel.uploadedAt)], ['Source', sourceOf(sel)], ['By', sel.entry.by || '—'],
+                ...(sel.entry.cameAs ? [['Came as', `${sel.entry.cameAs} — named by PRISM; Open to put it back`]] : [])].map(([k, v]) => (
                 <Stack key={k} direction="row" spacing={1} sx={{ fontSize: 12.5, py: 0.2 }}>
                   <Typography sx={{ fontSize: 12.5, color: tokens.muted, width: 104, flexShrink: 0 }}>{k}</Typography>
                   <Typography sx={{ fontSize: 12.5 }}>{v}</Typography>
@@ -779,7 +803,8 @@ export default function DocumentsExplorer() {
         )}
       </Box>
 
-      <PreviewDrawer file={open} onClose={() => setOpen(null)} onDownload={(f) => void download(f)} onOpenRegister={openRegister} />
+      <PreviewDrawer file={open} onClose={() => setOpen(null)} onDownload={(f) => void download(f)} onOpenRegister={openRegister}
+        onChanged={() => { void files.refetch(); void search.refetch(); }} />
       {register && (
         <DataRegisterDialog code={register.code} entityId={register.entityId} open onClose={() => { setRegister(null); void files.refetch(); void comps.refetch(); }} />
       )}

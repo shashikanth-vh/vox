@@ -119,7 +119,9 @@ async def analyse_file(data: bytes, filename: str | None) -> dict[str, Any]:
     """:func:`fingerprint.analyse` off the event loop (reading a big PDF takes a moment)."""
     import asyncio
 
-    return await asyncio.to_thread(fingerprint.analyse, data, filename)
+    from app.repositories import naming
+
+    return await asyncio.to_thread(fingerprint.analyse, data, filename, nameless=naming.says_nothing(filename))
 
 
 def _object_key(
@@ -244,6 +246,18 @@ async def store_and_register(
         payload["content_base64"] = base64.b64encode(data).decode()
 
     new = await register_document(session, tenant_id, actor, payload)
+    # Release 410: a file whose name says nothing ("document (8).pdf", "scan0012.pdf") is
+    # named from its first page; the name it came with is kept and can be put back.
+    from app.repositories import naming
+
+    if naming.says_nothing(filename):
+        named_meta = dict(new.meta or {})
+        try:
+            await naming.apply(session, tenant_id, new, analysis.get("head"), named_meta)
+        except Exception:  # noqa: BLE001 - a name is a nicety: the file keeps its own
+            named_meta["name_v"] = naming.NAME_VERSION
+        new.meta = named_meta
+        await session.flush()
     # A SLOT holds one live document — that is what the checklist row shows. Uploading
     # into an occupied slot IS the replace: every other live doc in the slot becomes
     # Superseded, chained to the successor (nothing deleted; the paper trail stays).

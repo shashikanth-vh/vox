@@ -1208,6 +1208,14 @@ async def ingest_entity_document(
             "document": s.DocumentRead.model_validate(out["document"]).model_dump(mode="json")}
 
 
+def _doc_name(d: Any, src: Any) -> str:
+    """The name shown for a found document: the one PRISM gave it from its content when
+    its own said nothing (release 410), else the name it has at its source."""
+    if (d.meta or {}).get("original_name"):
+        return d.original_filename or d.title
+    return (src.name if src else None) or d.original_filename or d.title
+
+
 def _READER_SLOT() -> Any:  # noqa: N802 - reads as the condition it is
     """A reader's own slot: loose in a folder ("x_…") or on a checklist row ("<row>~x_…")."""
     return or_(Document.slot_key.like("x\\_%"), Document.slot_key.like("%~x\\_%"))
@@ -1260,7 +1268,7 @@ async def found_documents(ctx: RequestContext = Depends(get_context),
         meta = (src.meta or {}) if src else {}
         items.append({"id": str(d.id), "entity_id": str(d.entity_id) if d.entity_id else None,
                       "company": [x for x in (dn, ln) if x], "section": d.section,
-                      "name": (src.name if src else None) or d.original_filename or d.title,
+                      "name": _doc_name(d, src),
                       "kind": src.kind if src else None, "path": meta.get("path"),
                       "via": meta.get("via"), "status": d.status,
                       "row": d.slot_key.split("~", 1)[0] if "~x_" in (d.slot_key or "") else None,
@@ -1450,6 +1458,7 @@ async def explorer_search(ctx: RequestContext = Depends(get_context),
     for w in words:
         pat = "%" + w.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         conds.append(or_(Document.original_filename.ilike(pat), Document.title.ilike(pat),
+                         Document.meta["original_name"].astext.ilike(pat),   # the name it came with
                          Entity.display_name.ilike(pat), Entity.legal_name.ilike(pat), Entity.code.ilike(pat)))
     when = func.coalesce(Document.uploaded_at, Document.created_at)
     rows = (await ctx.session.execute(
@@ -1495,7 +1504,7 @@ async def placed_documents(ctx: RequestContext = Depends(get_context),
         items.append({"id": str(d.id), "entity_id": str(d.entity_id) if d.entity_id else None,
                       "company": dn or ln, "section": d.section,
                       "row": d.slot_key.split("~", 1)[0] if "~x_" in (d.slot_key or "") else None,
-                      "name": (src.name if src else None) or d.original_filename or d.title,
+                      "name": _doc_name(d, src),
                       "kind": src.kind if src else None, "account": src.account if src else None,
                       "placed_by": meta.get("placed_by"), "what": meta.get("what"),
                       "period": meta.get("period"), "at": d.created_at.isoformat() if d.created_at else None})

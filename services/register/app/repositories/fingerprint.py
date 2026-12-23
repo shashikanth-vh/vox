@@ -231,7 +231,22 @@ OCR_PAGES = 3                         # pages of a scan whose numbers are read (
 _NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
 
 
-def _ocr_numbers(doc: Any, picks: list[int]) -> list[list[str]] | None:
+def _ocr(image_bytes: bytes) -> str | None:
+    """The words OCR reads off one picture; ``None`` where no OCR engine is installed."""
+    import shutil
+    import subprocess
+
+    exe = shutil.which("tesseract")
+    if not exe:
+        return None
+    try:
+        return subprocess.run([exe, "stdin", "stdout", "--psm", "6", "-l", "eng"], input=image_bytes,
+                              capture_output=True, timeout=90, check=False).stdout.decode("utf-8", "ignore")
+    except Exception:  # noqa: BLE001 - a picture OCR cannot read has no words
+        return ""
+
+
+def _ocr_numbers(doc: Any, picks: list[int], texts: list[str] | None = None) -> list[list[str]] | None:
     """The numbers (amounts, dates, IDs — two digits or more) OCR reads off a few pages:
     what tells one month's statement, or one person's card, from another's. ``None``
     where no OCR engine is installed."""
@@ -251,12 +266,14 @@ def _ocr_numbers(doc: Any, picks: list[int]) -> list[list[str]] | None:
                                   capture_output=True, timeout=90, check=False).stdout.decode("utf-8", "ignore")
         except Exception:  # noqa: BLE001 - a page OCR cannot read: no numbers for it
             text = ""
+        if texts is not None:
+            texts.append(text)                   # the page's words: what names a nameless scan
         nums = [x.replace(",", "") for x in _NUMBER.findall(text)]
         out.append(sorted(x for x in nums if sum(c.isdigit() for c in x) >= 2))
     return out
 
 
-def _scan_print(doc: Any, *, ocr: bool = True) -> dict[str, Any] | None:
+def _scan_print(doc: Any, *, ocr: bool = True, texts: list[str] | None = None) -> dict[str, Any] | None:
     """Pictures of up to 16 pages AS THEY LOOK (rendered — not a logo or watermark that
     happens to be embedded), and the numbers read off three of them."""
     n = len(doc)
@@ -275,7 +292,7 @@ def _scan_print(doc: Any, *, ocr: bool = True) -> dict[str, Any] | None:
     out: dict[str, Any] = {"pages": n, "picks": picks, "p": prints}
     if ocr:
         ocr_picks = sorted({0, n // 2, n - 1})[:OCR_PAGES]
-        nums = _ocr_numbers(doc, ocr_picks)
+        nums = _ocr_numbers(doc, ocr_picks, texts)
         if nums is not None:
             out["ocr"] = {"picks": ocr_picks, "nums": nums}
     return out
@@ -368,14 +385,36 @@ def _pdf_modified(reader: Any) -> str | None:
 
 
 # --------------------------------------------------------------------------- analyse
-def analyse(data: bytes, filename: str | None) -> dict[str, Any]:
+HEAD_CHARS = 3000                     # of the first page kept as ``head``
+MAX_PICTURE = 15 * 1024 * 1024
+
+
+def _cells_head(cells: list[str]) -> str | None:
+    """The first sheet's first rows as lines of text: a workbook's own title is there."""
+    rows: dict[int, list[str]] = {}
+    for c in cells[:400]:
+        si, ri, _, v = c.split("|", 3)
+        if si != "0" or int(ri) > 30:
+            continue
+        rows.setdefault(int(ri), []).append(v)
+    return "\n".join(" ".join(v) for _, v in sorted(rows.items()))[:HEAD_CHARS] or None
+
+
+def _is_picture(filename: str | None, data: bytes) -> bool:
+    ext = (filename or "").rsplit(".", 1)[-1].lower() if "." in (filename or "") else ""
+    return (ext in ("jpg", "jpeg", "png", "tif", "tiff", "bmp") and len(data) <= MAX_PICTURE
+            and (data[:3] == b"\xff\xd8\xff" or data[:8] == b"\x89PNG\r\n\x1a\n" or data[:2] in (b"II", b"MM", b"BM")))
+
+
+def analyse(data: bytes, filename: str | None, *, nameless: bool = False) -> dict[str, Any]:
     """Everything above at once: ``{"data", "repaired", "content_key", "scan", "sig",
-    "modified", "prints"}`` — ``prints`` is what is stored (the scan's page pictures and
-    the sketch), ``modified`` the date the file itself says it was last saved.
+    "modified", "prints", "head"}`` — ``prints`` is what is stored (the scan's page pictures
+    and the sketch), ``modified`` the date the file itself says it was last saved, ``head``
+    the words of its first page (a scan's by OCR), which name a file whose name says nothing.
 
     Never raises: a file PRISM cannot read is simply kept as it is, with no key."""
     out: dict[str, Any] = {"data": data, "repaired": None, "content_key": None, "scan": None,
-                           "sig": None, "modified": None, "prints": None}
+                           "sig": None, "modified": None, "prints": None, "head": None}
     if not data or len(data) > MAX_BYTES:
         return out
     fixed, how = repair(data)
@@ -391,21 +430,25 @@ def analyse(data: bytes, filename: str | None) -> dict[str, Any]:
                 pass
         if fam == "xlsx":
             cells = _xlsx_cells(data)
+            out["head"] = _cells_head(cells)
             if len(cells) >= MIN_CELLS:
                 out["content_key"] = _key(fam, "\n".join(cells))
                 out["sig"] = _sketch(cells)
         elif fam == "xls":
             cells = _xls_cells(data)
+            out["head"] = _cells_head(cells)
             if len(cells) >= MIN_CELLS:
                 out["content_key"] = _key(fam, "\n".join(cells))
                 out["sig"] = _sketch(cells)
         elif fam in ("docx", "pptx"):
             raw, media = _docx_text(data) if fam == "docx" else _pptx_text(data)
+            out["head"] = raw[:HEAD_CHARS]
             text = _norm(raw)
             if _enough(text):
                 out["content_key"] = _key(fam, text + media)
                 out["sig"] = _sketch(_shingles(text))
         elif fam == "txt":
+            out["head"] = data[:HEAD_CHARS * 2].decode("utf-8", "ignore")[:HEAD_CHARS]
             text = _norm(data.decode("utf-8", "ignore"))
             if _enough(text):
                 out["content_key"] = _key(fam, text)
@@ -415,19 +458,27 @@ def analyse(data: bytes, filename: str | None) -> dict[str, Any]:
             if reader.is_encrypted:
                 return out                       # a password-protected statement: as it is
             out["modified"] = _pdf_modified(reader)
-            text = _norm(_pdf_text(reader))
+            raw = _pdf_text(reader)
+            text = _norm(raw)
             doc = None
             if not _enough(text, MIN_PDF_TEXT):
                 try:
                     doc = _pdfium(data)
-                    text = _norm(_pdfium_text(doc))   # fonts pypdf could not read
+                    raw = _pdfium_text(doc)           # fonts pypdf could not read
+                    text = _norm(raw)
                 except Exception:  # noqa: BLE001 - PDFium could not open it either
                     doc = None
             if _enough(text, MIN_PDF_TEXT):
                 out["content_key"] = _key(fam, text)
                 out["sig"] = _sketch(_shingles(text))
+                out["head"] = raw.lstrip()[:HEAD_CHARS]
             elif doc is not None:
-                out["scan"] = _scan_print(doc)
+                pages: list[str] = []
+                out["scan"] = _scan_print(doc, texts=pages)
+                out["head"] = (pages[0] if pages else "")[:HEAD_CHARS] or None
+        elif fam is None and _is_picture(filename, data) and nameless:
+            # a photo of a paper ("IMG-20240312-WA0007.jpg"): read only to name it
+            out["head"] = (_ocr(data) or "")[:HEAD_CHARS] or None
     except Exception:  # noqa: BLE001 - unreadable: kept, compared by bytes only
         pass
     prints = {**(out["scan"] or {}), **({"sig": out["sig"]} if out["sig"] else {})}

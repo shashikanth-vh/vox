@@ -33,7 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import storage as storage_mod
 from app.db.base import AuditLog
 from app.models import Document, Entity
-from app.repositories import fingerprint
+from app.repositories import fingerprint, naming
 from app.repositories.documents import _object_key, analyse_file
 from app.repositories.ingest import DEAD, READER_ROWS, found_by_reader, needs_review
 
@@ -88,9 +88,15 @@ def _audit(session: AsyncSession, tenant_id: uuid.UUID, actor: str, action: str,
 
 # --------------------------------------------------------------------------- fingerprint
 def _pending() -> Any:
+    """Still to be read: never read at this version — or (release 410) a file whose name
+    says nothing ("document (8).pdf") that PRISM has not tried to name from its content."""
+    from sqlalchemy import and_, func
+
     v = fingerprint.FINGERPRINT_VERSION
+    unnamed = and_(~Document.meta.has_key("name_v"),
+                   naming.nameless_sql(func.coalesce(Document.original_filename, Document.title, "")))
     return or_(Document.meta.is_(None), ~Document.meta.has_key("fp_v"),
-               Document.meta["fp_v"].as_integer() < v)
+               Document.meta["fp_v"].as_integer() < v, unnamed)
 
 
 async def pending_count(session: AsyncSession, tenant_id: uuid.UUID,
@@ -107,14 +113,20 @@ def _read(d: Document) -> bool:
     return int((d.meta or {}).get("fp_v") or 0) >= fingerprint.FINGERPRINT_VERSION
 
 
+def _owed(d: Document) -> bool:
+    """Not read at this version, or nameless and not yet named."""
+    return not _read(d) or naming.owed(d.original_filename or d.title, d.meta)
+
+
 async def read_one(session: AsyncSession, tenant_id: uuid.UUID, d: Document, *, actor: str = "PRISM") -> None:
-    """Read one document: repair it when damaged, and keep its fingerprint, sketch and
-    saved date."""
+    """Read one document: repair it when damaged, keep its fingerprint, sketch and saved
+    date — and give it a name from its first page when its own says nothing."""
     meta = dict(d.meta or {})
     meta.pop("fp_claim", None)
     blob = await _bytes_of(d)
     if blob is None:
-        meta.update(fp_v=fingerprint.FINGERPRINT_VERSION, fp_note="no bytes on record")
+        meta.update(fp_v=fingerprint.FINGERPRINT_VERSION, fp_note="no bytes on record",
+                    name_v=naming.NAME_VERSION)
         meta.pop("fp_try", None)
         d.meta = meta
         return
@@ -132,6 +144,11 @@ async def read_one(session: AsyncSession, tenant_id: uuid.UUID, d: Document, *, 
     meta.pop("fp_try", None)
     if "fp_note" in meta and not str(meta["fp_note"]).startswith("repair not stored"):
         meta.pop("fp_note", None)
+    try:
+        await naming.apply(session, tenant_id, d, a.get("head"), meta, actor=actor)
+    except Exception as exc:  # noqa: BLE001 - a name is a nicety: the file keeps its own
+        meta["name_v"] = naming.NAME_VERSION
+        meta["name_note"] = str(exc)[:200]
     d.meta = meta
 
 
@@ -177,7 +194,8 @@ async def claim(session: AsyncSession, tenant_id: uuid.UUID, n: int = 10) -> lis
         m = dict(d.meta or {})
         tries = int(m.get("fp_try") or 0) + 1
         if tries > MAX_TRIES:
-            m.update(fp_v=fingerprint.FINGERPRINT_VERSION, fp_note="could not be read")
+            m.update(fp_v=fingerprint.FINGERPRINT_VERSION, fp_note="could not be read",
+                     name_v=naming.NAME_VERSION)
             m.pop("fp_claim", None)
         else:
             m.update(fp_try=tries, fp_claim=now.isoformat())
@@ -321,8 +339,10 @@ def scan_verdict(a: Document, pa: dict[str, Any], b: Document, pb: dict[str, Any
     nums = fingerprint.numbers_alike(pa, pb)
     if nums is not None and nums[0] >= fingerprint.SAME_NUMBERS and nums[1] >= fingerprint.MIN_NUMBERS:
         return "same"
-    na = fingerprint.name_key(a.original_filename or a.title)
-    if na and na == fingerprint.name_key(b.original_filename or b.title) and (nums is None or nums[0] >= 0.5):
+    # the name each file CAME with: two scans PRISM named alike are not "the same name"
+    na = fingerprint.name_key((a.meta or {}).get("original_name") or a.original_filename or a.title)
+    nb = fingerprint.name_key((b.meta or {}).get("original_name") or b.original_filename or b.title)
+    if na and na == nb and (nums is None or nums[0] >= 0.5):
         return "ask"
     return None
 

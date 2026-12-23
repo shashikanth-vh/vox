@@ -559,6 +559,37 @@ register now fingerprints what a file SAYS (`documents.content_key`, migration 0
 
 Formats are never mixed: a Word file and its PDF are both kept.
 
+### A name for a file whose name says nothing (release 410)
+
+"document (8).pdf", "scan0012.pdf", "IMG-20240312-WA0007.jpg", "New Microsoft Excel
+Worksheet.xlsx": a file whose name is only generic words, numbers and dates is named from
+its **first page** — the text, or OCR for a scan or a photo. A month alone is a name
+("April-25.pdf" among bank statements) and is left as it is.
+
+The name is *what it is - whose - when*:
+
+- **What**: about seventy kinds of paper are known by their own heading words (ITR-V,
+  Form 26AS, GST registration, GSTR-3B, PAN, Aadhaar, certificate of incorporation, auditor's
+  and directors' reports, balance sheet, bank statement, sanction letter, MCA forms, …). The
+  one nearest the top of the page wins; everyday words only count near the top.
+- **Whose**: the bank on a statement or sanction; a person or another company only when
+  the page is NOT about the company the file is filed under ("… - Inframat Industries
+  Private Limited" inside Inframat Alloys' folder says the file is a group company's).
+- **When**: the assessment year, financial year, month or dates the page states.
+- When no kind fits, the page's own heading (or a letter's "Sub:" line) is the name, only
+  if it reads as a title. A table, an OCR smear or a sentence gives no name: the file keeps
+  its own.
+
+Never in a name: Aadhaar, PAN, account or acknowledgement numbers. Two different files that
+read alike get "(2)", "(3)". The name the file came with is kept (`meta.original_name`),
+shown under the new one ("came as document (8).pdf"), still found by search, and one click
+puts it back (the file's details → **Use the name it came with**); PRISM then leaves that
+file alone. Downloads carry the new name. New files are named as they are filed (mail,
+Drive, a person's upload); files already on record are named by the background pass that
+reads every file (`REGISTER_DEDUPE_INTERVAL_S`), a few hundred an hour where OCR is needed.
+Rules only — no model is called.
+
+
 * **Arriving** (ingest, and a person's upload): a file with the same content as one the
   company holds is a `duplicate` (linked, no copy — `matched_by: content` on the source);
   a person uploading it is told where it is ("a file with exactly the same content is

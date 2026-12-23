@@ -25,6 +25,10 @@ export interface DocEntry {
   review?: string;
   /** The months the document covers, as PRISM read them ({from: "2025-04", to: "2025-09"}). */
   period?: { from: string; to: string };
+  /** The name the file came with, when it said nothing ("document (8).pdf") and PRISM
+   *  named the file from its first page — and what the name was read from. */
+  cameAs?: string;
+  namedFrom?: string;
   /** How PRISM placed a found document ("its name and folders", "read the document (0.86)"). */
   placedBy?: string;
   /** A zip PRISM could not open (password-protected, damaged…): why it stays as one file. */
@@ -111,6 +115,8 @@ function toEntry(r: any): DocEntry {
     review: typeof r.meta?.review === 'string' ? r.meta.review : undefined,
     keptAsZip: typeof r.meta?.kept_as_zip === 'string' ? r.meta.kept_as_zip : undefined,
     placedBy: typeof r.meta?.placed_by === 'string' ? r.meta.placed_by : undefined,
+    cameAs: typeof r.meta?.original_name === 'string' ? r.meta.original_name : undefined,
+    namedFrom: typeof r.meta?.named?.how === 'string' ? r.meta.named.how : undefined,
     period: r.meta?.period && typeof r.meta.period.from === 'string' && typeof r.meta.period.to === 'string'
       ? { from: r.meta.period.from, to: r.meta.period.to } : undefined,
   };
@@ -297,6 +303,18 @@ export const documentsService = {
       console.warn('[register] document download failed:', e?.response ?? e);
       return { ok: false, error: errText(e?.response?.data)
         || `The file could not be fetched (HTTP ${e?.response?.status ?? 'no response'}).` };
+    }
+  },
+
+  /** Put back the name a file came with (PRISM named it from its content, release 410);
+   *  PRISM does not name that file again. */
+  async restoreName(docId: string): Promise<{ ok: boolean; name?: string; error?: string }> {
+    try {
+      const r: any = await api.post(`/documents/${docId}/restore-name`, {});
+      return { ok: true, name: r?.name };
+    } catch (e: any) {
+      return { ok: false, error: errText(e?.response?.data)
+        || `The name could not be put back (HTTP ${e?.response?.status ?? 'no response'}).` };
     }
   },
 

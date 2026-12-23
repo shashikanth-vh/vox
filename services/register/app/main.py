@@ -129,7 +129,7 @@ async def _dedupe_loop(interval_s: int) -> None:
                                 await session.execute(text("SELECT set_config('app.current_tenant', :tid, true)"),
                                                       {"tid": str(tid)})
                                 d = await session.get(Document, did)
-                                if d is not None and not dedupe._read(d):
+                                if d is not None and dedupe._owed(d):
                                     await dedupe.read_one(session, tid, d)
                                     await session.commit()
                             read += 1

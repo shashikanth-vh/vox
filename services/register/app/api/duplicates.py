@@ -126,3 +126,20 @@ async def duplicates_unfold(doc_id: uuid.UUID, ctx: RequestContext = Depends(get
     await _ensure_subject_scope(ctx, "upload_remove_documents", "Entity", doc.entity_id)
     doc = await dedupe.unfold(ctx.session, ctx.tenant_id, doc, actor=ctx.actor)
     return {"id": str(doc.id), "status": doc.status}
+
+
+@router.post("/v1/documents/{doc_id}/restore-name", tags=["Documents"],
+             summary="Put back the name a file came with (PRISM named it from its content)")
+async def restore_name(doc_id: uuid.UUID, ctx: RequestContext = Depends(get_context)) -> Any:
+    """Release 410: a file whose name said nothing was named from its first page. This
+    puts its own name back, and PRISM does not name it again."""
+    from app.repositories import naming
+
+    doc = (await ctx.session.execute(select(Document).options(dedupe._light()).where(
+        Document.tenant_id == ctx.tenant_id, Document.id == doc_id,
+        Document.deleted_at.is_(None)))).scalar_one_or_none()
+    if doc is None or not (doc.meta or {}).get("original_name"):
+        raise NotFoundError(f"document '{doc_id}' was not renamed by PRISM.")
+    await _ensure_subject_scope(ctx, "upload_remove_documents", "Entity", doc.entity_id)
+    name = await naming.restore(ctx.session, ctx.tenant_id, doc, actor=ctx.actor)
+    return {"id": str(doc.id), "name": name}
