@@ -132,13 +132,13 @@
         "pnp"
       ],
       "params": [
-        "type",
+        "type (pdf|xls)",
         "format",
         "client_name",
         "unit"
       ],
       "cost": "report",
-      "description": "Curated comprehensive report (type=pdf). Needs a prior full update. format=base64 returns a base64 string."
+      "description": "Curated comprehensive report; type=pdf or type=xls (Excel). Needs a prior full update. Response is application/octet-stream."
     },
     "incorporation_document": {
       "method": "GET",

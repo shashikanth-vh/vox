@@ -271,10 +271,15 @@ class CompanyIntel:
             env = self.c.data("GET", spec["path"], params)
             env["query_style"] = style
             res["steps"].append({k: env.get(k) for k in ("url", "http_status", "ok", "error")})
-            if env.get("ok") or env.get("http_status") not in (400, 404):
+            if env.get("ok") or env.get("http_status") not in (400, 403, 404):
                 break
         if not env.get("ok"):
-            raise NotFoundError(f"Entity search failed ({env.get('error')}). Try the other query style in endpoints.json "
+            if env.get("http_status") == 403:
+                raise NotFoundError("Search Entities API returned 403 for every query style. If a CIN-based call on the same key "
+                                    "and environment works, the search endpoint is not enabled for your plan: ask Probe42 support "
+                                    "to enable 'Search Entities'. Otherwise check the key and the IP allowlist. "
+                                    f"Probe42 said: {json.dumps((env.get('response') or {}).get('message'))}")
+            raise NotFoundError(f"Entity search failed ({env.get('error')}). Try another query style in endpoints.json "
                                 f"(search.entities.query_styles) or pass a CIN/LLPIN/PAN/BID.")
         data = env.get("data") or {}
         items = data.get("entities") or data.get("companies") or data.get("llps") or (data if isinstance(data, list) else [])
@@ -614,7 +619,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-run-report", action="store_true")
     p.add_argument("--directors", action="store_true", help="Also fetch director details + network for active signatories")
     p.add_argument("--max-directors", type=int, default=10)
-    p.add_argument("--report", action="store_true", help="Download the curated PDF report (reports API)")
+    p.add_argument("--report", action="store_true", help="Download the curated report (reports API)")
+    p.add_argument("--report-type", choices=["pdf", "xls", "both"], default="pdf", help="Report type for --report: pdf, xls or both (default pdf)")
     p.add_argument("--client-name", default=os.getenv("PROBE42_CLIENT_NAME", "evam"), help="client_name for the PDF report")
     p.add_argument("--unit", default="INR", help="Financial unit for the PDF report")
     p.add_argument("--inc-docs", help="Comma list of incorporation documents to download: AoA,MoA,CoI,INC20A (company) / CoI (LLP)")
@@ -905,10 +911,13 @@ def main(argv: Optional[List[str]] = None) -> int:
 
             # ---------- 5. PDFs ----------
             if args.report:
-                env = intel.fetch("report_pdf", entity, ident, idt,
-                                  {"type": "pdf", "client_name": args.client_name, "unit": args.unit}, group="reports")
-                save_pdf(env, files_dir / f"{ident}_report.pdf")
-                sections["report_pdf"] = env
+                for rtype in (["pdf", "xls"] if args.report_type == "both" else [args.report_type]):
+                    env = intel.fetch("report_pdf", entity, ident, idt,
+                                      {"type": rtype, "client_name": args.client_name, "unit": args.unit}, group="reports")
+                    blob = env.get("_binary") or b""
+                    ext = "pdf" if rtype == "pdf" else ("xlsx" if blob[:2] == b"PK" else "xls")
+                    save_pdf(env, files_dir / f"{ident}_report.{ext}")
+                    sections[f"report_{rtype}"] = env
             if args.inc_docs:
                 allowed = reg.get("incorporation_document_types", {}).get(entity, [])
                 docs: Dict[str, Any] = {}
@@ -953,7 +962,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         report["stats"] = {"total_calls": len(client.calls), "ok": sum(1 for c in client.calls if c.get("ok")),
                            "failed": sum(1 for c in client.calls if c.get("ok") is False),
                            "elapsed_ms": round((time.monotonic() - t0) * 1000)}
-        if client.calls and all(c.get("http_status") == 403 and "does not exist" not in str(c.get("error")) for c in client.calls):
+        non_search = [c for c in client.calls if "/entities" not in str(c.get("url"))]
+        if non_search and all(c.get("http_status") == 403 and "does not exist" not in str(c.get("error")) for c in non_search):
             report["error"] = ("All calls returned 403: check PROBE42_API_KEY and that this server's public IP "
                                "(--show-ip) is whitelisted on apiportal.probe42.in.")
             exit_code = 2

@@ -41,8 +41,8 @@ python3 probe42_company_intel.py AAA-1234 -o out/llp.json                       
 python3 probe42_company_intel.py U15549PN1992FTC065522 -o out/cocacola.json          # async: exit 3, re-run to resume
 python3 probe42_company_intel.py U15549PN1992FTC065522 --wait-mode poll -o out/x.json # block until FULFILLED
 
-# everything: comprehensive + director profiles/networks + curated PDF report + AoA/MoA + MCA docs
-python3 probe42_company_intel.py AAACB8573G --auto-update --directors --report --inc-docs AoA,MoA,CoI --documents 5 -o out/cocacola.json
+# everything: comprehensive + director profiles/networks + curated report (PDF and Excel) + AoA/MoA + MCA docs
+python3 probe42_company_intel.py AAACB8573G --directors --report --report-type both --inc-docs AoA,MoA,CoI --documents 5 -o out/cocacola.json
 
 # cheap check only (no credits): base-details + datastatus
 python3 probe42_company_intel.py U15549PN1992FTC065522 --mode base
