@@ -37,8 +37,9 @@ python3 probe42_company_intel.py AAACB8573G -o out/cocacola.json                
 python3 probe42_company_intel.py 5eeeb9ce3e0afb0d...bd4ac1e4 -o out/x.json         # BID
 python3 probe42_company_intel.py AAA-1234 -o out/llp.json                          # LLPIN
 
-# first-time entity: let the script trigger Probe42's async update and wait for it
-python3 probe42_company_intel.py U15549PN1992FTC065522 --auto-update -o out/cocacola.json
+# the script decides from datastatus whether to request updates; a first-time entity is requested automatically
+python3 probe42_company_intel.py U15549PN1992FTC065522 -o out/cocacola.json          # async: exit 3, re-run to resume
+python3 probe42_company_intel.py U15549PN1992FTC065522 --wait-mode poll -o out/x.json # block until FULFILLED
 
 # everything: comprehensive + director profiles/networks + curated PDF report + AoA/MoA + MCA docs
 python3 probe42_company_intel.py AAACB8573G --auto-update --directors --report --inc-docs AoA,MoA,CoI --documents 5 -o out/cocacola.json
@@ -46,9 +47,9 @@ python3 probe42_company_intel.py AAACB8573G --auto-update --directors --report -
 # cheap check only (no credits): base-details + datastatus
 python3 probe42_company_intel.py U15549PN1992FTC065522 --mode base
 
-# refresh stale data: force an update, or only if older than N days
-python3 probe42_company_intel.py U15549PN1992FTC065522 --refresh
-python3 probe42_company_intel.py U15549PN1992FTC065522 --max-age-days 30
+# force updates, or tune the freshness thresholds
+python3 probe42_company_intel.py U15549PN1992FTC065522 --refresh --refresh-base
+python3 probe42_company_intel.py U15549PN1992FTC065522 --base-max-age-days 7 --details-max-age-days 30
 
 # director lookup only (8-digit DIN)
 python3 probe42_company_intel.py 00121863
@@ -59,23 +60,43 @@ python3 probe42_company_intel.py --list-endpoints --env production
 ```
 
 Exit codes: `0` ok · `1` not found / bad input · `2` API key or IP allowlist problem ·
-`3` data pending on Probe42's side (update not fulfilled yet, or PAN mapping in progress: retry later).
+`3` data pending on Probe42's side (comprehensive update still REQUESTED, or PAN mapping in progress): re-run the same command later to resume.
 
-## What gets called, in order
+## What gets called, in order (Probe42 Annexure C workflow)
 
-| step | URL (data base: `probe_pro_sandbox` / `probe_pro`) | notes |
+The script follows Probe42's published call sequence for the Base API and the Comprehensive API.
+
+| step | URL (data base: `probe_pro_sandbox` / `probe_pro`) | rule |
 |---|---|---|
-| 1 | `GET {prefix}/{id}/base-details[?identifier_type=PAN\|BID]` | overview, signatories, open charges; resolves CIN/LLPIN from PAN/BID; follows a changed CIN (422) |
-| 2 | `GET {prefix}/{id}/datastatus` | freshness dates; drives `--max-age-days` |
-| 3 | `POST {prefix}/{id}/update` → `GET {prefix}/{id}/get-update-status?request_id=` (poll) | only with `--auto-update`, `--refresh` or `--max-age-days`; waits for `FULFILLED` |
-| 4 | `GET {prefix}/{id}/comprehensive-details` | the full dataset, consumes credits |
-| 5 | `GET /directors/{din}?identifier_type=DIN` + `GET /director?din=` | with `--directors`, per active signatory (cap `--max-directors`) |
-| 6 | reports base `probe_reports[_sandbox]`: `GET {prefix}/{id}/reports?type=pdf&client_name=&unit=INR` | with `--report`, saved to `<output>_files/` |
-| 7 | `GET {prefix}/{id}/reference-document?type=AoA\|MoA\|CoI\|INC20A` | with `--inc-docs` |
-| 8 | `GET {prefix}/{id}/get-reference-document-by-id?doc_id=` | with `--documents N`, doc_ids harvested from comprehensive-details |
+| 0 | `GET /entities?name=<legal name>` | only when a name is given; returns CIN / LLPIN (or PAN). The query style is tried as `filters` then `name` (`endpoints.json` → `search.entities.query_styles`) |
+| 1 | `GET {prefix}/{id}/datastatus` | always first. Reads `last_base_updated`, `last_details_updated`, `last_fin_year_end` |
+| 2a | `POST {prefix}/{id}/update-basedata` → `GET …/get-update-status?request_id=` every 1 min | only if `last_base_updated` is older than `--base-max-age-days` (default 30) or missing |
+| 2b | `GET {prefix}/{id}/base-details` | always ("fetch instantly" when 2a was not needed) |
+| 3a | `POST {prefix}/{id}/update` → `GET …/get-update-status?request_id=` | only if `last_details_updated` is older than `--details-max-age-days` (default 90) or missing, **or** `last_fin_year_end` is behind the latest FY whose AOC-4 should already be filed (FY end + 213 days) |
+| 3b | `GET {prefix}/{id}/comprehensive-details` | after FULFILLED, or instantly when 3a was not needed. CANCELLED (company in-active) ends the run with exit 1 |
+| 4 | directors, PDF report, incorporation documents, reference documents | unchanged, flag-gated |
 
-`{prefix}` is `/companies`, `/llps` or `/pnps`. PAN holder type (4th letter) picks the family:
-C = company, F = LLP, P/H/A/B/T = P&P; if that guess 404s the other families are tried.
+### Waiting for a comprehensive update
+
+Probe42 says a full update typically takes about two hours, so the default is **async**:
+
+```bash
+python3 probe42_company_intel.py U28993MH1932PLC001828 --env production -o out/godrej.json
+# -> exit 3, "update still REQUESTED; re-run this command to resume"; request saved in out/.probe42_pending_<CIN>.json
+# ... later (same command) ...
+python3 probe42_company_intel.py U28993MH1932PLC001828 --env production -o out/godrej.json
+# -> resumes from get-update-status; FULFILLED -> fetches comprehensive-details; exit 0
+```
+
+`--wait-mode poll` blocks and polls every `--poll-every` seconds (default 300) up to `--max-wait` (default 7200).
+`--wait-mode none` submits the request and fetches whatever Probe42 holds right now.
+`--no-update` never requests updates. `--refresh` / `--refresh-base` force them.
+
+### Run report
+
+With `-o`, a Markdown run report is written next to the JSON (`<name>_report.md`): the workflow decisions and the
+reason for each, the data-status dates, every section's HTTP status, the summary, and every URL called.
+The same trace is in the JSON under `workflow`.
 
 ## Output shape
 

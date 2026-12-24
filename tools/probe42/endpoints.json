@@ -2,30 +2,224 @@
   "_comment": "Probe42 API v1.3 endpoint registry, built from Probe42's official OpenAPI specs (company_*, llp_*, p&p_*, director_* yaml). {id} is replaced by the identifier (CIN / LLPIN / PAN / BID). Endpoints under 'data' use base_urls.data, endpoints under 'reports' use base_urls.reports. Set enabled=false on any entry to skip it.",
   "api_version": "1.3",
   "base_urls": {
-    "data":    {"sandbox": "https://api.probe42.in/probe_pro_sandbox",     "production": "https://api.probe42.in/probe_pro"},
-    "reports": {"sandbox": "https://api.probe42.in/probe_reports_sandbox", "production": "https://api.probe42.in/probe_reports"}
+    "data": {
+      "sandbox": "https://api.probe42.in/probe_pro_sandbox",
+      "production": "https://api.probe42.in/probe_pro"
+    },
+    "reports": {
+      "sandbox": "https://api.probe42.in/probe_reports_sandbox",
+      "production": "https://api.probe42.in/probe_reports"
+    }
   },
-  "entity_prefix": {"company": "/companies", "llp": "/llps", "pnp": "/pnps"},
+  "entity_prefix": {
+    "company": "/companies",
+    "llp": "/llps",
+    "pnp": "/pnps"
+  },
   "data": {
-    "base_details":          {"method": "GET",  "path": "{prefix}/{id}/base-details",          "entities": ["company", "llp", "pnp"], "cost": "base",          "description": "Overview + authorized signatories/partners + open charges. Resolves CIN/LLPIN from PAN or BID."},
-    "data_status":           {"method": "GET",  "path": "{prefix}/{id}/datastatus",            "entities": ["company", "llp", "pnp"], "cost": "free-ish",      "description": "Freshness: last_base_updated, last_details_updated, last_fin_year_end, last_filing_date, last_epfo_updated. Use to decide whether an update is needed."},
-    "comprehensive_details": {"method": "GET",  "path": "{prefix}/{id}/comprehensive-details", "entities": ["company", "llp", "pnp"], "cost": "comprehensive", "description": "Everything: financials+ratios, shareholdings, GST, EPFO, legal history, credit ratings, group entities, peer comparison, key indicators, probe financial score. 404 'not probed yet' means call update first."},
-    "update":                {"method": "POST", "path": "{prefix}/{id}/update",                "entities": ["company", "llp", "pnp"], "cost": "comprehensive", "description": "Async full data refresh / first-time probe. Returns request_id; poll get_update_status until FULFILLED."},
-    "update_basedata":       {"method": "POST", "path": "{prefix}/{id}/update-basedata",       "entities": ["company", "llp", "pnp"], "cost": "base",          "description": "Async refresh of base data only (company, signatories, charges); usually done in minutes."},
-    "update_documents":      {"method": "POST", "path": "{prefix}/{id}/update-documents",      "entities": ["company", "llp"],        "cost": "documents",     "description": "Async download of MCA documents into Probe; poll get_update_status."},
-    "get_update_status":     {"method": "GET",  "path": "{prefix}/{id}/get-update-status",     "entities": ["company", "llp", "pnp"], "params": ["request_id"], "cost": "free-ish", "description": "Status of an async request: REQUESTED -> FULFILLED."},
-    "director_details":      {"method": "GET",  "path": "/directors/{id}",                     "entities": ["director"], "params": ["identifier_type"], "cost": "director", "description": "Director profile by DIN or PAN: DIN status, DSC status/expiry, nationality, address."},
-    "director_network":      {"method": "GET",  "path": "/director",                           "entities": ["director"], "params": ["din", "pan"],        "cost": "director", "description": "All current and past company/LLP directorships of a director."}
+    "base_details": {
+      "method": "GET",
+      "path": "{prefix}/{id}/base-details",
+      "entities": [
+        "company",
+        "llp",
+        "pnp"
+      ],
+      "cost": "base",
+      "description": "Overview + authorized signatories/partners + open charges. Resolves CIN/LLPIN from PAN or BID."
+    },
+    "data_status": {
+      "method": "GET",
+      "path": "{prefix}/{id}/datastatus",
+      "entities": [
+        "company",
+        "llp",
+        "pnp"
+      ],
+      "cost": "free-ish",
+      "description": "Freshness: last_base_updated, last_details_updated, last_fin_year_end, last_filing_date, last_epfo_updated. Use to decide whether an update is needed."
+    },
+    "comprehensive_details": {
+      "method": "GET",
+      "path": "{prefix}/{id}/comprehensive-details",
+      "entities": [
+        "company",
+        "llp",
+        "pnp"
+      ],
+      "cost": "comprehensive",
+      "description": "Everything: financials+ratios, shareholdings, GST, EPFO, legal history, credit ratings, group entities, peer comparison, key indicators, probe financial score. 404 'not probed yet' means call update first."
+    },
+    "update": {
+      "method": "POST",
+      "path": "{prefix}/{id}/update",
+      "entities": [
+        "company",
+        "llp",
+        "pnp"
+      ],
+      "cost": "comprehensive",
+      "description": "Async full data refresh / first-time probe. Returns request_id; diagram: wait ~2 hours; poll get_update_status until FULFILLED, or CANCELLED when the company is in-active."
+    },
+    "update_basedata": {
+      "method": "POST",
+      "path": "{prefix}/{id}/update-basedata",
+      "entities": [
+        "company",
+        "llp",
+        "pnp"
+      ],
+      "cost": "base",
+      "description": "Async refresh of base data only (company, signatories, charges); diagram: wait 1 minute, typically a few minutes; poll get_update_status."
+    },
+    "update_documents": {
+      "method": "POST",
+      "path": "{prefix}/{id}/update-documents",
+      "entities": [
+        "company",
+        "llp"
+      ],
+      "cost": "documents",
+      "description": "Async download of MCA documents into Probe; poll get_update_status."
+    },
+    "get_update_status": {
+      "method": "GET",
+      "path": "{prefix}/{id}/get-update-status",
+      "entities": [
+        "company",
+        "llp",
+        "pnp"
+      ],
+      "params": [
+        "request_id"
+      ],
+      "cost": "free-ish",
+      "description": "Status of an async request: REQUESTED -> FULFILLED, or CANCELLED (in-active company)."
+    },
+    "director_details": {
+      "method": "GET",
+      "path": "/directors/{id}",
+      "entities": [
+        "director"
+      ],
+      "params": [
+        "identifier_type"
+      ],
+      "cost": "director",
+      "description": "Director profile by DIN or PAN: DIN status, DSC status/expiry, nationality, address."
+    },
+    "director_network": {
+      "method": "GET",
+      "path": "/director",
+      "entities": [
+        "director"
+      ],
+      "params": [
+        "din",
+        "pan"
+      ],
+      "cost": "director",
+      "description": "All current and past company/LLP directorships of a director."
+    }
   },
   "reports": {
-    "report_pdf":            {"method": "GET", "path": "{prefix}/{id}/reports",                      "entities": ["company", "llp", "pnp"], "params": ["type", "format", "client_name", "unit"], "cost": "report", "description": "Curated comprehensive report (type=pdf). Needs a prior full update. format=base64 returns a base64 string."},
-    "incorporation_document":{"method": "GET", "path": "{prefix}/{id}/reference-document",           "entities": ["company", "llp"],        "params": ["type", "format"], "cost": "document", "description": "Latest AoA / MoA / CoI / INC20A (company) or CoI (LLP) as PDF via a 30-second signed S3 redirect."},
-    "document_by_id":        {"method": "GET", "path": "{prefix}/{id}/get-reference-document-by-id", "entities": ["company", "llp"],        "params": ["doc-id"], "cost": "document", "description": "Any MCA reference document by doc-id (hyphen; live API rejects doc_id) found in comprehensive-details metadata (30-second signed S3 redirect)."},
-    "document_by_id_legacy": {"method": "GET", "path": "{prefix}/{id}/reference-document-by-id",     "entities": ["company", "llp"],        "params": ["doc-id", "format"], "cost": "document", "enabled": false, "description": "Older inline variant of document_by_id."}
+    "report_pdf": {
+      "method": "GET",
+      "path": "{prefix}/{id}/reports",
+      "entities": [
+        "company",
+        "llp",
+        "pnp"
+      ],
+      "params": [
+        "type",
+        "format",
+        "client_name",
+        "unit"
+      ],
+      "cost": "report",
+      "description": "Curated comprehensive report (type=pdf). Needs a prior full update. format=base64 returns a base64 string."
+    },
+    "incorporation_document": {
+      "method": "GET",
+      "path": "{prefix}/{id}/reference-document",
+      "entities": [
+        "company",
+        "llp"
+      ],
+      "params": [
+        "type",
+        "format"
+      ],
+      "cost": "document",
+      "description": "Latest AoA / MoA / CoI / INC20A (company) or CoI (LLP) as PDF via a 30-second signed S3 redirect."
+    },
+    "document_by_id": {
+      "method": "GET",
+      "path": "{prefix}/{id}/get-reference-document-by-id",
+      "entities": [
+        "company",
+        "llp"
+      ],
+      "params": [
+        "doc-id"
+      ],
+      "cost": "document",
+      "description": "Any MCA reference document by doc-id (hyphen; live API rejects doc_id) found in comprehensive-details metadata (30-second signed S3 redirect)."
+    },
+    "document_by_id_legacy": {
+      "method": "GET",
+      "path": "{prefix}/{id}/reference-document-by-id",
+      "entities": [
+        "company",
+        "llp"
+      ],
+      "params": [
+        "doc-id",
+        "format"
+      ],
+      "cost": "document",
+      "enabled": false,
+      "description": "Older inline variant of document_by_id."
+    }
   },
   "search": {
-    "_comment": "Legal-name search is referenced by Probe42's error catalogue ('Search string length must be more than three characters') but its spec was not in the bundle. Path below is the probe_lite convention; set it to what your API portal shows, or search by name on business.probe42.in and pass the CIN.",
-    "companies": {"method": "GET", "path": "/companies", "params": ["filters", "limit", "offset"], "status": "unverified"}
+    "_comment": "Search Entities API from Probe42 Annexure C: GET /entities, search by company or LLP name, returns CIN / LLPIN (or PAN). The exact query parameter was not in the spec bundle; the script tries each style in query_styles until one is accepted.",
+    "entities": {
+      "method": "GET",
+      "path": "/entities",
+      "params": [
+        "filters|name",
+        "limit",
+        "offset"
+      ],
+      "query_styles": [
+        "filters",
+        "name"
+      ],
+      "status": "from Annexure C"
+    }
   },
-  "incorporation_document_types": {"company": ["AoA", "MoA", "CoI", "INC20A"], "llp": ["CoI"]}
+  "incorporation_document_types": {
+    "company": [
+      "AoA",
+      "MoA",
+      "CoI",
+      "INC20A"
+    ],
+    "llp": [
+      "CoI"
+    ]
+  },
+  "workflow": {
+    "_comment": "Annexure C decision rules. Base: compare last_base_updated with base_max_age_days. Comprehensive: compare last_details_updated with details_max_age_days AND last_fin_year_end with the latest FY whose AOC-4 should be filed (FY end + fy_filing_lag_days). Diagram waits: base ~1 minute, comprehensive ~2 hours.",
+    "base_max_age_days": 30,
+    "details_max_age_days": 90,
+    "fy_filing_lag_days": 213,
+    "base_poll_seconds": 60,
+    "base_max_wait_seconds": 900,
+    "comprehensive_wait_mode": "async",
+    "comprehensive_poll_seconds": 300,
+    "comprehensive_max_wait_seconds": 7200
+  }
 }

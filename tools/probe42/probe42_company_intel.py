@@ -7,13 +7,20 @@ PAN, BID (Probe42's 64-char unique id) or legal name, then pulls every data bloc
 exposes into ONE comprehensive JSON document. Every block records the exact URL called,
 the HTTP status, the elapsed time and the data (or the error and what to do about it).
 
-Workflow (mirrors Probe42's documented flow):
-  1. base-details           cheap; overview + signatories + open charges; resolves CIN from PAN/BID
-  2. datastatus             freshness dates; decides whether an update is needed
-  3. comprehensive-details  the full dataset (consumes credits)
-       404 "not probed yet"  -> with --auto-update: POST /update, poll get-update-status until FULFILLED, retry
-  4. --directors            director details + directorship network for each active signatory
-  5. --report / --inc-docs / --documents   PDFs from the reports API, saved next to the JSON
+Workflow (Probe42 Annexure C, "API Workflow for Base API" and "API Workflow for Comprehensive API"):
+  0. Search Entities API     GET /entities            name -> CIN / LLPIN / PAN      (skipped when an identifier is given)
+  1. Data Status API         GET {prefix}/{id}/datastatus
+       last_base_updated     older than --base-max-age-days     -> POST update-basedata, poll every 1 min  -> base-details
+       last_details_updated  older than --details-max-age-days,
+       or last_fin_year_end  behind the latest filed FY          -> POST update,          wait ~2 h       -> comprehensive-details
+       otherwise                                                 -> FETCH INSTANTLY
+  2. Base Details API        GET {prefix}/{id}/base-details
+  3. Comprehensive API       GET {prefix}/{id}/comprehensive-details   (consumes credits)
+       get-update-status: REQUESTED -> keep polling | FULFILLED -> fetch | CANCELLED (inactive company) -> END
+       --wait-mode async (default): the update request is saved to a state file and the run exits 3;
+       re-run the same command later and the script resumes from get-update-status.
+  4. --directors / --report / --inc-docs / --documents   as before
+  A workflow trace (every decision and why) is written into the JSON and a Markdown run report (--run-report).
 
 Usage:
     export PROBE42_API_KEY="..."
@@ -251,31 +258,47 @@ class CompanyIntel:
         return res
 
     def _resolve_by_name(self, name: str, entity_type: str, res: Dict[str, Any]) -> None:
+        """Search Entities API (Annexure C step 1): GET /entities -> CIN / LLPIN / PAN."""
         if len(name) <= 3:
             raise NotFoundError("Search string must be longer than three characters")
-        spec = self.reg.get("search", {}).get("companies")
+        spec = self.reg.get("search", {}).get("entities") or self.reg.get("search", {}).get("companies")
         if not spec:
             raise NotFoundError("No search endpoint configured; pass a CIN/LLPIN/PAN/BID instead")
-        env = self.c.data("GET", spec["path"], {"filters": json.dumps({"nameStartsWith": name}), "limit": 10, "offset": 0})
-        env["path_status"] = spec.get("status")
-        res["steps"].append({k: env.get(k) for k in ("url", "http_status", "ok", "error")})
+        env: Dict[str, Any] = {}
+        for style in spec.get("query_styles", ["filters", "name"]):
+            params = ({"filters": json.dumps({"nameStartsWith": name}), "limit": 10, "offset": 0} if style == "filters"
+                      else {"name": name, "limit": 10, "offset": 0})
+            env = self.c.data("GET", spec["path"], params)
+            env["query_style"] = style
+            res["steps"].append({k: env.get(k) for k in ("url", "http_status", "ok", "error")})
+            if env.get("ok") or env.get("http_status") not in (400, 404):
+                break
         if not env.get("ok"):
-            raise NotFoundError(f"Name search failed ({env.get('error')}). The search endpoint path in endpoints.json is "
-                                f"unverified; look the company up on business.probe42.in and pass its CIN/LLPIN/PAN/BID.")
+            raise NotFoundError(f"Entity search failed ({env.get('error')}). Try the other query style in endpoints.json "
+                                f"(search.entities.query_styles) or pass a CIN/LLPIN/PAN/BID.")
         data = env.get("data") or {}
-        items = data.get("companies") or data.get("llps") or data.get("entities") or []
+        items = data.get("entities") or data.get("companies") or data.get("llps") or (data if isinstance(data, list) else [])
+        if isinstance(data, dict) and not items:
+            for v in data.values():
+                if isinstance(v, list) and v and isinstance(v[0], dict):
+                    items = v
+                    break
         res["candidates"] = items
         if not items:
             raise NotFoundError(f"No entity found for name '{name}'")
-        norm = lambda s: re.sub(r"[^A-Z0-9]", "", (s or "").upper())
+        norm = lambda s_: re.sub(r"[^A-Z0-9]", "", (s_ or "").upper())
         exact = [i for i in items if norm(i.get("legal_name") or i.get("name")) == norm(name)]
         chosen = exact[0] if exact else items[0]
-        if chosen.get("cin"):
-            res.update(entity_type="company", id=chosen["cin"], identifier_type="CIN")
-        elif chosen.get("llpin"):
-            res.update(entity_type="llp", id=chosen["llpin"], identifier_type="LLPIN")
+        ident = chosen.get("cin") or chosen.get("llpin") or chosen.get("identifier") or chosen.get("id")
+        if ident and CIN_RE.match(str(ident)):
+            res.update(entity_type="company", id=str(ident).upper(), identifier_type="CIN")
+        elif ident and LLPIN_RE.match(str(ident)):
+            res.update(entity_type="llp", id=str(ident).upper(), identifier_type="LLPIN")
+        elif chosen.get("pan"):
+            pan = str(chosen["pan"]).upper()
+            res.update(entity_type=entity_type if entity_type != "auto" else PAN_TYPE.get(pan[3], "company"), id=pan, identifier_type="PAN")
         else:
-            raise NotFoundError(f"Search hit has no CIN/LLPIN: {chosen}")
+            raise NotFoundError(f"Search hit carries no CIN/LLPIN/PAN: {chosen}")
         res.update(matched_name=chosen.get("legal_name") or chosen.get("name"),
                    match_quality="exact" if exact else "first_result", ambiguous=len(items) > 1 and not exact)
 
@@ -289,23 +312,31 @@ class CompanyIntel:
         env["cost"] = spec.get("cost")
         return env
 
+    def check_update_status(self, entity: str, ident: str, id_type: str, request_id: str) -> Dict[str, Any]:
+        env = self.fetch("get_update_status", entity, ident, id_type, {"request_id": request_id})
+        env["status"] = ((env.get("data") or {}).get("status") or "").upper() or None
+        return env
+
     def wait_for_update(self, entity: str, ident: str, id_type: str, request_id: str,
                         poll_every: float, max_wait: float) -> Dict[str, Any]:
-        """Poll get-update-status until FULFILLED. Returns the last status envelope with 'polls'."""
+        """Poll get-update-status: REQUESTED -> keep polling, FULFILLED -> done, CANCELLED -> stop (inactive company)."""
         deadline = time.monotonic() + max_wait
         polls: List[Dict[str, Any]] = []
         last: Dict[str, Any] = {}
         while True:
-            last = self.fetch("get_update_status", entity, ident, id_type, {"request_id": request_id})
-            status = ((last.get("data") or {}).get("status") or "").upper()
+            last = self.check_update_status(entity, ident, id_type, request_id)
+            status = last.get("status")
             polls.append({"at": last["requested_at"], "http_status": last.get("http_status"), "status": status or last.get("error")})
-            if status == "FULFILLED":
+            if status in ("FULFILLED", "CANCELLED"):
+                break
+            if last.get("http_status") in (403, 404, 422) and not status:
                 break
             if self.c.dry_run or time.monotonic() >= deadline:
                 break
             time.sleep(poll_every)
         last["polls"] = polls
-        last["fulfilled"] = ((last.get("data") or {}).get("status") or "").upper() == "FULFILLED"
+        last["fulfilled"] = last.get("status") == "FULFILLED"
+        last["cancelled"] = last.get("status") == "CANCELLED"
         return last
 
     # ---- summary ----
@@ -413,9 +444,13 @@ def list_endpoints(reg: Dict[str, Any], env: str) -> None:
                 q = "?" + "&".join(f"{p}=" for p in spec.get("params", [])) if spec.get("params") else ""
                 print(f"  {spec['method']:4} {base}{path}{q}   [{key} / {ent}]{flag}")
             print(f"       {spec.get('description', '')}")
-    s = reg.get("search", {}).get("companies")
+    s = reg.get("search", {}).get("entities") or reg.get("search", {}).get("companies")
     if s:
-        print(f"\n[SEARCH] ({s.get('status')})  GET {reg['base_urls']['data'][env]}{s['path']}?filters={{\"nameStartsWith\":..}}&limit=&offset=")
+        print(f"\n[SEARCH ENTITIES] ({s.get('status')})  GET {reg['base_urls']['data'][env]}{s['path']}?{'|'.join(s.get('query_styles', ['filters']))}=<name>&limit=&offset=")
+    w = reg.get("workflow", {})
+    if w:
+        print(f"\n[WORKFLOW] base: update-basedata if last_base_updated > {w.get('base_max_age_days')} d, poll every {w.get('base_poll_seconds')} s; "
+              f"comprehensive: update if last_details_updated > {w.get('details_max_age_days')} d or last_fin_year_end behind latest FY, wait mode {w.get('comprehensive_wait_mode')} (~2 h)")
 
 
 def save_pdf(env: Dict[str, Any], dest: Path) -> None:
@@ -436,6 +471,120 @@ def save_pdf(env: Dict[str, Any], dest: Path) -> None:
         env.pop("data", None)
 
 
+
+def _days_since(date_str: Optional[str]) -> Optional[int]:
+    if not date_str:
+        return None
+    for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            return (datetime.now(timezone.utc).date() - datetime.strptime(date_str[:19], fmt).date()).days
+        except ValueError:
+            continue
+    return None
+
+
+def latest_expected_fy_end(today: Optional[datetime] = None, filing_lag_days: int = 213) -> str:
+    """Most recent 31 March whose AOC-4 should already be on MCA (FY end + ~7 months filing window)."""
+    d = (today or datetime.now(timezone.utc)).date()
+    fy_end = d.replace(month=3, day=31)
+    if fy_end > d:
+        fy_end = fy_end.replace(year=fy_end.year - 1)
+    if (d - fy_end).days < filing_lag_days:
+        fy_end = fy_end.replace(year=fy_end.year - 1)
+    return fy_end.isoformat()
+
+
+def decide_base_update(ds: Dict[str, Any], max_age_days: int, force: bool) -> Tuple[bool, str]:
+    """Annexure C, Base workflow: look at last_base_updated."""
+    if force:
+        return True, "forced by --refresh-base"
+    lb = ds.get("last_base_updated")
+    age = _days_since(lb)
+    if lb is None:
+        return True, "last_base_updated missing: base data never pulled"
+    if age is not None and age > max_age_days:
+        return True, f"last_base_updated={lb} is {age} days old (> {max_age_days})"
+    return False, f"last_base_updated={lb} is {age} days old (<= {max_age_days}): fetch instantly"
+
+
+def decide_comprehensive_update(ds: Dict[str, Any], max_age_days: int, force: bool, filing_lag_days: int) -> Tuple[bool, str]:
+    """Annexure C, Comprehensive workflow: look at (1) last_details_updated and (2) last_fin_year_end."""
+    if force:
+        return True, "forced by --refresh"
+    ld = ds.get("last_details_updated")
+    lf = ds.get("last_fin_year_end")
+    if ld is None:
+        return True, "last_details_updated missing: entity not probed yet"
+    age = _days_since(ld)
+    if age is not None and age > max_age_days:
+        return True, f"(1) last_details_updated={ld} is {age} days old (> {max_age_days})"
+    expected = latest_expected_fy_end(filing_lag_days=filing_lag_days)
+    if lf and lf < expected:
+        return True, f"(2) last_fin_year_end={lf} is behind the latest filed FY ({expected})"
+    return False, f"last_details_updated={ld} ({age} days), last_fin_year_end={lf} covers FY {expected}: fetch instantly"
+
+
+def pending_state_path(output: Optional[Path], ident: str) -> Path:
+    base = output.parent if output else Path(".")
+    return base / f".probe42_pending_{ident}.json"
+
+
+def write_run_report(path: Path, report: Dict[str, Any]) -> None:
+    """Markdown run report: what was decided, what was called, what came back."""
+    L: List[str] = []
+    ent = report.get("entity") or {}
+    L.append(f"# Probe42 run report: {ent.get('legal_name') or report.get('query')}")
+    L.append("")
+    L.append(f"- Generated: {report.get('generated_at')}  ")
+    L.append(f"- Environment: {report.get('env')}  base {report.get('base_urls', {}).get('data')}  ")
+    L.append(f"- Entity: {ent.get('type')} {ent.get('id')} ({ent.get('identifier_type')})  ")
+    if report.get("error"):
+        L.append(f"- **Result: {report['error']}**  ")
+    st = report.get("stats") or {}
+    L.append(f"- Calls: {st.get('ok')}/{st.get('total_calls')} ok in {st.get('elapsed_ms')} ms  ")
+    L.append("")
+    L.append("## Workflow decisions (Annexure C)")
+    L.append("")
+    L.append("| # | Step | Decision | Reason |")
+    L.append("|---|------|----------|--------|")
+    for i, w in enumerate(report.get("workflow") or [], 1):
+        L.append(f"| {i} | {w.get('step')} | {w.get('decision')} | {w.get('reason')} |")
+    L.append("")
+    ds = ((report.get("sections") or {}).get("data_status") or {}).get("data") or {}
+    ds = ds.get("data_status") or {}
+    if ds:
+        L.append("## Data status")
+        L.append("")
+        for k in ("efiling_status", "last_base_updated", "last_details_updated", "last_fin_year_end", "last_filing_date", "last_annual_returns_year_end", "last_epfo_updated", "next_cin"):
+            if k in ds:
+                L.append(f"- {k}: {ds[k]}")
+        L.append("")
+    L.append("## Sections")
+    L.append("")
+    L.append("| Section | HTTP | OK | URL |")
+    L.append("|---------|------|----|-----|")
+    for k, v in (report.get("sections") or {}).items():
+        if isinstance(v, dict):
+            L.append(f"| {k} | {v.get('http_status')} | {v.get('ok')} | {v.get('url')} |")
+    L.append("")
+    s = report.get("summary") or {}
+    if s:
+        L.append("## Summary")
+        L.append("")
+        for k in ("legal_name", "cin", "llpin", "pan", "status", "active_compliance", "incorporation_date", "paid_up_capital", "sum_of_charges",
+                  "signatories_total", "open_charges_count", "open_charges_amount", "credit_ratings_count", "financial_years_available", "key_indicators", "probe_financial_score"):
+            if s.get(k) is not None:
+                L.append(f"- {k}: {json.dumps(s[k], default=str)}")
+        L.append("")
+    L.append("## Every call")
+    L.append("")
+    L.append("| # | Method | HTTP | ms | URL |")
+    L.append("|---|--------|------|----|-----|")
+    for i, c in enumerate(report.get("calls") or [], 1):
+        L.append(f"| {i} | {c.get('method')} | {c.get('http_status')} | {c.get('elapsed_ms')} | {c.get('url')} |")
+    path.write_text("\n".join(L) + "\n", encoding="utf-8")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("query", nargs="?", help="CIN, LLPIN, PAN, BID, DIN or legal name")
@@ -448,12 +597,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--reports-url", help="Override REPORTS base URL (testing)")
     p.add_argument("--mode", choices=["base", "full"], default="full",
                    help="base = base-details + datastatus only (no credits); full = also comprehensive-details")
-    p.add_argument("--auto-update", action="store_true",
-                   help="If comprehensive data is not probed yet (404) POST /update and poll until FULFILLED")
-    p.add_argument("--refresh", action="store_true", help="Force POST /update before fetching comprehensive data")
-    p.add_argument("--max-age-days", type=int, help="POST /update if last_details_updated is older than this many days")
-    p.add_argument("--poll-every", type=float, default=20.0, help="Seconds between get-update-status polls")
-    p.add_argument("--max-wait", type=float, default=600.0, help="Max seconds to wait for an update to be FULFILLED")
+    p.add_argument("--auto-update", action="store_true", help="(kept for compatibility; the workflow now always requests an update when data status says so)")
+    p.add_argument("--refresh", action="store_true", help="Force POST /update (comprehensive) regardless of data status")
+    p.add_argument("--refresh-base", action="store_true", help="Force POST /update-basedata regardless of data status")
+    p.add_argument("--no-update", action="store_true", help="Never request updates; fetch whatever Probe42 holds")
+    p.add_argument("--base-max-age-days", type=int, default=None, help="Request update-basedata if last_base_updated is older (default from endpoints.json workflow)")
+    p.add_argument("--details-max-age-days", "--max-age-days", dest="details_max_age_days", type=int, default=None,
+                   help="Request update if last_details_updated is older (default from endpoints.json workflow)")
+    p.add_argument("--wait-mode", choices=["async", "poll", "none"], default=None,
+                   help="How to wait for a comprehensive update: async = save request and exit 3, re-run to resume (default); poll = block and poll; none = submit and fetch whatever is there")
+    p.add_argument("--base-poll-every", type=float, default=None, help="Seconds between polls for base updates (diagram: 1 minute)")
+    p.add_argument("--base-max-wait", type=float, default=None, help="Max seconds to wait for a base update")
+    p.add_argument("--poll-every", type=float, default=None, help="Seconds between polls for comprehensive updates in poll mode")
+    p.add_argument("--max-wait", type=float, default=None, help="Max seconds to wait for a comprehensive update in poll mode (diagram: ~2 hours)")
+    p.add_argument("--run-report", action="store_true", help="Also write a Markdown run report next to the JSON (on by default with -o)")
+    p.add_argument("--no-run-report", action="store_true")
     p.add_argument("--directors", action="store_true", help="Also fetch director details + network for active signatories")
     p.add_argument("--max-directors", type=int, default=10)
     p.add_argument("--report", action="store_true", help="Download the curated PDF report (reports API)")
@@ -548,17 +706,70 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         entity, ident, idt = res["entity_type"], res["id"], res["identifier_type"]
 
-        # ---------- 1. base details (also resolves PAN/BID -> CIN/LLPIN, handles changed CIN) ----------
-        base = intel.fetch("base_details", entity, ident, idt)
-        if base.get("http_status") == 404 and idt == "PAN" and args.type == "auto":
-            # PAN prefix guess was wrong: try the other entity families
+        wf_cfg = reg.get("workflow", {})
+        base_max_age = args.base_max_age_days if args.base_max_age_days is not None else int(wf_cfg.get("base_max_age_days", 30))
+        details_max_age = args.details_max_age_days if args.details_max_age_days is not None else int(wf_cfg.get("details_max_age_days", 90))
+        wait_mode = args.wait_mode or wf_cfg.get("comprehensive_wait_mode", "async")
+        base_poll = args.base_poll_every if args.base_poll_every is not None else float(wf_cfg.get("base_poll_seconds", 60))
+        base_max_wait = args.base_max_wait if args.base_max_wait is not None else float(wf_cfg.get("base_max_wait_seconds", 900))
+        comp_poll = args.poll_every if args.poll_every is not None else float(wf_cfg.get("comprehensive_poll_seconds", 300))
+        comp_max_wait = args.max_wait if args.max_wait is not None else float(wf_cfg.get("comprehensive_max_wait_seconds", 7200))
+        filing_lag = int(wf_cfg.get("fy_filing_lag_days", 213))
+        workflow: List[Dict[str, Any]] = report.setdefault("workflow", [])
+        def wf(step: str, decision: str, reason: str) -> None:
+            workflow.append({"step": step, "decision": decision, "reason": reason})
+            LOG.info("workflow: %s -> %s (%s)", step, decision, reason)
+        wf("Search Entities", "skipped" if id_type != "name" else "done",
+           f"identifier supplied ({res['identifier_type']})" if id_type != "name" else f"matched {res.get('matched_name')} -> {ident}")
+
+        # ---------- 1. Data Status API (first call in both Annexure C flows) ----------
+        ds = intel.fetch("data_status", entity, ident, idt)
+        if ds.get("http_status") == 404 and idt == "PAN" and args.type == "auto":
             for alt in [e for e in ("company", "llp", "pnp") if e != entity]:
-                alt_env = intel.fetch("base_details", alt, ident, idt)
+                alt_env = intel.fetch("data_status", alt, ident, idt)
                 if alt_env.get("ok"):
-                    entity, base = alt, alt_env
+                    entity, ds = alt, alt_env
                     res["entity_type"] = alt
                     res["entity_type_note"] = f"PAN resolved under {alt} after {res.get('pan_holder_hint')} returned 404"
                     break
+        if ds.get("http_status") == 422:
+            m = NEW_CIN_RE.search(json.dumps(ds.get("response")))
+            if m:
+                res["cin_changed_to"] = m.group(1)
+                ident, idt = m.group(1), "CIN"
+                ds = intel.fetch("data_status", entity, ident, idt)
+        sections["data_status"] = ds
+        if ds.get("http_status") == 424:
+            raise PendingError(ds["error"])
+        if ds.get("http_status") == 403:
+            raise AuthError(ds["error"])
+        if ds.get("http_status") in (404, 422):
+            raise NotFoundError(ds["error"])
+        dsd = ((ds.get("data") or {}).get("data_status") or {}) if ds.get("ok") else {}
+        if dsd.get("next_cin"):
+            res["next_cin"] = dsd["next_cin"]
+        wf("Data Status", "ok" if ds.get("ok") else "failed",
+           f"last_base_updated={dsd.get('last_base_updated')}, last_details_updated={dsd.get('last_details_updated')}, last_fin_year_end={dsd.get('last_fin_year_end')}"
+           if dsd else str(ds.get("error")))
+
+        # ---------- 2. Base workflow: update-basedata if stale, else fetch instantly ----------
+        need_base, why_base = decide_base_update(dsd, base_max_age, args.refresh_base)
+        if args.no_update:
+            need_base, why_base = False, "updates disabled by --no-update"
+        wf("Base update required?", "YES - request an update" if need_base else "NO - fetch instantly", why_base)
+        if need_base:
+            upd = intel.fetch("update_basedata", entity, ident, idt)
+            sections["base_update_request"] = upd
+            rid = (upd.get("data") or {}).get("request_id")
+            if upd.get("ok") and rid:
+                st = intel.wait_for_update(entity, ident, idt, rid, base_poll, base_max_wait)
+                sections["base_update_status"] = st
+                wf("Update Base Details", st.get("status") or "unknown",
+                   f"request_id={rid}, {len(st.get('polls', []))} poll(s) at {base_poll:.0f}s; {'proceeding' if st.get('fulfilled') else 'proceeding with existing base data'}")
+            else:
+                wf("Update Base Details", "request failed", str(upd.get("error")))
+
+        base = intel.fetch("base_details", entity, ident, idt)
         if base.get("http_status") == 422:
             m = NEW_CIN_RE.search(json.dumps(base.get("response")))
             if m:
@@ -568,68 +779,110 @@ def main(argv: Optional[List[str]] = None) -> int:
         sections["base_details"] = base
         if base.get("http_status") == 424:
             raise PendingError(base["error"])
-        if base.get("http_status") == 403:
-            raise AuthError(base["error"])
         if base.get("http_status") in (404, 422):
             raise NotFoundError(base["error"])
-
         core = (base.get("data") or {})
         core = core.get("company") or core.get("llp") or core.get("pnp") or {}
         real_id = core.get("cin") or core.get("llpin")
         if real_id and idt in ("PAN", "BID"):
             res["resolved_id"] = real_id
             ident, idt = real_id, ("CIN" if core.get("cin") else "LLPIN")
-        if core.get("next_cin"):
-            res["next_cin"] = core["next_cin"]
         report["entity"] = {"type": entity, "id": ident, "identifier_type": idt, "legal_name": core.get("legal_name"),
                             "bid": (base.get("metadata") or {}).get("bid")}
+        wf("Base Details", "ok" if base.get("ok") else "failed", f"{core.get('legal_name')} status={core.get('status')} efiling={core.get('efiling_status')}" if base.get("ok") else str(base.get("error")))
 
-        # ---------- 2. data status ----------
-        needs_update = args.refresh
-        if not args.no_datastatus:
-            ds = intel.fetch("data_status", entity, ident, idt)
-            sections["data_status"] = ds
-            last_details = ((ds.get("data") or {}).get("data_status") or {}).get("last_details_updated")
-            if args.max_age_days and last_details:
-                try:
-                    age = (datetime.now(timezone.utc).date() - datetime.strptime(last_details, "%Y-%m-%d").date()).days
-                    report.setdefault("notes", []).append(f"comprehensive data is {age} days old (last_details_updated={last_details})")
-                    if age > args.max_age_days:
-                        needs_update = True
-                except ValueError:
-                    pass
-
-        # ---------- 3. comprehensive details (+ async update workflow) ----------
+        # ---------- 3. Comprehensive workflow ----------
         if args.mode == "full":
-            def run_update() -> bool:
+            inactive = str(core.get("efiling_status") or "").lower() not in ("", "active")
+            state_file = pending_state_path(args.output, ident)
+            pending: Optional[Dict[str, Any]] = None
+            if state_file.exists():
+                try:
+                    pending = json.loads(state_file.read_text(encoding="utf-8"))
+                except ValueError:
+                    pending = None
+
+            def submit_update() -> Optional[str]:
                 upd = intel.fetch("update", entity, ident, idt)
                 sections["update_request"] = upd
-                rid = (upd.get("data") or {}).get("request_id")
-                if not upd.get("ok") or not rid:
-                    return False
-                st = intel.wait_for_update(entity, ident, idt, rid, args.poll_every, args.max_wait)
+                rid_ = (upd.get("data") or {}).get("request_id")
+                if upd.get("ok") and rid_:
+                    return rid_
+                wf("Update Comprehensive", "request failed", str(upd.get("error")))
+                return None
+
+            def resolve_pending(rid_: str, poll: bool) -> str:
+                """Returns FULFILLED / CANCELLED / REQUESTED / ERROR and records the status section."""
+                st = (intel.wait_for_update(entity, ident, idt, rid_, comp_poll, comp_max_wait) if poll
+                      else intel.check_update_status(entity, ident, idt, rid_))
                 sections["update_status"] = st
-                return bool(st.get("fulfilled"))
+                status = st.get("status") or "ERROR"
+                if status == "FULFILLED" or status == "CANCELLED":
+                    state_file.unlink(missing_ok=True)
+                return status
 
-            if needs_update:
-                fulfilled = run_update()
-                if not fulfilled and not args.dry_run:
-                    report.setdefault("notes", []).append("update not FULFILLED within --max-wait; data below may be stale")
+            comp_status: Optional[str] = None
+            if pending and pending.get("request_id"):
+                wf("Resume pending update", "checking", f"request_id={pending['request_id']} submitted {pending.get('submitted_at')}")
+                comp_status = resolve_pending(pending["request_id"], poll=(wait_mode == "poll"))
+                wf("Get Update Status", comp_status, f"request_id={pending['request_id']}")
+            else:
+                need_comp, why_comp = decide_comprehensive_update(dsd, details_max_age, args.refresh, filing_lag)
+                if args.no_update:
+                    need_comp, why_comp = False, "updates disabled by --no-update"
+                if inactive and need_comp and not args.refresh:
+                    need_comp, why_comp = False, f"company is {core.get('efiling_status')}: Probe42 cancels updates for in-active companies (use --refresh to request anyway)"
+                wf("Comprehensive update required?", "YES - request an update" if need_comp else "NO - fetch instantly", why_comp)
+                if need_comp:
+                    rid = submit_update()
+                    if rid:
+                        state_file.write_text(json.dumps({"request_id": rid, "identifier": ident, "entity_type": entity,
+                                                          "submitted_at": datetime.now(timezone.utc).isoformat()}), encoding="utf-8")
+                        if wait_mode == "poll":
+                            comp_status = resolve_pending(rid, poll=True)
+                            wf("Get Update Status", comp_status, f"request_id={rid}, polled every {comp_poll:.0f}s up to {comp_max_wait:.0f}s")
+                        elif wait_mode == "none":
+                            comp_status = "REQUESTED"
+                            wf("Get Update Status", "not awaited", f"request_id={rid} saved to {state_file.name}; fetching current data now")
+                        else:
+                            comp_status = resolve_pending(rid, poll=False)
+                            wf("Get Update Status", comp_status, f"request_id={rid}; async mode: typically ~2 hours. Re-run this command to resume (state in {state_file.name})")
 
-            comp = intel.fetch("comprehensive_details", entity, ident, idt)
-            msg = json.dumps(comp.get("response", "")).lower()
-            if comp.get("http_status") == 404 and "not probed" in msg:
-                comp["hint"] = ("Entity never probed. Re-run with --auto-update (POST /update, poll, re-fetch), "
-                                "or trigger the update on the Probe42 platform.")
-                if args.auto_update and not needs_update:
-                    if run_update():
-                        comp = intel.fetch("comprehensive_details", entity, ident, idt)
-                    else:
-                        exit_code = 3
-                elif not args.auto_update:
-                    exit_code = 3
-            if comp.get("http_status") == 429:
-                comp["hint"] = "Comprehensive calls consume credits; top up on the platform or use --mode base."
+            if comp_status == "CANCELLED":
+                wf("END", "cancelled", "Probe42 cancelled the update (company in-active); comprehensive data not fetched")
+                report.setdefault("notes", []).append("comprehensive update CANCELLED by Probe42 (company in-active)")
+                comp = {"ok": False, "http_status": None, "error": "update cancelled by Probe42 (company in-active)", "url": None}
+                exit_code = 1
+            elif comp_status == "REQUESTED" and wait_mode == "async":
+                comp = {"ok": False, "http_status": None, "error": "update still REQUESTED; re-run this command to resume", "url": None,
+                        "pending_state_file": str(state_file)}
+                wf("Comprehensive Details", "deferred", "waiting for FULFILLED; exit code 3")
+                exit_code = 3
+            else:
+                comp = intel.fetch("comprehensive_details", entity, ident, idt)
+                msg = json.dumps(comp.get("response", "")).lower()
+                if comp.get("http_status") == 404 and "not probed" in msg and comp_status is None and not args.no_update:
+                    # data status gave no hint but the entity was never probed: request now (diagram: update -> wait -> fetch)
+                    rid = submit_update()
+                    if rid:
+                        state_file.write_text(json.dumps({"request_id": rid, "identifier": ident, "entity_type": entity,
+                                                          "submitted_at": datetime.now(timezone.utc).isoformat()}), encoding="utf-8")
+                        if wait_mode == "poll":
+                            st_ = resolve_pending(rid, poll=True)
+                            wf("Get Update Status", st_, f"request_id={rid} (first probe)")
+                            if st_ == "FULFILLED":
+                                comp = intel.fetch("comprehensive_details", entity, ident, idt)
+                            elif st_ == "CANCELLED":
+                                exit_code = 1
+                            else:
+                                exit_code = 3
+                        else:
+                            comp["hint"] = f"first probe requested (request_id={rid}); re-run this command after ~2 hours to resume"
+                            wf("Comprehensive Details", "deferred", "first probe requested; exit code 3")
+                            exit_code = 3
+                if comp.get("http_status") == 429:
+                    comp["hint"] = "Comprehensive calls consume credits; top up on the platform or use --mode base."
+                wf("Comprehensive Details", "ok" if comp.get("ok") else "failed", str(comp.get("error") or f"{len((comp.get('data') or {}))} blocks"))
             sections["comprehensive_details"] = comp
             comp_data = comp.get("data") or {}
 
@@ -709,7 +962,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(text, encoding="utf-8")
+        if (args.run_report or not args.no_run_report):
+            rp = args.output.with_name(args.output.stem + "_report.md")
+            write_run_report(rp, report)
         print(f"wrote {args.output} ({report['stats']['ok']}/{report['stats']['total_calls']} calls ok, exit {exit_code})", file=sys.stderr)
+    elif args.run_report:
+        write_run_report(Path(f"probe42_{(report.get('entity') or {}).get('id') or 'run'}_report.md"), report)
     else:
         print(text)
     return exit_code
