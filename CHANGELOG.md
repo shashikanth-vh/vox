@@ -59,6 +59,17 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **Documents: View opens the file in place (release 411).** In a company's Data Register,
+  **View** (and a click on a file's name) used to download the file. It now opens a viewer
+  over the register: a PDF, a picture and a text file are shown by the browser; a Word,
+  Excel or PowerPoint file is shown as a **reading view** — sheets as tables (visible
+  sheets, the values Excel last calculated, first 500 rows and 40 columns), a document's
+  headings, paragraphs, lists and tables, a deck's slide text. The reading view is not the
+  file's layout, charts or pictures, and says so; **Download** is in the viewer and is a
+  menu item of its own. The Documents explorer shows Office files the same way instead of
+  "cannot be shown in the browser". Register: `GET /v1/documents/{id}/rendition`
+  (`app/repositories/rendition.py`) answers with text and tables only, never HTML, under
+  the same read access as the file's bytes. No migration, no settings, no new libraries.
 - **Documents: a file whose name says nothing is named from its content (release 410).**
   "document (8).pdf", "scan0012.pdf", "IMG-…-WA0007.jpg", "New Microsoft Excel
   Worksheet.xlsx" become what their first page says they are, e.g. "Independent Auditor's

@@ -9,6 +9,7 @@ import MoreVertIcon from '@mui/icons-material/MoreVert';
 import { REQ_DOCS, coverageOf, documentsService, needsReview } from '../../services/documentsService';
 import type { DocEntry, DocIndex } from '../../services/documentsService';
 import { clientsService } from '../../services/clientsService';
+import { FileViewerDialog } from '../../components/documents/FileView';
 import { api, errText } from '../../api/http';
 import { useAuth } from '../../auth/AuthContext';
 import { can } from '../../auth/rbac';
@@ -265,7 +266,11 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
     if (!r.ok) { setErr(r.error || 'The removal was refused.'); return; }
     reload();
   };
-  const view = (e: DocEntry) => void documentsService.download(e).then((r) => {
+  // View shows the file HERE (release 411). It used to download it and leave the person
+  // to find and open the download; Download is still one press away inside the viewer.
+  const [viewing, setViewing] = useState<DocEntry | null>(null);
+  const view = (e: DocEntry) => setViewing(e);
+  const download = (e: DocEntry) => void documentsService.download(e).then((r) => {
     if (!r.ok) setErr(r.error || 'The file could not be fetched.');
   });
   const createFolder = () => {
@@ -362,7 +367,11 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
         <FileBadge name={f.e.name} />
         <Box sx={{ minWidth: 0 }}>
           <Tooltip title={`${f.e.name} · ${fmtKB(f.e.size)} · ${f.e.by} · ${f.e.when}`} placement="top-start">
-            <Typography noWrap sx={{ fontSize: 14, color: tokens.ink }}>{shown}</Typography>
+            <Typography noWrap role="button" tabIndex={0} onClick={() => view(f.e)}
+              onKeyDown={(ev) => { if (ev.key === 'Enter') view(f.e); }}
+              sx={{ fontSize: 14, color: tokens.ink, cursor: 'pointer', '&:hover, &:focus-visible': { color: tokens.tealHi, textDecoration: 'underline', outline: 'none' } }}>
+              {shown}
+            </Typography>
           </Tooltip>
           {sub && <Typography noWrap sx={{ fontSize: 11.5, color: tokens.muted }}>{sub}</Typography>}
           <SourceTags e={f.e} />
@@ -578,6 +587,9 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
         {menu && (menu.f.e.inline || menu.f.e.id) && (
           <MenuItem onClick={() => { const e = menu.f.e; setMenu(null); view(e); }}>View</MenuItem>
         )}
+        {menu && (menu.f.e.inline || menu.f.e.id) && (
+          <MenuItem onClick={() => { const e = menu.f.e; setMenu(null); download(e); }}>Download</MenuItem>
+        )}
         {menu && menu.f.e.id && menu.f.e.status !== 'Verified' && !ro && (
           <MenuItem onClick={() => { const e = menu.f.e; setMenu(null); void verify(e); }}>Verify</MenuItem>
         )}
@@ -626,6 +638,7 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
           <Button variant="contained" disabled={renBusy || !ren?.name.trim()} onClick={() => void renameSave()}>Rename</Button>
         </DialogActions>
       </Dialog>
+      <FileViewerDialog entry={viewing} onClose={() => setViewing(null)} onDownload={download} />
     </Dialog>
   );
 }

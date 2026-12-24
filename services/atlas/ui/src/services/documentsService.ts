@@ -306,6 +306,43 @@ export const documentsService = {
     }
   },
 
+  /**
+   * A document to show in place (release 411). A PDF, a picture and a text file are the
+   * bytes themselves, shown by the browser. A Word / Excel / PowerPoint file is asked for
+   * as the register's reading of it (its text and tables) — its bytes are not fetched.
+   */
+  async preview(doc: { id?: string; name: string; type?: string; data?: string }): Promise<{ ok: boolean; preview?: Preview; error?: string }> {
+    const ext = (doc.name.split('.').pop() || '').toLowerCase();
+    try {
+      if (doc.id && OFFICE.has(ext)) {
+        const r = await api.get<Rendition>(`/documents/${doc.id}/rendition`);
+        return { ok: true, preview: r.kind === 'none' ? { url: '', mime: '', kind: 'none', why: r.why }
+          : { url: '', mime: '', kind: 'office', rendition: r } };
+      }
+      let blob: Blob;
+      if (doc.data) blob = await (await fetch(doc.data)).blob();          // mock mode: bytes held in the session
+      else if (!doc.id) return { ok: false, error: 'This document has no bytes on the register.' };
+      else {
+        const { default: axiosClient } = await import('../api/axiosClient');
+        blob = (await axiosClient.get(`/documents/${doc.id}/content`, { responseType: 'blob', timeout: 120_000 })).data as Blob;
+      }
+      const mime = blob.type || doc.type || '';
+      if (mime.includes('application/json') && blob.size < 2048 && ext !== 'json') {
+        return { ok: false, error: 'The register returned a storage reference instead of the file. '
+          + 'Set REGISTER_S3_STREAM_THROUGH_API=true so documents are served through the API.' };
+      }
+      const kind: Preview['kind'] = mime.includes('pdf') || ext === 'pdf' ? 'pdf'
+        : mime.startsWith('image/') || ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'].includes(ext) ? 'image'
+          : mime.startsWith('text/') || ['txt', 'csv', 'json', 'md', 'log'].includes(ext) ? 'text' : 'none';
+      if (kind === 'none') return { ok: true, preview: { url: '', mime, kind } };
+      const typed = kind === 'pdf' && !mime.includes('pdf') ? new Blob([blob], { type: 'application/pdf' }) : blob;
+      const text = kind === 'text' && blob.size < 2_000_000 ? await blob.text() : undefined;
+      return { ok: true, preview: { url: URL.createObjectURL(typed), mime, text, kind } };
+    } catch (e: any) {
+      return { ok: false, error: errText(e?.response?.data) || `The file could not be opened (HTTP ${e?.response?.status ?? 'no response'}).` };
+    }
+  },
+
   /** Put back the name a file came with (PRISM named it from its content, release 410);
    *  PRISM does not name that file again. */
   async restoreName(docId: string): Promise<{ ok: boolean; name?: string; error?: string }> {
@@ -443,7 +480,19 @@ function toFile(r: any): ExplorerFile {
     uploadedAt: String(r.uploaded_at || r.created_at || ''), meta: r.meta || {} };
 }
 
-export interface Preview { url: string; mime: string; text?: string; kind: 'pdf' | 'image' | 'text' | 'none' }
+/** What an Office file says, as the register read it (release 411): never HTML, only text. */
+export interface Rendition {
+  kind: 'sheets' | 'doc' | 'slides' | 'none';
+  why?: string; name?: string;
+  sheets?: { name: string; rows: string[][]; more_rows?: boolean; more_cols?: boolean }[]; more_sheets?: number;
+  blocks?: { t: 'h' | 'p' | 'li' | 'table'; text?: string; level?: number; rows?: string[][] }[]; truncated?: boolean;
+  slides?: { n: number; lines: string[] }[]; more_slides?: number;
+}
+export interface Preview {
+  url: string; mime: string; text?: string; kind: 'pdf' | 'image' | 'text' | 'office' | 'none';
+  rendition?: Rendition; why?: string;
+}
+const OFFICE = new Set(['xlsx', 'xlsm', 'xls', 'docx', 'pptx']);
 
 export const explorerService = {
   async companies(): Promise<{ ok: boolean; items: ExplorerCompany[]; error?: string }> {
@@ -471,23 +520,7 @@ export const explorerService = {
     }
   },
   /** The file's bytes as a page-local URL, for an inline preview (revoke it when done). */
-  async preview(file: ExplorerFile): Promise<{ ok: boolean; preview?: Preview; error?: string }> {
-    try {
-      const { default: axiosClient } = await import('../api/axiosClient');
-      const res = await axiosClient.get(`/documents/${file.id}/content`, { responseType: 'blob', timeout: 120_000 });
-      const blob = res.data as Blob;
-      const ext = (file.entry.name.split('.').pop() || '').toLowerCase();
-      const mime = blob.type || file.entry.type || '';
-      const kind: Preview['kind'] = mime.includes('pdf') || ext === 'pdf' ? 'pdf'
-        : mime.startsWith('image/') || ['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext) ? 'image'
-          : mime.startsWith('text/') || ['txt', 'csv', 'json', 'md'].includes(ext) ? 'text' : 'none';
-      const typed = kind === 'pdf' && !mime.includes('pdf') ? new Blob([blob], { type: 'application/pdf' }) : blob;
-      const text = kind === 'text' && blob.size < 2_000_000 ? await blob.text() : undefined;
-      return { ok: true, preview: { url: URL.createObjectURL(typed), mime, text, kind } };
-    } catch (e: any) {
-      return { ok: false, error: errText(e?.response?.data) || `The file could not be opened (HTTP ${e?.response?.status ?? 'no response'}).` };
-    }
-  },
+  preview: (file: ExplorerFile) => documentsService.preview({ id: file.id, name: file.entry.name, type: file.entry.type }),
 };
 
 /* ------------------------------------------------------------------ duplicates (release 401)

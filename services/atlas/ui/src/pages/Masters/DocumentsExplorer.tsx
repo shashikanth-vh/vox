@@ -24,6 +24,7 @@ import {
   type ExplorerCompany, type ExplorerFile, type Preview,
 } from '../../services/documentsService';
 import DataRegisterDialog from '../Deals/DataRegisterDialog';
+import { PreviewPane } from '../../components/documents/FileView';
 import { tokens } from '../../theme';
 
 /**
@@ -183,31 +184,12 @@ function usePreview(file: ExplorerFile | null) {
   return { pv, err, loading };
 }
 
-/** The file itself, as large as the box allows: PDF, image or text; otherwise a download. */
+/** The file itself, as large as the box allows: PDF, image, text, or an Office file's
+ *  reading view (release 411); otherwise a download. */
 function PreviewBody({ file, pv, err, loading, onDownload, minHeight = 480 }: {
   file: ExplorerFile; pv: Preview | null; err: string | null; loading: boolean; onDownload: (f: ExplorerFile) => void; minHeight?: number;
 }) {
-  const e = file.entry;
-  return (
-    <>
-      {loading && <Typography sx={{ m: 'auto', fontSize: 13, color: tokens.muted }}>Opening…</Typography>}
-      {err && <Alert severity="error" sx={{ m: 'auto', fontSize: 12.5 }}>{err}</Alert>}
-      {pv?.kind === 'pdf' && <iframe title={e.name} src={pv.url} style={{ border: 0, width: '100%', height: '100%', minHeight }} />}
-      {pv?.kind === 'image' && <Box component="img" src={pv.url} alt={e.name} sx={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', m: 'auto' }} />}
-      {pv?.kind === 'text' && (
-        <Box component="pre" sx={{ m: 0, p: 2, width: '100%', bgcolor: '#fff', fontSize: 12.5, whiteSpace: 'pre-wrap', overflow: 'auto' }}>
-          {pv.text ?? 'Too large to show here — download it.'}
-        </Box>
-      )}
-      {pv?.kind === 'none' && (
-        <Stack spacing={1} alignItems="center" sx={{ m: 'auto', p: 3, textAlign: 'center' }}>
-          <FileBadge name={e.name} px={64} />
-          <Typography sx={{ fontSize: 13.5 }}>This kind of file cannot be shown in the browser.</Typography>
-          <Button variant="contained" size="small" startIcon={<DownloadIcon />} onClick={() => onDownload(file)}>Download to open it</Button>
-        </Stack>
-      )}
-    </>
-  );
+  return <PreviewPane name={file.entry.name} pv={pv} err={err} loading={loading} onDownload={() => onDownload(file)} minHeight={minHeight} />;
 }
 
 /** The preview pane: the file in place where the browser can show it, its details beside. */

@@ -1732,6 +1732,28 @@ async def download_document_archive(
                  "X-Skipped": str(skipped), "X-Packed": str(len(names))})
 
 
+@router.get("/v1/documents/{doc_id}/rendition", tags=["Documents"],
+            summary="A Word / Excel / PowerPoint file's content, for the screen to show in place")
+async def document_rendition(doc_id: uuid.UUID, ctx: RequestContext = Depends(get_context)) -> Any:
+    """Release 411: **View** opens a file in place. A browser shows a PDF, a picture or
+    text by itself (``/content``); for an Office file this answers with what it SAYS —
+    sheets as tables, a document's paragraphs and tables, a deck's slide text — as plain
+    structure, never HTML. Read access is the company file's, as for the bytes."""
+    import asyncio
+
+    from app.repositories import rendition
+    from app.repositories.dedupe import _bytes_of
+
+    doc = await _document_repo.get(ctx.session, ctx.tenant_id, doc_id)
+    await _ensure_company_read(ctx, doc.entity_id)
+    name = doc.original_filename or doc.title
+    blob = await _bytes_of(doc)
+    if blob is None:
+        return {"kind": "none", "why": "This document has no bytes on the register.", "name": name}
+    out = await asyncio.to_thread(rendition.render, blob, name)
+    return {**out, "name": name}
+
+
 @router.get("/v1/documents/{doc_id}/content", tags=["Documents"],
             summary="Fetch a document's bytes (inline) or its storage reference")
 async def download_document(

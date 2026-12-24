@@ -559,6 +559,19 @@ register now fingerprints what a file SAYS (`documents.content_key`, migration 0
 
 Formats are never mixed: a Word file and its PDF are both kept.
 
+### Viewing a file in place (release 411)
+
+**View** in the Data Register, a click on a file's name there, and the Documents explorer's
+preview all show the file where you are. PDFs, pictures and text files are the file itself.
+Word (.docx), Excel (.xlsx, .xlsm, .xls) and PowerPoint (.pptx) files are a *reading view*
+made by the Register (`GET /v1/documents/{id}/rendition`): what the file says, as text and
+tables — not its fonts, colours, charts, pictures or page layout. Hidden sheets are not
+shown; a workbook shows the values Excel last saved (a file never opened in Excel after a
+formula changed shows what was saved). Long files are cut (500 rows, 40 columns, 15 sheets,
+1,500 paragraphs) and say so. Old .doc and .ppt files, password-protected files and
+anything else offer **Download**. The answer is plain text structure, never HTML, so
+nothing in a file can run in the browser; read access is the same as for the file's bytes.
+
 ### A name for a file whose name says nothing (release 410)
 
 "document (8).pdf", "scan0012.pdf", "IMG-20240312-WA0007.jpg", "New Microsoft Excel
