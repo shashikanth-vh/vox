@@ -531,63 +531,260 @@ def decide_comprehensive_update(ds: Dict[str, Any], max_age_days: int, force: bo
 
 def pending_state_path(output: Optional[Path], ident: str) -> Path:
     base = output.parent if output else Path(".")
+    base.mkdir(parents=True, exist_ok=True)
     return base / f".probe42_pending_{ident}.json"
 
 
+FLOW_STEPS = [
+    # key, label, diagram box, which workflow step names / sections mark it as executed
+    ("search",      "Search Entities API",            "GET /entities",                                   ["Search Entities"]),
+    ("datastatus",  "Data Status API",                "GET {prefix}/{id}/datastatus",                     ["Data Status"]),
+    ("base_q",      "Base: data update required?",    "last_base_updated vs threshold",                   ["Base update required?"]),
+    ("base_upd",    "Update Base Details API",        "POST {prefix}/{id}/update-basedata",               ["Update Base Details"]),
+    ("base_wait",   "Wait 1 minute / Get Update Status", "GET {prefix}/{id}/get-update-status",           ["Update Base Details"]),
+    ("base",        "Base Details API",               "GET {prefix}/{id}/base-details",                   ["Base Details"]),
+    ("comp_q",      "Comprehensive: data update required?", "last_details_updated, last_fin_year_end",    ["Comprehensive update required?", "Resume pending update"]),
+    ("comp_upd",    "Update Comprehensive API",       "POST {prefix}/{id}/update",                        ["Update Comprehensive"]),
+    ("comp_wait",   "Wait ~2 hours / Get Update Status", "GET {prefix}/{id}/get-update-status",           ["Get Update Status"]),
+    ("comp",        "Comprehensive Details API",      "GET {prefix}/{id}/comprehensive-details",          ["Comprehensive Details"]),
+    ("extras",      "Reports / documents / directors", "GET probe_reports/.../reports, reference-document", ["__extras__"]),
+]
+
+
+def _flow_state(report: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """Map each diagram box to executed / skipped / failed / not reached, using the workflow trace and sections."""
+    wf = report.get("workflow") or []
+    sections = report.get("sections") or {}
+    by_step: Dict[str, Dict[str, Any]] = {}
+    for w in wf:
+        by_step.setdefault(w["step"], w)
+    state: Dict[str, Dict[str, Any]] = {}
+    def put(key, status, text=""):
+        state[key] = {"status": status, "text": text}
+    w = by_step.get("Search Entities")
+    put("search", "skipped" if (w and w["decision"] == "skipped") else ("done" if w else "not reached"), w["reason"] if w else "")
+    w = by_step.get("Data Status"); put("datastatus", "done" if w and w["decision"] == "ok" else ("failed" if w else "not reached"), w["reason"] if w else "")
+    w = by_step.get("Base update required?")
+    yes = bool(w and w["decision"].startswith("YES"))
+    put("base_q", ("yes" if yes else "no") if w else "not reached", w["reason"] if w else "")
+    put("base_upd", "done" if "base_update_request" in sections else ("skipped" if w else "not reached"), (by_step.get("Update Base Details") or {}).get("reason", ""))
+    st = sections.get("base_update_status") or {}
+    put("base_wait", ("done" if st.get("fulfilled") else "failed") if st else ("skipped" if w else "not reached"),
+        f"{len(st.get('polls', []))} poll(s): " + ", ".join(p.get("status") or "?" for p in st.get("polls", [])) if st else "")
+    w = by_step.get("Base Details"); put("base", "done" if w and w["decision"] == "ok" else ("failed" if w else "not reached"), w["reason"] if w else "")
+    w = by_step.get("Comprehensive update required?") or by_step.get("Resume pending update")
+    yes = bool(w and (w["decision"].startswith("YES") or w["step"] == "Resume pending update"))
+    put("comp_q", ("yes" if yes else "no") if w else "not reached", w["reason"] if w else "")
+    put("comp_upd", "done" if "update_request" in sections else ("skipped" if w else "not reached"), (by_step.get("Update Comprehensive") or {}).get("reason", ""))
+    st = sections.get("update_status") or {}
+    g = by_step.get("Get Update Status")
+    put("comp_wait", ({"FULFILLED": "done", "CANCELLED": "failed", "REQUESTED": "pending"}.get(st.get("status") or (g or {}).get("decision"), "failed")) if (st or g) else ("skipped" if w else "not reached"),
+        (f"{len(st.get('polls', []))} poll(s): " + ", ".join(p.get("status") or "?" for p in st.get("polls", []))) if st.get("polls") else ((g or {}).get("reason", "") or (st.get("status") or "")))
+    w = by_step.get("Comprehensive Details"); c = sections.get("comprehensive_details") or {}
+    put("comp", "done" if c.get("ok") else ("pending" if (w and w["decision"] == "deferred") else ("failed" if (w or c) else "not reached")), w["reason"] if w else "")
+    ex = [k for k in ("report_pdf", "report_xls", "incorporation_documents", "reference_documents", "directors") if k in sections]
+    put("extras", "done" if ex else "skipped", ", ".join(ex))
+    return state
+
+
+def _preview(obj: Any, limit: int = 2500) -> str:
+    try:
+        txt = json.dumps(obj, indent=1, ensure_ascii=False, default=str)
+    except Exception:
+        txt = str(obj)
+    return txt if len(txt) <= limit else txt[:limit] + f"\n... ({len(txt) - limit} more characters, see JSON)"
+
+
+def _section_rows(report: Dict[str, Any]) -> List[Dict[str, Any]]:
+    rows = []
+    for key, v in (report.get("sections") or {}).items():
+        if not isinstance(v, dict):
+            continue
+        body = v.get("data")
+        if body is None and v.get("saved_to"):
+            body = {"saved_to": v.get("saved_to"), "bytes": v.get("bytes"), "content_type": v.get("content_type")}
+        if body is None and "items" in v:
+            body = {k2: {kk: vv for kk, vv in (val or {}).items() if kk in ("http_status", "ok", "saved_to", "bytes", "error", "url")} if isinstance(val, dict) else val
+                    for k2, val in (v.get("items") or {}).items()}
+        if body is None:
+            body = v.get("response") or v.get("error")
+        rows.append({"key": key, "url": v.get("url"), "method": v.get("method", "GET"), "status": v.get("http_status"), "ok": v.get("ok"),
+                     "requested_at": v.get("requested_at"), "elapsed_ms": v.get("elapsed_ms"), "error": v.get("error"), "hint": v.get("hint"),
+                     "metadata": v.get("metadata"), "polls": v.get("polls"), "body": body})
+    return rows
+
+
 def write_run_report(path: Path, report: Dict[str, Any]) -> None:
-    """Markdown run report: what was decided, what was called, what came back."""
+    """Markdown run report with a Mermaid flow diagram of the Annexure C path taken, timestamps and responses."""
     L: List[str] = []
     ent = report.get("entity") or {}
+    st = report.get("stats") or {}
     L.append(f"# Probe42 run report: {ent.get('legal_name') or report.get('query')}")
     L.append("")
-    L.append(f"- Generated: {report.get('generated_at')}  ")
-    L.append(f"- Environment: {report.get('env')}  base {report.get('base_urls', {}).get('data')}  ")
-    L.append(f"- Entity: {ent.get('type')} {ent.get('id')} ({ent.get('identifier_type')})  ")
+    L.append(f"- Generated: {report.get('generated_at')}")
+    L.append(f"- Environment: {report.get('env')} ({report.get('base_urls', {}).get('data')})")
+    L.append(f"- Query: `{report.get('query')}` -> {ent.get('type')} {ent.get('id')} ({ent.get('identifier_type')})")
+    L.append(f"- Calls: {st.get('ok')}/{st.get('total_calls')} ok, {st.get('elapsed_ms')} ms total")
     if report.get("error"):
-        L.append(f"- **Result: {report['error']}**  ")
-    st = report.get("stats") or {}
-    L.append(f"- Calls: {st.get('ok')}/{st.get('total_calls')} ok in {st.get('elapsed_ms')} ms  ")
+        L.append(f"- **Result: {report['error']}**")
     L.append("")
-    L.append("## Workflow decisions (Annexure C)")
+    L.append("## Flow (Annexure C) and path taken")
+    L.append("")
+    state = _flow_state(report)
+    cls = {"done": "done", "yes": "done", "no": "no", "skipped": "skip", "failed": "fail", "pending": "pend", "not reached": "skip"}
+    L.append("```mermaid")
+    L.append("flowchart TD")
+    L.append("  S[Search Entities API] --> ID{CIN / LLPIN / PAN}")
+    L.append("  ID --> DS[Data Status API]")
+    L.append("  DS --> BQ{Base data update required?}")
+    L.append("  BQ -- Yes --> BU[Update Base Details API] --> BW[Wait 1 min / Get Update Status] --> BD[Base Details API]")
+    L.append("  BQ -- No, fetch instantly --> BD")
+    L.append("  BD --> CQ{Comprehensive update required?}")
+    L.append("  CQ -- Yes --> CU[Update Comprehensive API] --> CW[Wait ~2 h / Get Update Status]")
+    L.append("  CW -- Fulfilled --> CD[Comprehensive Details API]")
+    L.append("  CW -- Requested --> CW")
+    L.append("  CW -- Cancelled --> END((END))")
+    L.append("  CQ -- No, fetch instantly --> CD")
+    L.append("  CD --> EX[Reports / documents / directors]")
+    L.append("  classDef done fill:#C6EFCE,stroke:#2E7D32,color:#000;")
+    L.append("  classDef no fill:#FFEB9C,stroke:#B26A00,color:#000;")
+    L.append("  classDef skip fill:#EEEEEE,stroke:#9E9E9E,color:#555;")
+    L.append("  classDef fail fill:#FFC7CE,stroke:#C62828,color:#000;")
+    L.append("  classDef pend fill:#FFF2CC,stroke:#B26A00,color:#000;")
+    nodemap = {"search": "S", "datastatus": "DS", "base_q": "BQ", "base_upd": "BU", "base_wait": "BW", "base": "BD",
+               "comp_q": "CQ", "comp_upd": "CU", "comp_wait": "CW", "comp": "CD", "extras": "EX"}
+    for k, n in nodemap.items():
+        L.append(f"  class {n} {cls.get(state.get(k, {}).get('status', 'not reached'), 'skip')};")
+    L.append("```")
+    L.append("")
+    L.append("Legend: green = executed, amber = decision answered No (fetch instantly), light yellow = pending, red = failed or cancelled, grey = skipped or not reached.")
+    L.append("")
+    L.append("| Diagram box | Call | State | Detail |")
+    L.append("|---|---|---|---|")
+    for key, label, call, _ in FLOW_STEPS:
+        stt = state.get(key, {})
+        L.append(f"| {label} | `{call}` | {stt.get('status', '')} | {stt.get('text', '')} |")
+    L.append("")
+    L.append("## Decisions in order")
     L.append("")
     L.append("| # | Step | Decision | Reason |")
     L.append("|---|------|----------|--------|")
     for i, w in enumerate(report.get("workflow") or [], 1):
         L.append(f"| {i} | {w.get('step')} | {w.get('decision')} | {w.get('reason')} |")
     L.append("")
-    ds = ((report.get("sections") or {}).get("data_status") or {}).get("data") or {}
-    ds = ds.get("data_status") or {}
-    if ds:
-        L.append("## Data status")
-        L.append("")
-        for k in ("efiling_status", "last_base_updated", "last_details_updated", "last_fin_year_end", "last_filing_date", "last_annual_returns_year_end", "last_epfo_updated", "next_cin"):
-            if k in ds:
-                L.append(f"- {k}: {ds[k]}")
-        L.append("")
-    L.append("## Sections")
+    L.append("## Timeline of calls")
     L.append("")
-    L.append("| Section | HTTP | OK | URL |")
-    L.append("|---------|------|----|-----|")
-    for k, v in (report.get("sections") or {}).items():
-        if isinstance(v, dict):
-            L.append(f"| {k} | {v.get('http_status')} | {v.get('ok')} | {v.get('url')} |")
+    L.append("| # | Requested at (UTC) | Method | HTTP | ms | URL |")
+    L.append("|---|---|---|---|---|---|")
+    secs = {v.get("url"): v for v in (report.get("sections") or {}).values() if isinstance(v, dict)}
+    for i, c in enumerate(report.get("calls") or [], 1):
+        ts = (secs.get(c.get("url")) or {}).get("requested_at") or ""
+        L.append(f"| {i} | {ts} | {c.get('method')} | {c.get('http_status')} | {c.get('elapsed_ms')} | {c.get('url')} |")
     L.append("")
-    s = report.get("summary") or {}
-    if s:
+    L.append("## Responses obtained")
+    L.append("")
+    for row in _section_rows(report):
+        L.append(f"### {row['key']}")
+        L.append("")
+        L.append(f"- {row['method']} `{row['url']}`")
+        L.append(f"- Requested at: {row['requested_at']}  |  HTTP {row['status']}  |  {row['elapsed_ms']} ms  |  ok = {row['ok']}")
+        if row.get("metadata"):
+            L.append(f"- Metadata: `{json.dumps(row['metadata'], default=str)}`")
+        if row.get("polls"):
+            L.append("- Polls: " + "; ".join(f"{p.get('at')} -> {p.get('status')}" for p in row["polls"]))
+        if row.get("error"):
+            L.append(f"- Error: {row['error']}")
+        if row.get("hint"):
+            L.append(f"- Hint: {row['hint']}")
+        L.append("")
+        L.append("```json")
+        L.append(_preview(row["body"]))
+        L.append("```")
+        L.append("")
+    s_ = report.get("summary") or {}
+    if s_:
         L.append("## Summary")
         L.append("")
-        for k in ("legal_name", "cin", "llpin", "pan", "status", "active_compliance", "incorporation_date", "paid_up_capital", "sum_of_charges",
-                  "signatories_total", "open_charges_count", "open_charges_amount", "credit_ratings_count", "financial_years_available", "key_indicators", "probe_financial_score"):
-            if s.get(k) is not None:
-                L.append(f"- {k}: {json.dumps(s[k], default=str)}")
+        for k in ("legal_name", "cin", "llpin", "pan", "status", "efiling_status", "active_compliance", "incorporation_date", "paid_up_capital", "sum_of_charges",
+                  "signatories_total", "open_charges_count", "open_charges_amount", "credit_ratings_count", "financial_years_available", "key_indicators", "probe_financial_score", "data_freshness", "sections_ok", "sections_failed"):
+            if s_.get(k) is not None:
+                L.append(f"- {k}: {json.dumps(s_[k], default=str)}")
         L.append("")
-    L.append("## Every call")
-    L.append("")
-    L.append("| # | Method | HTTP | ms | URL |")
-    L.append("|---|--------|------|----|-----|")
-    for i, c in enumerate(report.get("calls") or [], 1):
-        L.append(f"| {i} | {c.get('method')} | {c.get('http_status')} | {c.get('elapsed_ms')} | {c.get('url')} |")
     path.write_text("\n".join(L) + "\n", encoding="utf-8")
+
+
+def write_html_report(path: Path, report: Dict[str, Any]) -> None:
+    """Self-contained HTML run report: flow diagram with the path taken, timeline, responses. No external assets."""
+    import html as _h
+    ent = report.get("entity") or {}
+    st = report.get("stats") or {}
+    state = _flow_state(report)
+    colors = {"done": ("#C6EFCE", "#2E7D32"), "yes": ("#C6EFCE", "#2E7D32"), "no": ("#FFEB9C", "#B26A00"), "skipped": ("#EEEEEE", "#9E9E9E"),
+              "not reached": ("#EEEEEE", "#9E9E9E"), "failed": ("#FFC7CE", "#C62828"), "pending": ("#FFF2CC", "#B26A00")}
+    def esc(x: Any) -> str:
+        return _h.escape(str(x if x is not None else ""))
+    boxes = []
+    for i, (key, label, call, _) in enumerate(FLOW_STEPS):
+        stt = state.get(key, {"status": "not reached", "text": ""}); bg, bd = colors.get(stt["status"], colors["skipped"])
+        decision_word = {"yes": "YES - request an update", "no": "NO - fetch instantly"}.get(stt["status"], stt["status"])
+        boxes.append(f'<div class="step" style="background:{bg};border-color:{bd}"><div class="n">{i+1}</div><div class="lbl">{esc(label)}</div>'
+                     f'<div class="call">{esc(call)}</div><div class="st">{esc(decision_word)}</div><div class="txt">{esc(stt.get("text", ""))}</div></div>')
+        if i < len(FLOW_STEPS) - 1:
+            boxes.append('<div class="arrow">&#8595;</div>')
+    wf_rows = "".join(f"<tr><td>{i}</td><td>{esc(w.get('step'))}</td><td>{esc(w.get('decision'))}</td><td>{esc(w.get('reason'))}</td></tr>"
+                      for i, w in enumerate(report.get("workflow") or [], 1))
+    secs = {v.get("url"): v for v in (report.get("sections") or {}).values() if isinstance(v, dict)}
+    call_rows = "".join(f"<tr><td>{i}</td><td>{esc((secs.get(c.get('url')) or {}).get('requested_at') or '')}</td><td>{esc(c.get('method'))}</td>"
+                        f"<td class=\"{'ok' if c.get('ok') else 'bad'}\">{esc(c.get('http_status'))}</td><td>{esc(c.get('elapsed_ms'))}</td><td class=\"url\">{esc(c.get('url'))}</td></tr>"
+                        for i, c in enumerate(report.get("calls") or [], 1))
+    resp = []
+    for row in _section_rows(report):
+        polls = ("<div><b>Polls:</b> " + "; ".join(f"{esc(p.get('at'))} &rarr; {esc(p.get('status'))}" for p in row["polls"]) + "</div>") if row.get("polls") else ""
+        resp.append(f'<details {"open" if row["key"] in ("data_status", "base_details") else ""}><summary><span class="{"ok" if row["ok"] else "bad"}">HTTP {esc(row["status"])}</span> '
+                    f'<b>{esc(row["key"])}</b> &nbsp; {esc(row["method"])} <span class="url">{esc(row["url"])}</span> &nbsp; <small>{esc(row["requested_at"])} &middot; {esc(row["elapsed_ms"])} ms</small></summary>'
+                    f'{("<div><b>Metadata:</b> <code>" + esc(json.dumps(row["metadata"], default=str)) + "</code></div>") if row.get("metadata") else ""}{polls}'
+                    f'{("<div class=err><b>Error:</b> " + esc(row["error"]) + "</div>") if row.get("error") else ""}'
+                    f'{("<div class=err><b>Hint:</b> " + esc(row["hint"]) + "</div>") if row.get("hint") else ""}'
+                    f'<pre>{esc(_preview(row["body"], 6000))}</pre></details>')
+    s_ = report.get("summary") or {}
+    sum_rows = "".join(f"<tr><td>{esc(k)}</td><td><code>{esc(json.dumps(s_[k], default=str))}</code></td></tr>"
+                       for k in ("legal_name", "cin", "llpin", "pan", "status", "efiling_status", "active_compliance", "incorporation_date", "paid_up_capital", "authorized_capital", "sum_of_charges",
+                                 "signatories_total", "open_charges_count", "open_charges_amount", "credit_ratings_count", "financial_years_available", "key_indicators", "probe_financial_score", "data_freshness", "sections_ok", "sections_failed")
+                       if s_.get(k) is not None)
+    html_doc = f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Probe42 run report {esc(ent.get('id') or report.get('query'))}</title>
+<style>
+body{{font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#222;margin:24px;max-width:1200px}}
+h1{{color:#1F3864;font-size:22px}} h2{{color:#1F3864;font-size:17px;margin-top:28px;border-bottom:2px solid #D9E1F2;padding-bottom:4px}}
+.meta td{{padding:2px 12px 2px 0}} table{{border-collapse:collapse;width:100%;margin:8px 0}} th{{background:#1F3864;color:#fff;text-align:left;padding:6px}}
+td{{border:1px solid #ddd;padding:5px;vertical-align:top}} tr:nth-child(even) td{{background:#F7F7F7}}
+.ok{{color:#2E7D32;font-weight:bold}} .bad{{color:#C62828;font-weight:bold}} .url{{font-family:Consolas,monospace;font-size:12px;word-break:break-all}}
+.flow{{display:flex;flex-direction:column;align-items:center;gap:0}} .step{{width:min(760px,95%);border:2px solid;border-radius:8px;padding:8px 12px;display:grid;grid-template-columns:28px 1fr;grid-column-gap:8px}}
+.step .n{{font-weight:bold;grid-row:span 4}} .step .lbl{{font-weight:bold}} .step .call{{font-family:Consolas,monospace;font-size:12px;color:#444}} .step .st{{font-size:12px;text-transform:uppercase;letter-spacing:.3px}} .step .txt{{font-size:12px;color:#333}}
+.arrow{{font-size:20px;line-height:22px;color:#777}} .legend span{{display:inline-block;padding:2px 8px;border-radius:4px;margin-right:6px;border:1px solid #999;font-size:12px}}
+details{{border:1px solid #ddd;border-radius:6px;padding:6px 10px;margin:8px 0;background:#fff}} summary{{cursor:pointer}} pre{{background:#F4F6F8;padding:10px;overflow:auto;font-size:12px;max-height:420px}} .err{{color:#8a1c1c;margin:4px 0}}
+.banner{{padding:10px 14px;border-radius:6px;margin:10px 0;background:{'#FFC7CE' if report.get('error') else '#C6EFCE'}}}
+</style></head><body>
+<h1>Probe42 run report: {esc(ent.get('legal_name') or report.get('query'))}</h1>
+<table class="meta"><tr><td><b>Generated</b></td><td>{esc(report.get('generated_at'))}</td></tr>
+<tr><td><b>Environment</b></td><td>{esc(report.get('env'))} &middot; {esc(report.get('base_urls', {}).get('data'))} &middot; reports {esc(report.get('base_urls', {}).get('reports'))}</td></tr>
+<tr><td><b>Query</b></td><td><code>{esc(report.get('query'))}</code> &rarr; {esc(ent.get('type'))} <b>{esc(ent.get('id'))}</b> ({esc(ent.get('identifier_type'))})</td></tr>
+<tr><td><b>Calls</b></td><td>{esc(st.get('ok'))}/{esc(st.get('total_calls'))} ok &middot; {esc(st.get('elapsed_ms'))} ms total &middot; api version {esc(report.get('api_version'))}</td></tr></table>
+<div class="banner"><b>Result:</b> {esc(report.get('error') or 'completed')}</div>
+<h2>1. Annexure C flow and the path taken</h2>
+<p class="legend"><span style="background:#C6EFCE">executed</span><span style="background:#FFEB9C">decision: No, fetch instantly</span><span style="background:#FFF2CC">pending</span><span style="background:#FFC7CE">failed / cancelled</span><span style="background:#EEEEEE">skipped / not reached</span></p>
+<div class="flow">{''.join(boxes)}</div>
+<h2>2. Decisions in order</h2>
+<table><tr><th>#</th><th>Step</th><th>Decision</th><th>Reason</th></tr>{wf_rows}</table>
+<h2>3. Timeline of calls</h2>
+<table><tr><th>#</th><th>Requested at (UTC)</th><th>Method</th><th>HTTP</th><th>ms</th><th>URL</th></tr>{call_rows}</table>
+<h2>4. Responses obtained</h2>
+{''.join(resp)}
+<h2>5. Summary</h2>
+<table><tr><th>Field</th><th>Value</th></tr>{sum_rows}</table>
+<p><small>Generated by probe42_company_intel.py. Full payloads are in the JSON file next to this report.</small></p>
+</body></html>"""
+    path.write_text(html_doc, encoding="utf-8")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -975,9 +1172,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         if (args.run_report or not args.no_run_report):
             rp = args.output.with_name(args.output.stem + "_report.md")
             write_run_report(rp, report)
+            write_html_report(args.output.with_name(args.output.stem + "_report.html"), report)
+            print(f"run report: {rp} and {rp.with_suffix('.html')}", file=sys.stderr)
         print(f"wrote {args.output} ({report['stats']['ok']}/{report['stats']['total_calls']} calls ok, exit {exit_code})", file=sys.stderr)
     elif args.run_report:
-        write_run_report(Path(f"probe42_{(report.get('entity') or {}).get('id') or 'run'}_report.md"), report)
+        stem = f"probe42_{(report.get('entity') or {}).get('id') or 'run'}_report"
+        write_run_report(Path(stem + ".md"), report); write_html_report(Path(stem + ".html"), report)
     else:
         print(text)
     return exit_code
