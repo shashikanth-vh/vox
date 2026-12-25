@@ -22,6 +22,7 @@ from typing import Any, Generic, TypeVar
 
 from sqlalchemy import (
     Boolean,
+    ColumnElement,
     Date,
     Integer,
     Numeric,
@@ -76,7 +77,7 @@ async def _advisory_lock(session: AsyncSession, key: str) -> None:
     await session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k), 0)"), {"k": key})
 
 
-async def allocate_number(session: AsyncSession, model: type, tenant_id: uuid.UUID,
+async def allocate_number(session: AsyncSession, model: Any, tenant_id: uuid.UUID,
                           field: str, prefix: str, width: int = 3) -> str:
     """Hand out the next free ``{prefix}{NNN}`` for ``model.field`` in this tenant.
 
@@ -95,7 +96,7 @@ async def allocate_number(session: AsyncSession, model: type, tenant_id: uuid.UU
     return f"{prefix}{(highest or 0) + 1:0{width}d}"
 
 
-async def allocate_suffixed(session: AsyncSession, model: type, tenant_id: uuid.UUID,
+async def allocate_suffixed(session: AsyncSession, model: Any, tenant_id: uuid.UUID,
                             field: str, stem: str) -> str:
     """``stem``, or ``stem-2`` / ``stem-3`` … when it is already taken.
 
@@ -285,7 +286,7 @@ class CRUDRepository(Generic[M]):
         order_desc: bool = False,
         offset: int = 0,
     ) -> tuple[list[M], str | None, int | None]:
-        conds = [self.model.tenant_id == tenant_id]
+        conds: list[ColumnElement[bool]] = [self.model.tenant_id == tenant_id]
         if not include_deleted:
             conds.append(self.model.deleted_at.is_(None))
         if id_in is not None:
@@ -347,7 +348,7 @@ class CRUDRepository(Generic[M]):
             # sits between them in the stored name. One word is the old substring.
             for token in [t for t in q.split() if t] or [q]:
                 like = f"%{token}%"
-                alts = [self._col(c).ilike(like) for c in self.searchable]
+                alts: list[ColumnElement[bool]] = [self._col(c).ilike(like) for c in self.searchable]
                 for related, fk, cols in self.search_related:
                     alts.append(exists().where(
                         related.id == getattr(self.model, fk),
@@ -378,8 +379,8 @@ class CRUDRepository(Generic[M]):
             col = getattr(self.model, order_by)
             # Text sorts by letters, not by bytes: 'adani' sits between 'Aadhya' and
             # 'Bharat', never after 'Zydus' because it starts lowercase (B27).
-            key = func.lower(col) if isinstance(col.type, String) else col
-            direction = key.desc() if order_desc else key.asc()
+            sort_key = func.lower(col) if isinstance(col.type, String) else col
+            direction = sort_key.desc() if order_desc else sort_key.asc()
             stmt = (
                 select(self.model)
                 .where(and_(*conds))

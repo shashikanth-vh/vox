@@ -203,7 +203,8 @@ class VoxConversationEdit(Base):
         nullable=False)
     editor_email: Mapped[str] = mapped_column(String(200), nullable=False)
     editor_name: Mapped[str | None] = mapped_column(String(200))
-    field_path: Mapped[str] = mapped_column(String(200), nullable=False)  # e.g. lending.requirement_quantum_cr
+    # e.g. lending.requirement_quantum_cr
+    field_path: Mapped[str] = mapped_column(String(200), nullable=False)
     old_value: Mapped[dict | list | str | None] = mapped_column(JSONB)
     new_value: Mapped[dict | list | str | None] = mapped_column(JSONB)
     edited_at: Mapped[datetime] = mapped_column(

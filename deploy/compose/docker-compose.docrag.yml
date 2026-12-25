@@ -58,6 +58,8 @@ services:
       docrag-qdrant:
         condition: service_healthy
     environment:
+      # Sarvam price overrides (JSON) for the cost meter; blank = the built-in list.
+      SARVAM_PRICES: "${SARVAM_PRICES:-}"
       DOCRAG_QDRANT_URL: "http://docrag-qdrant:6333"
       DOCRAG_QDRANT_API_KEY: "${DOCRAG_QDRANT_API_KEY:?set DOCRAG_QDRANT_API_KEY}"
       # REQUIRED: compose refuses to start with an open front door.

@@ -553,7 +553,7 @@ async def convert_lead(lead_id: uuid.UUID, payload: s.LeadConvertRequest,
 
     resolved: dict[str, str] = {}
     for label, name in (("rm", payload.rm), ("analyst", payload.analyst)):
-        if (name or "").strip():
+        if name and name.strip():
             person = await require_person(ctx.session, ctx.tenant_id, name, label=label)
             resolved[label] = canonical_name(person)
 

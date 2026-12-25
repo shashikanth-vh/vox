@@ -90,9 +90,9 @@ def resolve_lender_names(report: dict, lenders: list[str] | None) -> list[str]:
         if not isinstance(cells, dict):
             continue
         cell = cells.get(key)
-        if isinstance(cell, dict) and isinstance(cell.get("value"), str) and cell["value"].strip():
-            if not cell.get("user_override"):
-                cell["value"] = fix_text(cell["value"])
+        if (isinstance(cell, dict) and isinstance(cell.get("value"), str) and cell["value"].strip()
+                and not cell.get("user_override")):
+            cell["value"] = fix_text(cell["value"])
     syn = report.get("syndication")
     if isinstance(syn, dict):
         lu = syn.get("lender_updates")
@@ -105,5 +105,6 @@ def resolve_lender_names(report: dict, lenders: list[str] | None) -> list[str]:
                         notes.append(f"lender name resolved: '{item['lender'].strip()}' → '{name}'")
                         item["lender"] = name
                     elif how == "unknown":
-                        notes.append(f"'{item['lender'].strip()}' is not a lender the desk knows — confirm the name")
+                        notes.append(f"'{item['lender'].strip()}' is not a lender the desk knows"
+                                     " — confirm the name")
     return list(dict.fromkeys(notes))

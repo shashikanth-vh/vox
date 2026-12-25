@@ -124,7 +124,8 @@ def learn(lessons: dict[str, Any], filename: str, section: str, row: str | None,
         return None
     old = lessons.get(sig) or {}
     lessons[sig] = {"section": section, "row": row, "by": by, "example": filename[:120],
-                    "n": int(old.get("n") or 0) + 1 if old.get("section") == section and old.get("row") == row else 1}
+                    "n": (int(old.get("n") or 0) + 1
+                          if old.get("section") == section and old.get("row") == row else 1)}
     if len(lessons) > 2000:                     # keep the most recent
         for k in list(lessons)[: len(lessons) - 2000]:
             lessons.pop(k, None)
@@ -184,8 +185,9 @@ async def place_found(tenant: str, found: FoundFn, content: ContentFn, move: Mov
                                                     company=", ".join(it.get("company") or []))
                 except Exception as exc:  # noqa: BLE001 - one document never stops the rest
                     stats["errors"] += 1
-                    log.warning("pulse_place_read_failed", extra={"tenant": tenant, "document": it["id"],
-                                                                   "error": f"{type(exc).__name__}: {exc}"[:300]})
+                    log.warning("pulse_place_read_failed",
+                                extra={"tenant": tenant, "document": it["id"],
+                                       "error": f"{type(exc).__name__}: {exc}"[:300]})
                     continue
                 stats["read"] += 1
                 sec, row = (placed["section"], placed["row"]) if placed else (None, None)
@@ -201,7 +203,8 @@ async def place_found(tenant: str, found: FoundFn, content: ContentFn, move: Mov
             # the folder is the re-sort's business (and a person may have moved it):
             # only the row is added here
             sec, row = cur_sec, row_for(cur_sec, name, hints)
-        placed = {"name": "its name and folders", "lesson": "a person's earlier choice"}.get(how, "read the document")
+        placed_by = {"name": "its name and folders",
+                  "lesson": "a person's earlier choice"}.get(how, "read the document")
         period = it.get("period") or period_for(row, name, hints)
         if period is None and row in COVERAGE_ROWS:
             key = f"p:{it['id']}"
@@ -219,10 +222,11 @@ async def place_found(tenant: str, found: FoundFn, content: ContentFn, move: Mov
         if sec == cur_sec and (row or None) == (cur_row or None) and it.get("review") and not new_period:
             stats["kept"] += 1
             continue
-        moves.append({"id": it["id"], "section": sec, "row": row, "placed": placed,
+        moves.append({"id": it["id"], "section": sec, "row": row, "placed": placed_by,
                       **({"period": new_period} if new_period else {})})
         stats["periods"] += int(bool(new_period))
-        stats["sorted" if sec != cur_sec else "rows" if (row or None) != (cur_row or None) else "on_file"] += 1
+        stats["sorted" if sec != cur_sec
+              else "rows" if (row or None) != (cur_row or None) else "on_file"] += 1
         if len(moves) >= batch:
             await flush()
     await flush()

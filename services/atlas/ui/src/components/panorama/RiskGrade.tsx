@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Box, Button, Chip, CircularProgress, IconButton, Popover, Tooltip, Typography,
 } from '@mui/material';
@@ -7,8 +7,8 @@ import RefreshIcon from '@mui/icons-material/Refresh';
 import DownloadIcon from '@mui/icons-material/Download';
 import ShieldOutlinedIcon from '@mui/icons-material/ShieldOutlined';
 import { tokens } from '../../theme';
-import { panoramaService, type RiskBand, type RiskCoverage, type RiskFlag, type RiskGrade }
-  from '../../services/panoramaService';
+import { panoramaService, type IrgChanges, type RiskBand, type RiskCoverage, type RiskFlag,
+  type RiskGrade } from '../../services/panoramaService';
 
 /**
  * Company 360 risk grade — RED / AMBER / GREEN from the ATLAS client rubric.
@@ -264,6 +264,110 @@ function FullReportButton({ grade }: { grade: RiskGrade }) {
           } finally { setBusy(false); }
         }}>{busy ? stage || 'Working' : 'Full IRG report'}</Button>
     </Tooltip>
+  );
+}
+
+/**
+ * The living IRG: the last kept grade, its age, and what has come in since — the
+ * changes that can move the grade first, each with its pillar — plus data that should
+ * be on file by now. Read-only: it never starts a regrade; the buttons above do, one
+ * company per click. Whatever could not be read is said, so "nothing new" is never
+ * claimed blind.
+ */
+export function SinceLastIrg({ entityId, company, refreshKey }: {
+  entityId: string | null; company: string; refreshKey?: unknown;
+}) {
+  const [data, setData] = useState<IrgChanges | null | undefined>(undefined);
+  const [err, setErr] = useState('');
+  useEffect(() => {
+    let live = true;
+    setData(undefined); setErr('');
+    panoramaService.irgChanges(entityId, company)
+      .then((d) => { if (live) setData(d); })
+      .catch((e: any) => {
+        if (!live) return;
+        const st = e?.response?.status;
+        setErr(st === 403 ? 'your role cannot read this company\'s IRG history'
+          : e?.response?.data?.detail || e?.message || 'the IRG history could not be read');
+      });
+    return () => { live = false; };
+  }, [entityId, company, refreshKey]);
+
+  if (err) {
+    return <Typography sx={{ fontSize: 11.2, color: tokens.muted, mt: 1 }}>
+      Since the last IRG: {err}.</Typography>;
+  }
+  if (data === undefined) {
+    return <Typography sx={{ fontSize: 11.2, color: tokens.muted, mt: 1 }}>
+      Checking what has changed since the last IRG…</Typography>;
+  }
+  if (data === null) {
+    return <Typography sx={{ fontSize: 11.2, color: tokens.muted, mt: 1 }}>
+      No IRG history is kept for this company: it has no client master record.</Typography>;
+  }
+  const material = data.changes.filter((c) => c.material);
+  const minor = data.changes.filter((c) => !c.material);
+  const last = data.last;
+  return (
+    <Box sx={{ mt: 1.2, p: 1.2, border: `1px solid ${data.regrade_due ? tokens.warn : tokens.line}`,
+      borderRadius: '8px', bgcolor: data.regrade_due ? '#FBF3E3' : undefined }}>
+      <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1, flexWrap: 'wrap' }}>
+        <Typography sx={{ fontSize: 10, fontWeight: 800, letterSpacing: '.07em', color: '#44535B' }}>
+          SINCE THE LAST IRG</Typography>
+        {last ? (
+          <Typography sx={{ fontSize: 11.4 }}>
+            v{last.version_no} · <b style={{ color: last.rating && last.rating in BAND_COLOR
+              ? BAND_COLOR[last.rating as RiskBand] : undefined }}>{last.rating || '—'}</b>
+            {last.score != null ? ` ${last.score}/100` : ''}
+            {' · '}{stamp(last.created_at)}
+            {data.age_days != null ? ` (${data.age_days} day${data.age_days === 1 ? '' : 's'} ago)` : ''}
+            {last.created_by ? ` by ${last.created_by}` : ''}</Typography>
+        ) : <Typography sx={{ fontSize: 11.4, color: tokens.muted }}>No IRG kept yet.</Typography>}
+        <Box sx={{ flex: 1 }} />
+        <Chip size="small" variant="outlined"
+          label={data.regrade_due ? 'Regrade due' : 'Up to date'}
+          sx={{ height: 20, fontSize: 10.5, fontWeight: 800,
+            color: data.regrade_due ? tokens.warn : tokens.ok,
+            borderColor: data.regrade_due ? tokens.warn : tokens.ok }} />
+      </Box>
+      {data.why_due && (
+        <Typography sx={{ fontSize: 11.4, mt: 0.4, color: tokens.warn, fontWeight: 600 }}>
+          {data.why_due}. Run the Full IRG report to bring the grade up to date.</Typography>)}
+      {last && !data.changes.length && (
+        <Typography sx={{ fontSize: 11.4, mt: 0.4, color: tokens.muted }}>
+          Nothing new on file, in the records or in the news since this grade.</Typography>)}
+      {material.length > 0 && (<>
+        <Label>CAN MOVE THE GRADE ({material.length})</Label>
+        {material.map((c, i) => (
+          <Typography key={i} sx={{ fontSize: 11.4, lineHeight: 1.45 }}>
+            <b style={{ color: tokens.warn }}>{c.pillar}</b> {c.what}
+            <span style={{ color: tokens.muted }}> · {c.pillar_name}{c.why ? ` — ${c.why}` : ''}</span>
+          </Typography>))}</>)}
+      {minor.length > 0 && (
+        <More title={`OTHER CHANGES (${minor.length})`}>
+          {minor.map((c, i) => (
+            <Typography key={i} sx={{ fontSize: 11, color: '#44535B', lineHeight: 1.45 }}>
+              {c.pillar} {c.what}<span style={{ color: tokens.muted }}> · {c.pillar_name}</span>
+            </Typography>))}
+        </More>)}
+      {data.expected.length > 0 && (<>
+        <Label>DATA DUE BY NOW — ask the client</Label>
+        {data.expected.map((x, i) => (
+          <Typography key={i} sx={{ fontSize: 11.4, lineHeight: 1.45 }}>
+            <b>{x.pillar}</b> {x.what}<span style={{ color: tokens.muted }}> — {x.why}</span>
+          </Typography>))}</>)}
+      {data.not_read.length > 0 && (
+        <Typography sx={{ fontSize: 10.8, color: tokens.warn, mt: 0.6 }}>
+          Not read this time, so changes there may be missing: {data.not_read.join(' · ')}</Typography>)}
+      {data.history.length > 1 && (
+        <More title={`IRG HISTORY (${data.history.length})`}>
+          {data.history.map((h) => (
+            <Typography key={h.id} sx={{ fontSize: 11, color: '#44535B' }}>
+              v{h.version_no} · {h.rating || '—'}{h.score != null ? ` ${h.score}/100` : ''}
+              {h.confidence_pct != null ? ` · confidence ${h.confidence_pct}%` : ''}
+              {' · '}{stamp(h.created_at)}{h.created_by ? ` · ${h.created_by}` : ''}</Typography>))}
+        </More>)}
+    </Box>
   );
 }
 

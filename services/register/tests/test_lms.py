@@ -166,30 +166,30 @@ async def test_lms_roles_split_the_maker_from_the_checker(client, monkeypatch):
                                 "disbursed_on": "2026-04-01"}, headers=SVC)
     assert r.status_code == 201, r.text
 
-    OPERATOR = {**ADMIN, "X-User-Email": "ops@evamfinance.com",
+    operator = {**ADMIN, "X-User-Email": "ops@evamfinance.com",
                 "X-User-Roles": "LMS Operator"}
-    AUTHORIZER = {**ADMIN, "X-User-Email": "authz@evamfinance.com",
+    authorizer = {**ADMIN, "X-User-Email": "authz@evamfinance.com",
                   "X-User-Roles": "LMS Management"}
 
     # The operator's verb: a routine receipt posts.
     ok = await client.post(f"/v1/lending/{lid}/loan-account/entries",
                            json={"entry_date": "2026-04-10", "kind": "Receipt",
-                                 "amount": 0.1}, headers=OPERATOR)
+                                 "amount": 0.1}, headers=operator)
     assert ok.status_code == 201, ok.text
 
     # The hard-to-reverse verb is NOT the operator's — four-eyes over account state.
     no = await client.patch(f"/v1/lending/{lid}/loan-account",
-                            json={"status": "SMA"}, headers=OPERATOR)
+                            json={"status": "SMA"}, headers=operator)
     assert no.status_code == 403, no.text
     yes = await client.patch(f"/v1/lending/{lid}/loan-account",
-                             json={"status": "SMA"}, headers=AUTHORIZER)
+                             json={"status": "SMA"}, headers=authorizer)
     assert yes.status_code == 200, yes.text
 
     # The LMS covenant tab's read: the company's observations list (none generated
     # yet — the sweep makes them as periods fall due).
     eid = (await client.get(f"/v1/lending/{lid}")).json()["entity_id"]
     obs = await client.get("/v1/covenants/observations",
-                           params={"entity_id": eid}, headers=OPERATOR)
+                           params={"entity_id": eid}, headers=operator)
     assert obs.status_code == 200, obs.text
     assert obs.json()["items"] == []
 

@@ -102,56 +102,6 @@
               }
             }
           ]
-        },
-        {
-          "name": "GET /v1/ref \u2014 dropdown vocabulary",
-          "request": {
-            "method": "GET",
-            "header": [
-              {
-                "key": "X-Tenant",
-                "value": "{{tenant}}"
-              },
-              {
-                "key": "X-Actor",
-                "value": "e2e-runner"
-              },
-              {
-                "key": "Authorization",
-                "value": "Bearer {{adminToken}}"
-              },
-              {
-                "key": "X-User-Email",
-                "value": "{{userEmail}}"
-              },
-              {
-                "key": "X-User-Roles",
-                "value": "Admin"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/v1/ref",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "v1",
-                "ref"
-              ]
-            }
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('status ok', () => pm.expect(pm.response.code).to.be.oneOf([200, 201, 202]));",
-                  "pm.test('reference data seeded', () => pm.expect(Object.keys(pm.response.json()).length).to.be.above(0));"
-                ]
-              }
-            }
-          ]
         }
       ]
     },
@@ -509,6 +459,56 @@
                   "          (prev ? 'previous token kept' : 'NO token available'), () =>",
                   "    pm.expect.fail('Dex returned no id_token; check ssoPassword, dexUrl and the dex container logs.'));",
                   "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "GET /v1/ref \u2014 dropdown vocabulary (after sign-in: the Register needs a caller)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Tenant",
+                "value": "{{tenant}}"
+              },
+              {
+                "key": "X-Actor",
+                "value": "e2e-runner"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              },
+              {
+                "key": "X-User-Email",
+                "value": "{{userEmail}}"
+              },
+              {
+                "key": "X-User-Roles",
+                "value": "Admin"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/ref",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "ref"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status ok', () => pm.expect(pm.response.code).to.be.oneOf([200, 201, 202]));",
+                  "pm.test('reference data seeded', () => pm.expect(Object.keys(pm.response.json()).length).to.be.above(0));"
                 ]
               }
             }
@@ -1250,7 +1250,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('status ok', () => pm.expect(pm.response.code).to.be.oneOf([200, 201, 202]));",
-                  "pm.test('leads view is SCOPED for a BDRM', () => pm.expect(pm.response.json().views.leads).to.eql('SCOPED'));"
+                  "pm.test('leads view is READ for a BDRM (firm-wide visibility since Aug 2026; writes stay own-row)', () => pm.expect(pm.response.json().views.leads).to.eql('READ'));"
                 ]
               }
             }
@@ -3846,6 +3846,70 @@
           ]
         },
         {
+          "name": "POST \u2026/cpcs-checklists/{id}/cs-progress \u2014 MAKER records the last CS receipt on the approved v2",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Tenant",
+                "value": "{{tenant}}"
+              },
+              {
+                "key": "X-Actor",
+                "value": "e2e-runner"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{makerToken}}"
+              },
+              {
+                "key": "X-User-Email",
+                "value": "{{makerEmail}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/internal/cpcs-checklists/{{checklistId2}}/cs-progress",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "internal",
+                "cpcs-checklists",
+                "{{checklistId2}}",
+                "cs-progress"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"items\": [\n    {\n      \"key\": \"cs_quarterly_monitoring\",\n      \"status\": \"Completed\",\n      \"evidence_ref\": \"QMR/{{runSuffix}}\",\n      \"note\": \"E2E: first quarterly monitoring report received.\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// 'CP/CS Completed' is earned from checklist truth: every condition subsequent on the",
+                  "// approved checklist settled. The receipt is recorded in place (no new version).",
+                  "pm.test('status ok', () => pm.expect(pm.response.code).to.be.oneOf([200, 201]));",
+                  "pm.test('every CS item settled', () => { const cs = (pm.response.json().items || []).filter(i => i.condition_type === 'CS'); pm.expect(cs.length).to.be.above(0); pm.expect(cs.every(i => ['Completed','Waived'].includes(i.status))).to.be.true; });"
+                ]
+              }
+            }
+          ]
+        },
+        {
           "name": "PATCH lending \u2014 \u2192 CP/CS Completed",
           "request": {
             "method": "PATCH",
@@ -4901,7 +4965,7 @@
                   "const p = pm.response.json();",
                   "pm.test('Accepted + Advaya reference stored', () => {",
                   "  pm.expect(p.status).to.eql('Accepted');",
-                  "  pm.expect(p.advaya_reference).to.eql('ADV-ACK/{{runSuffix}}'); });"
+                  "  pm.expect(p.advaya_reference).to.eql('ADV-ACK/' + pm.variables.get('runSuffix')); });"
                 ]
               }
             }
@@ -5071,10 +5135,17 @@
                 "exec": [
                   "pm.test('status ok', () => pm.expect(pm.response.code).to.be.oneOf([200, 201, 202]));",
                   "const l = pm.response.json();",
-                  "pm.test('Disbursed, source manual-attestation', () => {",
-                  "  pm.expect(l.stage).to.eql('Disbursed');",
+                  "// The CS chase settled in chapter 07, BEFORE the money: the attested disbursement is",
+                  "// the second half, so it records 'Disbursed' and closes the line at 'CP/CS Completed'",
+                  "// in the same step, both events in the history with their provenance.",
+                  "pm.test('Disbursed by the attested event, then CP/CS Completed', () => {",
+                  "  pm.expect(l.stage).to.eql('CP/CS Completed');",
                   "  const h = l.stage_history || [];",
-                  "  pm.expect(h[h.length-1].source).to.eql('manual-attestation'); });"
+                  "  const last = h[h.length-1], prev = h[h.length-2];",
+                  "  pm.expect(prev.to).to.eql('Disbursed');",
+                  "  pm.expect(prev.source).to.eql('manual-attestation');",
+                  "  pm.expect(last.to).to.eql('CP/CS Completed');",
+                  "  pm.expect(last.source).to.eql('manual-attestation:cs-already-complete'); });"
                 ]
               }
             }
@@ -5439,7 +5510,7 @@
             "description": "Whitelisted to the run's rows and policy-checked \u2014 an illegal jump becomes an ops event, never a crashed run.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"lender_row_id\": \"{{synRowId}}\",\n  \"status\": \"Docs Pending\",\n  \"note\": \"docs list shared with Green Bridge\",\n  \"by\": \"{{rmEmail}}\"\n}",
+              "raw": "{\n  \"lender_row_id\": \"{{synRowId}}\",\n  \"status\": \"Docs Pending\",\n  \"note\": \"docs list shared with Green Bridge\",\n  \"by\": \"{{checkerEmail}}\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -6169,7 +6240,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"buyer_row_id\": \"{{buyerRowId}}\",\n  \"status\": \"Teaser Shared\",\n  \"note\": \"teaser shared under CA\",\n  \"by\": \"{{rmEmail}}\"\n}",
+              "raw": "{\n  \"buyer_row_id\": \"{{buyerRowId}}\",\n  \"status\": \"Teaser Shared\",\n  \"note\": \"teaser shared under CA\",\n  \"by\": \"{{checkerEmail}}\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -6240,7 +6311,7 @@
             "description": "Immutable am_nda evidence \u2014 the data-room grant is on the record.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"buyer_row_id\": \"{{buyerRowId}}\",\n  \"reference\": \"NDA/GBC/{{runSuffix}}\",\n  \"data_room\": true,\n  \"by\": \"{{rmEmail}}\"\n}",
+              "raw": "{\n  \"buyer_row_id\": \"{{buyerRowId}}\",\n  \"reference\": \"NDA/GBC/{{runSuffix}}\",\n  \"data_room\": true,\n  \"by\": \"{{checkerEmail}}\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -6300,7 +6371,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"buyer_row_id\": \"{{buyerRowId}}\",\n  \"kind\": \"nbo\",\n  \"amount_cr\": 40.0,\n  \"reference\": \"NBO/GBC/{{runSuffix}}\",\n  \"by\": \"{{rmEmail}}\"\n}",
+              "raw": "{\n  \"buyer_row_id\": \"{{buyerRowId}}\",\n  \"kind\": \"nbo\",\n  \"amount_cr\": 40.0,\n  \"reference\": \"NBO/GBC/{{runSuffix}}\",\n  \"by\": \"{{checkerEmail}}\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -6361,7 +6432,7 @@
             "description": "Every offer is immutable evidence; the offer_comparison query returns the arrival-ordered set \u2014 it can never be quietly edited.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"buyer_row_id\": \"{{buyerRowId}}\",\n  \"kind\": \"binding\",\n  \"amount_cr\": 45.0,\n  \"reference\": \"BO/GBC/{{runSuffix}}\",\n  \"by\": \"{{rmEmail}}\"\n}",
+              "raw": "{\n  \"buyer_row_id\": \"{{buyerRowId}}\",\n  \"kind\": \"binding\",\n  \"amount_cr\": 45.0,\n  \"reference\": \"BO/GBC/{{runSuffix}}\",\n  \"by\": \"{{checkerEmail}}\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -8826,7 +8897,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('status ok', () => pm.expect(pm.response.code).to.be.oneOf([200, 201, 202]));",
-                  "pm.test('LENDING complete', () => pm.expect(pm.response.json().stage).to.eql('Disbursed'));"
+                  "pm.test('LENDING complete (money moved, every condition settled)', () => pm.expect(pm.response.json().stage).to.eql('CP/CS Completed'));"
                 ]
               }
             }

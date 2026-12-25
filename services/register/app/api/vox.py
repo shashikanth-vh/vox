@@ -19,16 +19,17 @@ the edit trail are immutable in the database itself.
 
 from __future__ import annotations
 
+import contextlib
 import uuid
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from typing import Any
 
 from fastapi import Depends, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, func, select, text, update
 
-from app.core.logging import request_id_ctx
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, ValidationAppError
+from app.core.logging import request_id_ctx
 from app.core.router import api_router
 from app.core.security import RequestContext, get_context
 from app.db.base import AuditLog
@@ -76,7 +77,7 @@ def _may_edit(ctx: RequestContext, row: VoxConversation) -> bool:
 
 
 def _row_dict(c: VoxConversation, *, full: bool) -> dict[str, Any]:
-    out = {
+    out: dict[str, Any] = {
         "id": str(c.id),
         "recorder_email": c.recorder_email,
         "recorder_name": c.recorder_name,
@@ -175,10 +176,8 @@ def _denormalise(row: VoxConversation) -> None:
     row.subsector = _val("subsector")
     md = _val("meeting_date")
     if isinstance(md, str):
-        try:
+        with contextlib.suppress(ValueError):
             row.meeting_date = date.fromisoformat(md)
-        except ValueError:
-            pass
     elif md is None:
         row.meeting_date = row.meeting_date
 
@@ -211,9 +210,9 @@ async def _sync_lane_remarks(ctx: RequestContext, row: VoxConversation) -> None:
     """
     if row.status != "submitted" or not row.entity_id:
         return
-    from app.models.trackers import (AssetMonetisation, LendingTracker,
-                                     SyndicationTracker)
-    targets = {"lending": (LendingTracker, "remarks"),
+    from app.models.trackers import AssetMonetisation, LendingTracker, SyndicationTracker
+    # three tracker models with no common base beyond RecordBase; each has entity_id
+    targets: dict[str, tuple[Any, str]] = {"lending": (LendingTracker, "remarks"),
                "syndication": (SyndicationTracker, "remarks"),
                "asset_monetisation": (AssetMonetisation, "notes")}
     report = row.structured_report or {}
@@ -394,7 +393,7 @@ async def _sync_lender_updates(ctx: RequestContext, row: VoxConversation) -> Non
             # competes as "axis finance"); the best files only when it is close
             # enough (≥0.72) AND clearly ahead of the runner-up (≥0.08) — a
             # genuinely unknown or ambiguous name still never guesses.
-            def _score(ln: Any) -> float:
+            def _score(ln: Any, spoken: str = spoken) -> float:
                 whole = _fold(ln.lender_name)
                 base = whole.split(" - ")[0].strip()
                 return max(SequenceMatcher(None, spoken, whole).ratio(),
@@ -533,7 +532,7 @@ async def create_consent(payload: ConsentIn,
     ctx.session.add(row)
     await ctx.session.flush()
     return {"id": str(row.id), "certified_at": row.certified_at.isoformat()
-            if row.certified_at else datetime.now(timezone.utc).isoformat()}
+            if row.certified_at else datetime.now(UTC).isoformat()}
 
 
 # ------------------------------------------------------------------ create / read
@@ -1220,7 +1219,7 @@ async def erase_conversation(conversation_id: str,
                     "Only the recorder or Management/Admin may delete this draft.")
     if row.erased_at is not None:
         return {**_row_dict(row, full=False), "replayed": True}
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     row.raw_transcript = None
     row.transcript_segments = None
     row.structured_report = None

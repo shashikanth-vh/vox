@@ -538,8 +538,9 @@ async def test_consent_records_refuse_update_and_delete(client: AsyncClient, db_
         "certification_text": "I certify the attendees were told and consented."},
         headers=RECORDER)
     cid = r.json()["id"]
-    for stmt in (f"UPDATE vox_consent_records SET certification_text='edited' WHERE id='{cid}'",
-                 f"DELETE FROM vox_consent_records WHERE id='{cid}'"):
+    # ids are server-issued UUIDs; the SQL is the test's own probe, not user input
+    for stmt in (f"UPDATE vox_consent_records SET certification_text='edited' WHERE id='{cid}'",  # noqa: S608
+                 f"DELETE FROM vox_consent_records WHERE id='{cid}'"):  # noqa: S608
         with pytest.raises(Exception) as exc:
             await db_session.execute(text(stmt))
         assert "immutable" in str(exc.value) or "never changed" in str(exc.value)
@@ -552,9 +553,10 @@ async def test_the_edit_trail_is_append_only(client: AsyncClient, db_session):
     await client.post(f"/v1/vox/conversations/{row['id']}/edits", json={
         "edits": [{"field_path": "lending.requirement_quantum_cr",
                    "new_value": {"value": 31, "confidence": "high"}}]}, headers=RECORDER)
-    with pytest.raises(Exception):
+    # the trigger's refusal surfaces as a driver-wrapped DB error; any raise is the point
+    with pytest.raises(Exception):  # noqa: B017
         await db_session.execute(text(
-            f"DELETE FROM vox_conversation_edits WHERE conversation_id='{row['id']}'"))
+            f"DELETE FROM vox_conversation_edits WHERE conversation_id='{row['id']}'"))  # noqa: S608
     await db_session.rollback()
 
 

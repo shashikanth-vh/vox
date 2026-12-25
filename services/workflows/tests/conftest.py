@@ -58,7 +58,13 @@ def build_mock() -> FastAPI:
                "decided_by_id": "u-1", "roles": ["BD Head"],
                "operations": {"push_lead_to_deals": "FULL"}, "views": {},
                "note": body.get("note"),
-               "conditions": body.get("conditions"), "valid_days": body.get("valid_days")}
+               "conditions": body.get("conditions"), "valid_days": body.get("valid_days"),
+               # Committee decisions bind to a subject (Deal / Lending line) and carry the
+               # references the structuring workflow files as evidence.
+               "subject_type": body.get("subject_type"), "subject_id": body.get("subject_id"),
+               "run_id": body.get("run_id"),
+               "committee_reference": body.get("committee_reference"),
+               "sanction_letter_reference": body.get("sanction_letter_reference")}
         app.state.decisions[wf] = row
         return row
 
@@ -134,39 +140,12 @@ def build_mock() -> FastAPI:
     # -- Deals + governance evidence (business-lifecycle workflows) ---------
     app.state.deals = {}          # id -> deal row
     app.state.evidence = []       # list of evidence rows (append-only, like the real store)
-    app.state.committee = {}      # workflow_id -> committee decision (single-winner, verified)
-
-    @app.post("/v1/internal/decisions", status_code=201)
-    async def record_committee(request: Request):
-        body = await request.json()
-        wf = body["workflow_id"]
-        # Single-winner: replaying the same outcome returns the original; opposite → 409.
-        existing = app.state.committee.get(wf)
-        if existing is not None:
-            if existing["decision"] == body["decision"]:
-                return existing
-            return JSONResponse(
-                {"error": {"type": "conflict", "title": "conflict", "status": 409,
-                           "detail": "different decision", "request_id": None}}, status_code=409)
-        row = {"id": uuid.uuid4().hex, "workflow_id": wf, "decision": body["decision"],
-               "subject_type": body.get("subject_type"), "subject_id": body.get("subject_id"),
-               "run_id": body.get("run_id"), "decided_by": "ch@evamfinance.com",
-               "roles": ["Credit Head"],     # committee authority (server-set provenance)
-               "committee_reference": body.get("committee_reference"),
-               "sanction_letter_reference": body.get("sanction_letter_reference"),
-               "note": body.get("note")}
-        app.state.committee[wf] = row
-        return row
-
-    @app.get("/v1/internal/decisions/{workflow_id:path}")
-    async def get_committee_decision(workflow_id: str):
-        # The DealStructuring workflow reads the AUTHORITATIVE committee decision from here and
-        # derives the outcome/approver/references — never the signal.
-        if workflow_id in app.state.committee:
-            return app.state.committee[workflow_id]
-        return JSONResponse(
-            {"error": {"type": "not_found", "title": "missing", "status": 404,
-                       "detail": "no committee decision", "request_id": None}}, status_code=404)
+    # Committee decisions live in the SAME single-winner decision resource as every other
+    # decision (the real Register has one `/v1/internal/decisions`). This used to be a second
+    # dict with its own copy of the decision routes — but FastAPI dispatches to the FIRST
+    # matching route, so those copies never ran: every committee decision a test seeded was
+    # invisible (404) and the structuring runs waited out their window as 'TimedOut'.
+    app.state.committee = app.state.decisions   # workflow_id -> committee decision (verified)
 
     @app.post("/v1/deals", status_code=201)
     async def create_deal(request: Request):
@@ -547,6 +526,16 @@ def build_mock() -> FastAPI:
                     {"error": {"type": "validation", "title": "unverified ack", "status": 422,
                                "detail": "ack not backed by an accepted handoff",
                                "request_id": None}}, status_code=422)
+        # The real Register's unique index (uq_governance_evidence_decision): one
+        # decision_ref backs at most one record of each kind.
+        ref = body.get("decision_ref")
+        if ref is not None and any(e.get("decision_ref") == ref
+                                   and e["evidence_kind"] == kind
+                                   for e in app.state.evidence):
+            return JSONResponse(
+                {"error": {"type": "conflict", "title": "conflict", "status": 409,
+                           "detail": "This decision already backs an evidence record of "
+                           "this kind.", "request_id": None}}, status_code=409)
         row = {"id": uuid.uuid4().hex, **body}
         app.state.evidence.append(row)
         return row

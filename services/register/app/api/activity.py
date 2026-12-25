@@ -265,7 +265,8 @@ async def _companies_for(session, tenant_id: uuid.UUID,
 
     # Entities first — every other lookup lands here in the end.
     all_entity_ids: set[uuid.UUID] = set()
-    model_for = {"deals": Deal, "leads": Lead, "lending_tracker": LendingTracker,
+    # models of different shapes; every one carries entity_id
+    model_for: dict[str, Any] = {"deals": Deal, "leads": Lead, "lending_tracker": LendingTracker,
                  "syndication_tracker": SyndicationTracker,
                  "asset_monetisation": AssetMonetisation,
                  "interactions": Interaction, "vox_conversations": VoxConversation,
@@ -338,8 +339,7 @@ async def _second_hop(session, tenant_id: uuid.UUID, rows: list[AuditLog],
     from app.models.deals import Deal, Lead
     from app.models.interactions import Interaction
     from app.models.registry import Entity
-    from app.models.trackers import (AssetMonetisation, LendingTracker,
-                                     SyndicationLender, SyndicationTracker)
+    from app.models.trackers import AssetMonetisation, LendingTracker, SyndicationLender, SyndicationTracker
     from app.models.vox import VoxConversation
 
     def _uuids(ids: set[str]) -> list[uuid.UUID]:
@@ -416,7 +416,7 @@ async def _second_hop(session, tenant_id: uuid.UUID, rows: list[AuditLog],
     ev_rows = [r for r in rows
                if r.resource_type == "governance_evidence" and r.resource_id
                and r.resource_id not in out and r.changes]
-    subject_model = {"Lead": Lead, "Deal": Deal, "Entity": Entity,
+    subject_model: dict[str, Any] = {"Lead": Lead, "Deal": Deal, "Entity": Entity,
                      "Lending": LendingTracker, "Syndication": SyndicationTracker,
                      "AssetMonetisation": AssetMonetisation}
     by_subject: dict[str, dict[str, str]] = {}   # subject_type -> {subject_id: rid}
@@ -521,7 +521,7 @@ async def _vox_bits(session, tenant_id: uuid.UUID,
     )).all():
         common = (report or {}).get("common") or {}
 
-        def _cv(key: str) -> Any:
+        def _cv(key: str, common: dict = common) -> Any:
             cell = common.get(key)
             return cell.get("value") if isinstance(cell, dict) else None
 

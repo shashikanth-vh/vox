@@ -42,9 +42,10 @@ def test_a_quote_is_supported_verbatim_or_by_most_of_its_words():
 
 def test_a_fact_without_words_behind_it_drops_to_low_and_is_flagged():
     report = {
-        "common": {"location": _cell("Whitefield, Bangalore", "high", "met Rohan Maitha at the Whitefield office")},
+        "common": {"location": _cell("Whitefield, Bangalore", "high",
+                                     "met Rohan Maitha at the Whitefield office")},
         "lending": {"requirement_quantum_cr": _cell(2, "high", "two crore working capital loan")},
-        "syndication": {"deal_size_cr": _cell(7, "high"),                                  # no quote, no 7 anywhere
+        "syndication": {"deal_size_cr": _cell(7, "high"),               # no quote, no 7 anywhere
                         "existing_lenders": _cell("Nowhere Bank", "high", "nothing like this was said")},
     }
     notes = evidence_guard(report, TRANSCRIPT)
@@ -124,8 +125,10 @@ def test_a_disagreement_caps_both_readings_at_medium_and_flags_it():
 
 
 def test_the_same_number_worded_two_ways_is_not_a_disagreement():
-    a = {"lending": {"requirement_quantum_cr": _cell(2.0), "present_requirement": _cell("₹2 Cr working capital loan for raw material purchase, sought from UN Finance")}}
-    b = {"lending": {"requirement_quantum_cr": _cell(2), "present_requirement": _cell("2 crore working capital loan for raw material purchase and manufacturing expansion")}}
+    a = {"lending": {"requirement_quantum_cr": _cell(2.0), "present_requirement": _cell(
+        "₹2 Cr working capital loan for raw material purchase, sought from UN Finance")}}
+    b = {"lending": {"requirement_quantum_cr": _cell(2), "present_requirement": _cell(
+        "2 crore working capital loan for raw material purchase and manufacturing expansion")}}
     assert reconcile_readings(a, b) == []
     assert a["lending"]["requirement_quantum_cr"]["confidence"] == "high"
 
@@ -146,11 +149,14 @@ def test_near_misses_resolve_to_the_desks_spelling_and_unknowns_are_flagged():
 
 def test_name_fields_and_lender_updates_are_rewritten_with_notes():
     report = {"lending": {"existing_bankers": _cell("Union Bank, HDFC Bank")},
-              "syndication": {"probable_lenders": _cell("Axis Bank, Kotak Bank, Bajaj Finance and Aditya Billan"),
-                              "lender_updates": {"value": [{"lender": "Aditya Billan Finance", "kind": "chase", "note": "x"}],
+              "syndication": {"probable_lenders": _cell(
+                                  "Axis Bank, Kotak Bank, Bajaj Finance and Aditya Billan"),
+                              "lender_updates": {"value": [{"lender": "Aditya Billan Finance",
+                                                            "kind": "chase", "note": "x"}],
                                                  "confidence": "high"}}}
     notes = resolve_lender_names(report, LENDERS)
-    assert report["syndication"]["probable_lenders"]["value"] == "Axis Bank, Kotak Mahindra Bank, Bajaj Finance, Aditya Birla Finance"
+    assert report["syndication"]["probable_lenders"]["value"] == (
+        "Axis Bank, Kotak Mahindra Bank, Bajaj Finance, Aditya Birla Finance")
     assert report["syndication"]["lender_updates"]["value"][0]["lender"] == "Aditya Birla Finance"
     assert report["lending"]["existing_bankers"]["value"].startswith("Union Bank of India, ")
     assert any("'Kotak Bank' → 'Kotak Mahindra Bank'" in n for n in notes)
@@ -201,7 +207,8 @@ def test_a_value_plainly_in_the_transcript_survives_without_a_quote():
                    "attendees_counterparty": _cell(["Rohan Maitha", "Pallavi", "Someone Else"], "high")},
         "lending": {"requirement_quantum_cr": _cell(2, "high"), "company_turnover_cr": _cell(85, "high"),
                     "existing_bankers": _cell("Nowhere Bank", "high")},
-        "asset_monetisation": {"deal_size": _cell("120 crores", "high", "valued at about one hundred and twenty crore")},
+        "asset_monetisation": {"deal_size": _cell("120 crores", "high",
+                                                  "valued at about one hundred and twenty crore")},
     }
     notes = evidence_guard(report, TRANSCRIPT)
     assert report["lending"]["requirement_quantum_cr"]["confidence"] == "high"      # 'two crore'

@@ -5,14 +5,14 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from app.api.crud_router import ResourceSpec, build_crud_router
+from app.api.deal_flags import sync_deal_flags_after_write as _sync_deal_flags
+from app.api.documents_lifecycle import document_pre_delete as _document_pre_delete
 from app.api.entity_rules import entity_pre_delete as _entity_pre_delete
 from app.api.lead_rules import lead_company_to_master as _lead_company_to_master
 from app.api.lead_rules import lead_post_write as _lead_post_write
 from app.api.lead_rules import lead_pre_delete as _lead_pre_delete
-from app.api.documents_lifecycle import document_pre_delete as _document_pre_delete
 from app.api.people_rules import person_pre_write
 from app.api.prospect_rules import prospect_pre_write
-from app.api.deal_flags import sync_deal_flags_after_write as _sync_deal_flags
 from app.api.tracker_rules import lending_pre_write
 from app.models import (
     AssetMonetisation,

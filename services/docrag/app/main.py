@@ -44,6 +44,8 @@ from starlette.concurrency import run_in_threadpool
 
 from app.config import get_settings
 from app.extract import Extractor
+from app.fields import MODES, SCHEMAS, FieldExtractor
+from app.knowledge.sarvam_client import SarvamError
 from app.rag.answer import (
     GenerativeFailedError,
     GenerativeUnavailableError,
@@ -111,6 +113,7 @@ def create_app() -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):  # noqa: ANN202
         app.state.extractor = Extractor(settings)
+        app.state.fields = FieldExtractor(settings)
         if not settings.index_enabled:
             app.state.embedder = app.state.store = None
             log.info("docrag_started", extra={
@@ -268,6 +271,31 @@ def create_app() -> FastAPI:
         filename, data = await read_upload(file)
         return await run_in_threadpool(request.app.state.extractor.extract,
                                        tenant, filename, data, use_sarvam)
+
+    @app.post("/v1/fields", dependencies=secured, tags=["DocRAG"],
+              summary="Named fields (KYC) from a PDF or image, with Sarvam's confidence (cached)")
+    async def fields(request: Request,
+                     file: UploadFile = File(...),
+                     kind: str = Form("kyc"),
+                     mode: str = Form("basic"),
+                     tenant: str = Depends(tenant_of)) -> dict:
+        """Sarvam Doc AI Extract on one identity document: each field's value, its
+        confidence (0–1) and the pages it was read from. A field the document does not
+        carry is null with confidence 0. Identical files are served from cache."""
+        if kind not in SCHEMAS:
+            raise ValidationAppError(f"kind must be one of {', '.join(sorted(SCHEMAS))}.")
+        if mode not in MODES:
+            raise ValidationAppError(f"mode must be one of {', '.join(MODES)}.")
+        if not get_settings().sarvam_configured():
+            raise ServiceUnavailableError("DOCRAG_SARVAM_API_KEY is not set; fields cannot be read.")
+        filename, data = await read_upload(file)
+        if Path(filename).suffix.lower() in (".xlsx", ".xls"):
+            raise UnsupportedMediaTypeError("Fields are read from a PDF or an image, not a workbook.")
+        try:
+            return await run_in_threadpool(request.app.state.fields.fields,
+                                           tenant, filename, data, kind, mode)
+        except SarvamError as exc:
+            raise ServiceUnavailableError(f"Sarvam Doc AI extract failed: {exc}") from exc
 
     @app.post("/v1/documents", dependencies=secured, tags=["DocRAG"], status_code=202,
               summary="Upload a PDF/XLSX/image; it is processed in the background")

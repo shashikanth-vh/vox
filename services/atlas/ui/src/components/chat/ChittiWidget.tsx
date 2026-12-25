@@ -14,7 +14,15 @@ import RestartAltIcon from '@mui/icons-material/RestartAlt';
 import { useDraggable, type Point } from '../common/useDraggable';
 import { useChitti } from './ChittiProvider';
 import RecordList from './RecordList';
+import Markdown from './Markdown';
 import { tokens } from '../../theme';
+
+const SUGGESTIONS = [
+  'What is on my plate this week?',
+  'What is stuck for more than 45 days?',
+  'Which early warnings are open?',
+  'What happened on the desk today?',
+];
 
 /**
  * Chitti — the whole of it. There is no Chitti tab and no Chitti page: this floating
@@ -274,8 +282,19 @@ function ChittiPanel({ mobile }: { mobile: boolean }) {
                 What would you like to know?
               </Typography>
               <Typography sx={{ fontSize: 11.5, mt: 0.5 }}>
-                Ask about your book, clients and deals.
+                Ask about any company, colleague or the desk — in any language.
               </Typography>
+              {/* One tap to a real question: the shapes Chitti answers best. */}
+              <Stack spacing={0.6} sx={{ mt: 1.5, alignItems: 'stretch' }}>
+                {SUGGESTIONS.map(q => (
+                  <Typography key={q} component="button" type="button" onClick={() => void send(q)}
+                    sx={{ fontSize: 11.5, textAlign: 'left', color: tokens.ink, cursor: 'pointer',
+                          bgcolor: tokens.card, border: `1px solid ${tokens.line}`, borderRadius: '8px',
+                          px: 1, py: 0.6, '&:hover': { borderColor: tokens.teal } }}>
+                    {q}
+                  </Typography>
+                ))}
+              </Stack>
             </Box>
           )}
           {messages.map((message, index) => {
@@ -315,11 +334,16 @@ function ChittiPanel({ mobile }: { mobile: boolean }) {
                       </Typography>
                     </Stack>
                   ) : (
-                    // Model prose stays escaped — React's default — exactly as on the page.
-                    <Typography sx={{ fontSize: 12.5, whiteSpace: 'pre-wrap',
-                      overflowWrap: 'anywhere' }}>
-                      {message.content || 'Answer stopped.'}
-                    </Typography>
+                    // Your own words stay verbatim; Chitti's markdown is rendered as React
+                    // elements (never innerHTML), so model text is still escaped.
+                    mine ? (
+                      <Typography sx={{ fontSize: 12.5, whiteSpace: 'pre-wrap',
+                        overflowWrap: 'anywhere' }}>
+                        {message.content}
+                      </Typography>
+                    ) : message.content ? <Markdown text={message.content} /> : (
+                      <Typography sx={{ fontSize: 12.5 }}>Answer stopped.</Typography>
+                    )
                   )}
                   {message.evidence?.map(e => (
                     <Typography key={e.reference} sx={{ fontSize: 11, mt: 0.5,

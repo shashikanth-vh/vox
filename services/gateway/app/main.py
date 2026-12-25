@@ -498,7 +498,7 @@ def create_app() -> FastAPI:
             # box forge any user's identity to the Register. The signed, path-bound
             # X-Internal-Context is the only delegation Chitti gets.
             headers.pop("X-Gateway-Auth", None)
-            headers["x-request-id"] = request_id_ctx.get()
+            headers["x-request-id"] = request_id_ctx.get() or ""
             headers["x-tenant"] = tenant
             headers["x-chitti-presentation"] = "business"
             return await proxy_chitti(request, upstream, headers, settings)

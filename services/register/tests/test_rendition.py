@@ -45,10 +45,12 @@ def _docx() -> bytes:
 
     body = (p("Indicative Term Sheet", "Heading1") + p("Pulze Batteries Private Limited seeks a term loan.")
             + p("Tenor: 36 months", lst=True) + p("")
-            + f"<w:tbl><w:tr>{cell('Facility')}{cell('Amount')}</w:tr><w:tr>{cell('Term loan')}{cell('Rs 5 crore')}</w:tr></w:tbl>")
+            + f"<w:tbl><w:tr>{cell('Facility')}{cell('Amount')}</w:tr>"
+              f"<w:tr>{cell('Term loan')}{cell('Rs 5 crore')}</w:tr></w:tbl>")
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
-        z.writestr("word/document.xml", f'<?xml version="1.0"?><w:document {W}><w:body>{body}</w:body></w:document>')
+        z.writestr("word/document.xml",
+                   f'<?xml version="1.0"?><w:document {W}><w:body>{body}</w:body></w:document>')
     return buf.getvalue()
 
 
@@ -57,13 +59,15 @@ def _pptx() -> bytes:
     with zipfile.ZipFile(buf, "w") as z:
         for n, lines in ((2, ["Financials", "Revenue Rs 177 crore"]), (1, ["Company overview"])):
             ps = "".join(f"<a:p><a:r><a:t>{ln}</a:t></a:r></a:p>" for ln in lines)
-            z.writestr(f"ppt/slides/slide{n}.xml", f'<?xml version="1.0"?><p:sld xmlns:p="p" {A}>{ps}</p:sld>')
+            z.writestr(f"ppt/slides/slide{n}.xml",
+                       f'<?xml version="1.0"?><p:sld xmlns:p="p" {A}>{ps}</p:sld>')
     return buf.getvalue()
 
 
 def test_a_workbook_is_its_visible_sheets_as_tables():
     r = rendition.render(_xlsx(), "Debt Profile.xlsx")
-    assert r["kind"] == "sheets" and [s["name"] for s in r["sheets"]] == ["Debt", "Notes"], "a hidden sheet is not shown"
+    assert r["kind"] == "sheets" and [s["name"] for s in r["sheets"]] == ["Debt", "Notes"], \
+        "a hidden sheet is not shown"
     rows = r["sheets"][0]["rows"]
     assert rows[0] == ["Lender", "Sanctioned", "Outstanding", "As on"]
     assert rows[1] == ["HDFC Bank", "250,000,000", "187,500,000.50", "31 Mar 2026"]
@@ -80,7 +84,8 @@ def test_a_word_document_is_its_headings_paragraphs_lists_and_tables():
 
 def test_a_deck_is_its_slides_in_order():
     r = rendition.render(_pptx(), "Deck.pptx")
-    assert r["kind"] == "slides" and [s["lines"][0] for s in r["slides"]] == ["Company overview", "Financials"]
+    assert r["kind"] == "slides" and [s["lines"][0] for s in r["slides"]] == ["Company overview",
+                                                                             "Financials"]
 
 
 def test_what_cannot_be_read_says_so_instead_of_failing():
@@ -92,15 +97,18 @@ def test_what_cannot_be_read_says_so_instead_of_failing():
 
 async def test_view_answers_with_the_files_content_and_follows_the_companys_scope(client: AsyncClient):
     eid = await _entity(client)
-    a = await _ingest(client, eid, _xlsx(), "Debt Profile.xlsx", kind="drive", ref="v-1", section="bank", ctype=XLSX)
-    b = await _ingest(client, eid, _docx(), "IP Term Sheet_Pulze Batteries.docx", kind="drive", ref="v-2", section="deal",
-                      ctype=DOCX)
+    a = await _ingest(client, eid, _xlsx(), "Debt Profile.xlsx", kind="drive", ref="v-1", section="bank",
+                      ctype=XLSX)
+    b = await _ingest(client, eid, _docx(), "IP Term Sheet_Pulze Batteries.docx", kind="drive", ref="v-2",
+                      section="deal", ctype=DOCX)
     r = await client.get(f"/v1/documents/{a['document']['id']}/rendition", headers=ADMIN)
-    assert r.status_code == 200 and r.json()["kind"] == "sheets" and r.json()["name"] == "Debt Profile.xlsx", r.text
+    assert (r.status_code == 200 and r.json()["kind"] == "sheets"
+            and r.json()["name"] == "Debt Profile.xlsx"), r.text
     assert r.json()["sheets"][0]["rows"][1][0] == "HDFC Bank"
     r = await client.get(f"/v1/documents/{b['document']['id']}/rendition", headers=ADMIN)
     assert r.json()["kind"] == "doc" and r.json()["blocks"][0]["text"] == "Indicative Term Sheet"
     # the content is as private as the bytes: someone who may not read the company's file gets neither
     analyst = {"X-User-Email": "an@evamfinance.com", "X-User-Roles": "Analyst"}
     for path in ("rendition", "content"):
-        assert (await client.get(f"/v1/documents/{a['document']['id']}/{path}", headers=analyst)).status_code == 403, path
+        assert (await client.get(f"/v1/documents/{a['document']['id']}/{path}",
+                                 headers=analyst)).status_code == 403, path

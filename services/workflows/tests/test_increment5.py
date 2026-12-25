@@ -27,6 +27,21 @@ async def _env():
         pytest.skip(f"Temporal test server unavailable: {exc}")
 
 
+async def _query_until(handle, query, ready, timeout_s: float = 10.0):  # noqa: ANN001, ANN201
+    """Query the run until ``ready(answer)`` holds, or the wait runs out (returning the last
+    answer, so the caller's assertion reports what the run actually showed). A workflow acts
+    on its start / a signal asynchronously — often only after an activity — so a single
+    query straight after ``start_workflow`` or ``signal`` races the run."""
+    import asyncio
+
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    while True:
+        answer = await handle.query(query)
+        if ready(answer) or asyncio.get_running_loop().time() >= deadline:
+            return answer
+        await asyncio.sleep(0.05)
+
+
 def _acts():
     return [activities.get_resource, activities.find_lines_for_deal,
             activities.advance_stage, activities.update_fields,
@@ -71,6 +86,10 @@ async def test_mandate_journey_im_decision_sanction_allocation(mock_register):
                                         requested_by="synrm@evamfinance.com",
                                         im_reference="im/IM-1"),
                 id=wf_id, task_queue=tq)
+            # Lender signals are whitelisted to the rows the run has DISCOVERED (an activity
+            # at start); one sent before that is dropped by design — wait for discovery.
+            await _query_until(handle, SyndicationMandateWorkflow.state,
+                               lambda st: len(st["lender_rows"]) == 2)
             # Lender activity: a legal move lands; an ILLEGAL one is refused by policy and
             # surfaced as an ops event — the run never dies.
             await handle.signal(SyndicationMandateWorkflow.lender_update,

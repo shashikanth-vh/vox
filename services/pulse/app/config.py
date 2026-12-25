@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from functools import lru_cache
+from typing import cast
 
 from evam_backend_core.logging import get_logger
 from pydantic import ValidationInfo, field_validator
@@ -346,7 +347,8 @@ class Settings(BaseSettings):
             # `PULSE_SMTP_PORT=` with nothing after it means "I did not set this",
             # which is the DEFAULT — not None, which would fail validation just as
             # loudly as the typo this validator exists to absorb.
-            return cls.model_fields[info.field_name].default
+            # a field validator always knows its field: field_name is never None here
+            return cls.model_fields[cast(str, info.field_name)].default
         return cleaned
 
     # A HOSTNAME CANNOT CONTAIN A COMMA. The rule above deliberately leaves strings

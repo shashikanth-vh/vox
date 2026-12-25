@@ -43,7 +43,7 @@ TENANT_TABLES = [
     "advaya_handover_packages", "disbursement_tranches",
     "calendar_events", "notifications", "notification_deliveries",
     "covenants", "ews_cases",
-    "document_sources",
+    "document_sources", "irg_versions",
 ]
 
 # Append-only tables: rows are write-once, so the runtime role must NOT hold UPDATE/DELETE

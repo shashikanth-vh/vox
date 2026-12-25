@@ -28,6 +28,21 @@ async def _env():
         pytest.skip(f"Temporal test server unavailable: {exc}")
 
 
+async def _query_until(handle, query, ready, timeout_s: float = 10.0):  # noqa: ANN001, ANN201
+    """Query the run until ``ready(answer)`` holds, or the wait runs out (returning the last
+    answer, so the caller's assertion reports what the run actually showed). A workflow acts
+    on its start / a signal asynchronously — often only after an activity — so a single
+    query straight after ``start_workflow`` or ``signal`` races the run."""
+    import asyncio
+
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    while True:
+        answer = await handle.query(query)
+        if ready(answer) or asyncio.get_running_loop().time() >= deadline:
+            return answer
+        await asyncio.sleep(0.05)
+
+
 def _acts():
     return [activities.attach_evidence, activities.advance_stage, activities.get_resource,
             activities.verify_committee_decision, activities.verify_facility_decisions,
@@ -119,7 +134,10 @@ async def test_rework_loop_versions_the_credit_note(mock_register):
             # …the RM circulates the revision…
             await handle.signal(DealStructuringWorkflow.revise_credit_note,
                                 args=["note/CN-2", "", "rm@evamfinance.com"])
-            state = await handle.query(DealStructuringWorkflow.state)
+            # The revision is filed (an activity per line) before the version moves — wait
+            # for the run to get there rather than racing it with one query.
+            state = await _query_until(handle, DealStructuringWorkflow.state,
+                                       lambda st: st["credit_note_version"] == 2)
             assert state["credit_note_version"] == 2
             # …resubmits, and the committee approves.
             ref2 = f"{wf_id}:control:{uuid.uuid4().hex[:12]}"

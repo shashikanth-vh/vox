@@ -45,7 +45,7 @@ class StubEngine:
         return _result(self.text, language or "en", None, [], "stub")
 
 
-class ModelUnavailable(RuntimeError):
+class ModelUnavailable(RuntimeError):  # noqa: N818 - public name imported by other modules and tests
     """The model itself could not be loaded — a DEPLOYMENT fault, not a bad request.
 
     Kept distinct from a decode failure so the API can answer 503 with something a person
@@ -54,7 +54,7 @@ class ModelUnavailable(RuntimeError):
     """
 
 
-class AudioUndecodable(ValueError):
+class AudioUndecodable(ValueError):  # noqa: N818 - public name imported by other modules and tests
     """The bytes were received but are not audio this build can decode."""
 
 

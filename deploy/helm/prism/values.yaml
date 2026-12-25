@@ -150,6 +150,11 @@ stt:
   fullnameOverride: prism-stt
 
 # ---- DocRAG — document → knowledge → cited retrieval (individually deployable) ---
+# Chitti (chat + risk grades) runs on the AI host, not in this cluster; render it here
+# only when that host is a Kubernetes deployment too.
+chitti:
+  enabled: false
+
 docrag:
   enabled: true
   fullnameOverride: prism-docrag

@@ -26,13 +26,16 @@ import contextlib
 import re
 import time
 import urllib.parse
-import xml.etree.ElementTree as ET  # noqa: S405 - parsing responses from named sources
 from collections import OrderedDict
 from datetime import datetime, timedelta
 from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
+
+# Fetched XML is parsed with defusedxml: entity expansion and external references
+# in a feed are refused instead of expanded.
+from defusedxml.ElementTree import fromstring as parse_xml
 from evam_backend_core.logging import get_logger
 
 from app.news.names import watch_names
@@ -88,7 +91,7 @@ def _rss_items(xml_text: str, via: str, *, require_http: bool = False) -> list[d
     """The shared shape of both RSS sources. A feed that is not XML (an error page, a
     captcha) raises here and is handled by the caller as "that source had nothing"."""
     out: list[dict[str, Any]] = []
-    for item in ET.fromstring(xml_text).iter("item"):
+    for item in parse_xml(xml_text).iter("item"):
         title = (item.findtext("title") or "").strip()
         link = (item.findtext("link") or "").strip()
         if not title or not link or (require_http and not link.startswith("http")):
@@ -371,7 +374,9 @@ class NewsSearch:
         self.timeout_s = timeout_s
         self.cache_ttl_s = cache_ttl_s
         self.cache_max = cache_max
-        self._cache: OrderedDict[str, tuple[float, list[dict[str, Any]]]] = OrderedDict()
+        # (when, the merged articles, the per-source report)
+        self._cache: OrderedDict[str, tuple[float, list[dict[str, Any]], list[dict[str, Any]]]] = \
+            OrderedDict()
         self._inflight: dict[str, asyncio.Future] = {}
         self._sem = asyncio.Semaphore(upstream_concurrency)
         self._gdelt_warned = False

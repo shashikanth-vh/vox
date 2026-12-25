@@ -26,7 +26,6 @@ from typing import Any
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from pydantic import BaseModel
 from sqlalchemy import and_, select
-from sqlalchemy import text as sa_text
 
 from app.core import reconciliation as recon
 from app.core.config import get_settings

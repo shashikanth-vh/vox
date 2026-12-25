@@ -16,12 +16,15 @@ blocks) and the answer says when something was left out.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import re
 import zipfile
 from datetime import date, datetime, time
 from typing import Any
-from xml.etree import ElementTree as ET  # noqa: S405 - the files are parsed for text only, entities are not expanded
+from xml.etree import (
+    ElementTree as ET,  # noqa: S405 - the files are parsed for text only, entities are not expanded
+)
 
 MAX_BYTES = 40 * 1024 * 1024
 MAX_SHEETS = 15
@@ -80,7 +83,8 @@ def _xlsx(data: bytes) -> dict[str, Any]:
     from openpyxl import load_workbook
 
     wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
-    sheets, left_out = [], 0
+    sheets: list[dict[str, Any]] = []
+    left_out = 0
     try:
         for ws in wb.worksheets:
             if ws.sheet_state != "visible":
@@ -96,14 +100,15 @@ def _xlsx(data: bytes) -> dict[str, Any]:
                     break
                 more_cols = more_cols or any(c is not None for c in r[MAX_COLS:])
                 rows.append([_show(c) for c in r[:MAX_COLS]])
-            sheets.append({"name": ws.title, "rows": _trim(rows), "more_rows": more_rows, "more_cols": more_cols})
+            sheets.append({"name": ws.title, "rows": _trim(rows), "more_rows": more_rows,
+                           "more_cols": more_cols})
     finally:
         wb.close()
     return {"kind": "sheets", "sheets": sheets, "more_sheets": left_out}
 
 
 def _xls(data: bytes) -> dict[str, Any]:
-    import xlrd
+    import xlrd  # type: ignore[import-untyped]
 
     book = xlrd.open_workbook(file_contents=data, on_demand=True)
     sheets = []
@@ -116,10 +121,8 @@ def _xls(data: bytes) -> dict[str, Any]:
                 cell = sh.cell(ri, ci)
                 v: Any = cell.value
                 if cell.ctype == xlrd.XL_CELL_DATE:
-                    try:
+                    with contextlib.suppress(Exception):  # not a date after all: the number as it is
                         v = xlrd.xldate_as_datetime(v, book.datemode)
-                    except Exception:  # noqa: BLE001 - not a date after all: the number as it is
-                        pass
                 out.append(_show(v if v != "" else None))
             rows.append(out)
         sheets.append({"name": sh.name, "rows": _trim(rows), "more_rows": sh.nrows > MAX_ROWS,
@@ -166,7 +169,7 @@ def _docx(data: bytes) -> dict[str, Any]:
             else:
                 blocks.append({"t": "p", "text": text})
         elif el.tag == _W + "tbl":
-            rows = []
+            rows: list[list[str]] = []
             for tr in el.iter(_W + "tr"):
                 if len(rows) >= MAX_ROWS:
                     truncated = True
@@ -212,5 +215,6 @@ def render(data: bytes, filename: str | None) -> dict[str, Any]:
         if kind == "pptx":
             return _pptx(data)
     except Exception as exc:  # noqa: BLE001 - password-protected, damaged, or not what its name says
-        return {"kind": "none", "why": f"The file could not be read ({type(exc).__name__}): it may be password-protected or damaged."}
+        return {"kind": "none", "why": f"The file could not be read ({type(exc).__name__}): "
+                                       "it may be password-protected or damaged."}
     return {"kind": "none", "why": "This kind of file cannot be shown in the browser."}

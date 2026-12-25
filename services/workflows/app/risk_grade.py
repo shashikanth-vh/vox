@@ -45,6 +45,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.cam import extract_text, image_suffix, is_pdf
+from app import irg_track
 from app.cam_pipeline import _uniq, claims_missing, focus_workbook, summarise_ledgers
 from app.docx_out import markdown_to_docx
 from app.archive import is_zip, unpack_zip
@@ -1116,6 +1117,33 @@ def mount_risk_grade(app: Any, settings: Any, *, denied: Any, verified_email: An
         except OSError as exc:
             log.warning("irg_report_store_failed", extra={"error": str(exc)})
 
+    async def _record_version(ctx: Any, caller: Any, who: str, entity_id: str, company: str,
+                              grade: dict[str, Any], md: str, qa: Any, man: dict[str, Any],
+                              fp: str) -> tuple[dict[str, Any] | None, str | None]:
+        """Keep the finished grade in the Register's IRG history, AS the person who ran
+        it, with the manifest the next "what changed" is measured against. A failure is
+        named on the job, never hidden — the report itself is still delivered."""
+        path = "/v1/irg-versions"
+        body = {"entity_id": entity_id, "company": company[:300],
+                "rating": (str(grade.get("label")) if grade.get("label") else None),
+                "score": grade.get("score"), "confidence_pct": grade.get("confidence_pct"),
+                "action": (str(grade.get("action"))[:300] if grade.get("action") else None),
+                "pillars": [{k: x.get(k) for k in ("key", "name", "score", "weight", "available")}
+                            for x in grade.get("pillars") or [] if isinstance(x, dict)],
+                "report_md": md, "qa": qa if isinstance(qa, dict) else None,
+                "manifest": man, "fingerprint": fp}
+        try:
+            r = await ctx.app.state.http.post(f"{base}{path}", json=body,
+                                              headers=reg_headers(ctx, caller, who, "POST", path))
+        except httpx.HTTPError as exc:
+            return None, f"not kept in the IRG history (the Register did not answer: {type(exc).__name__})"
+        if r.status_code >= 300:
+            return None, f"not kept in the IRG history (the Register answered HTTP {r.status_code})"
+        try:
+            return r.json(), None
+        except ValueError:
+            return {}, None                     # kept; the answer just could not be read
+
     async def _run_full(job: dict[str, Any], ctx: Any, caller: Any, who: str,
                         p: dict, company: str, entity_id: str | None,
                         gathered: tuple, fp_of: Callable[[str], str], dossier: str) -> None:
@@ -1224,7 +1252,8 @@ def mount_risk_grade(app: Any, settings: Any, *, denied: Any, verified_email: An
                 digest_effort=effort, doc_title=irg.IRG_TITLE, interlude=grade_step,
                 section_effort=((getattr(settings, "irg_section_reasoning_effort", "") or None)
                                 if effort else None),
-                light_dataset=True)
+                light_dataset=True,
+                escalate=bool(getattr(settings, "cam_escalate_reasoning", True)))
             g = res.extra.get("grade") or {}
             # A file the reading left out as redundant (covered by an analysis, an older
             # extract, a consent form) is on record but not read — and says why.
@@ -1260,6 +1289,25 @@ def mount_risk_grade(app: Any, settings: Any, *, denied: Any, verified_email: An
                        and entity_id and not unsaved else dossier)
                 _store(fp_of(now), {"grade": grade, "report_md": md, "qa": res.qa,
                                     "generated": time.time()})
+                # The IRG is a living grade: each finished run joins the company's history
+                # with what it was built from, so the next visit can say what has changed.
+                if entity_id:
+                    try:
+                        (rows_, _), (news_, _), (records_, _) = gathered
+                        man = irg_track.manifest(panorama=p, rows=rows_, records=records_,
+                                                 news=news_, dossier=now, kind_of=kind_of)
+                        kept, why_not = await _record_version(ctx, caller, who, entity_id, company,
+                                                              grade, md, res.qa, man, fp_of(now))
+                    except Exception as exc:  # noqa: BLE001 — the report is never lost to this
+                        kept, why_not = None, f"not kept in the IRG history ({type(exc).__name__})"
+                        log.warning("irg_version_failed", extra={"company": company, "error": str(exc)})
+                    job.update(version=(kept or {}).get("version_no"), version_note=why_not)
+                else:
+                    job.update(version_note="not kept in the IRG history: the company has no "
+                                            "client master record")
+            else:
+                job.update(version_note="not kept in the IRG history: a file could not be read "
+                                        "this time, so this grade is short-handed")
             log.info("irg_report", extra={"company": company, "rating": g.get("label"),
                                           "score": g.get("score"), "calls": res.calls,
                                           "seconds": round(time.time() - job["started"])})
@@ -1343,6 +1391,63 @@ def mount_risk_grade(app: Any, settings: Any, *, denied: Any, verified_email: An
         if job is None:
             return problem(404, "No such job", "That IRG report job is not yours or has expired.")
         return _full_view(job)
+
+    @app.get("/v1/panorama/risk-grade/changes", tags=["Company 360"],
+             summary="Since the last IRG: what changed, what is material, what data is due")
+    async def risk_grade_changes(request: Request, entity_id: str | None = None,
+                                 company: str | None = None) -> Any:
+        """The living IRG's question, answered in seconds with no model call: the last
+        recorded grade, its age, every change since (file, news, line, early warning,
+        record) tagged with its pillar and whether it can move the grade, and the data
+        that should be on file by now. Everything is read AS the caller."""
+        resp, who, caller = await _identity(request)
+        if resp is not None:
+            return resp
+        if not entity_id and not (company or "").strip():
+            return problem(422, "Which company?", "Pass entity_id or company.")
+        p, err = await _panorama(request, caller, who, entity_id, company or "")
+        if err is not None:
+            return err
+        assert p is not None
+        eid = entity_id or (p.get("anchor") or {}).get("entity_id")
+        if not eid:
+            return problem(409, "No client master record",
+                           "This company has no client master record, so no IRG history is kept for it.")
+        name = (p.get("anchor") or {}).get("name") or company or ""
+        (rows, doc_note), (news, news_note), (records, rec_notes) = await asyncio.gather(
+            _doc_rows(request, caller, who, eid), _pulse(request, p, name),
+            _records(request, caller, who, eid))
+        from app import digital_presence as dp
+        dossier = (await dp.on_file(request.app.state.http, base,
+                                    lambda m, path: reg_headers(request, caller, who, m, path), eid)
+                   if getattr(settings, "digital_presence_enabled", False) else "")
+        now = irg_track.manifest(panorama=p, rows=rows, records=records, news=news,
+                                 dossier=dossier, kind_of=kind_of)
+        http = request.app.state.http
+        last: dict[str, Any] | None = None
+        history: list[dict[str, Any]] = []
+        for path, params in (("/v1/irg-versions/latest", {"entity_id": eid}),
+                             ("/v1/irg-versions", {"entity_id": eid, "limit": 20})):
+            try:
+                r = await http.get(f"{base}{path}", params=params,
+                                   headers=reg_headers(request, caller, who, "GET", path))
+            except httpx.HTTPError as exc:
+                return problem(502, "Register unreachable", f"The IRG history could not be read ({exc}).")
+            if r.status_code == 404 and path.endswith("latest"):
+                continue
+            if r.status_code >= 300:
+                return problem(r.status_code if r.status_code in (403, 404) else 502,
+                               "IRG history not readable", f"The Register answered HTTP {r.status_code}.")
+            if path.endswith("latest"):
+                last = r.json()
+            else:
+                history = (r.json() or {}).get("items") or []
+        out = irg_track.summary(last, now, datetime.now(UTC).date())
+        # What could not be read now is said, so "no changes" is never claimed blind.
+        out["not_read"] = [n for n in (doc_note, news_note, *rec_notes) if n]
+        out["history"] = history
+        out["company"] = name
+        return out
 
     @app.get("/v1/panorama/risk-grade/full/{job_id}/report", tags=["Company 360"],
              summary="The IRG report as a Word document")

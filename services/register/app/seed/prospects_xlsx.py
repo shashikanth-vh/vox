@@ -338,7 +338,7 @@ def _existing_index(rows) -> tuple[dict[str, Any], dict[str, Any]]:
 
 
 def _same_value(current: Any, incoming: Any) -> bool:
-    if isinstance(incoming, (int, float)):
+    if isinstance(incoming, int | float):
         try:
             return abs(float(current) - float(incoming)) < 1e-6
         except (TypeError, ValueError):
@@ -470,14 +470,12 @@ async def apply_plan(session, tenant_id, actor: str, plan: dict) -> dict:
     Never deletes, never touches status/remarks, never resolves a conflict."""
     from evam_backend_core.crud import allocate_number
 
-    from app.models import Prospect
-
     # Companies already on the register, by the shared canonical name, so an
     # imported prospect that is already a client (or an open lead) is born LINKED
     # rather than reading "uncontacted" beside its own deal (B41).
     from sqlalchemy import select as _select
 
-    from app.models import Entity, Lead
+    from app.models import Entity, Lead, Prospect
 
     ents = (await session.execute(_select(Entity.id, Entity.legal_name, Entity.display_name)
                                   .where(Entity.tenant_id == tenant_id, Entity.deleted_at.is_(None)))).all()
@@ -491,10 +489,10 @@ async def apply_plan(session, tenant_id, actor: str, plan: dict) -> dict:
                                    .where(Lead.tenant_id == tenant_id, Lead.deleted_at.is_(None),
                                           Lead.status == "Active"))).all()
     lead_by_name: dict[str, list[str]] = {}
-    for l in leads:
-        k = canonical_name(l.company or "")
+    for lead in leads:
+        k = canonical_name(lead.company or "")
         if k:
-            lead_by_name.setdefault(k, []).append(str(l.id))
+            lead_by_name.setdefault(k, []).append(str(lead.id))
 
     created_ids: list[str] = []
     for cand in plan["new"]:

@@ -89,7 +89,8 @@ async def live_deal_for(session: Any, tenant_id: Any, entity_id: Any) -> dict[st
             exists().where(LendingTracker.deal_id == d.id, LendingTracker.deleted_at.is_(None),
                            LendingTracker.stage.notin_(("Rejected", "Dropped", "Disbursed")))
             | exists().where(SyndicationTracker.deal_id == d.id, SyndicationTracker.deleted_at.is_(None),
-                             SyndicationTracker.status.notin_(("Dropped", "Withdrawn", "Rejected", "Disbursed")))
+                             SyndicationTracker.status.notin_(
+                                 ("Dropped", "Withdrawn", "Rejected", "Disbursed")))
             | exists().where(AssetMonetisation.deal_id == d.id, AssetMonetisation.deleted_at.is_(None),
                              AssetMonetisation.status.notin_(("Dropped", "Closed")))))).scalar())
         if live:

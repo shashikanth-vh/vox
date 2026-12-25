@@ -13,8 +13,10 @@ to that release arrives with this upgrade. In order:
 
 1. **Confirm the box.** Resolve `prism-evamfinance.com` (13.126.158.13 on 22 Dec, tree
    `~/aug_20/prism`, Compose files base + prod-posture + services). The AI host (Cipher)
-   needs no deploy for this upgrade: `services/chitti` and `services/docrag` are unchanged
-   since what it runs. Confirm with a hash compare before skipping it.
+   now needs a DocRAG deploy (Sarvam parse, pages sent only when scanned, the new
+   `/v1/fields` route — see the Sarvam cost entry); the only Chitti change is the chat
+   agent, which is off unless `CHITTI_AGENT_ENABLED=true` (see its entry). Deploy the
+   Register first if the agent is to be turned on there.
 2. **The engine.** CAM and IRG default to `sarvam:glm5.3` now (was `bedrock:zai.glm-5`).
    Before the upgrade, check that `SARVAM_API_KEY` (or `WORKFLOWS_SARVAM_API_KEY`) is set
    and has credit: a draft without it stops at once with "out of credit". `SARVAM_BASE_URL`
@@ -58,6 +60,232 @@ to that release arrives with this upgrade. In order:
    (Studio's saved chats); `up -d` runs without `--remove-orphans`; a manual upload of
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
+
+- **Register: a disbursed lending line that ended at 'CP/CS Completed' no longer blocks
+  deal closure.** The lifecycle ends a line there once the money has moved and the last
+  condition subsequent settles, but `GET /v1/deals/{id}/open-items` (and the close it
+  guards) counted only 'Disbursed' and 'Rejected' as finished. 'CP/CS Completed' now counts
+  when the line has a disbursement date or amount; the same stage reached before any
+  disbursement still blocks. No operator step.
+- **Workflows: an asset-monetisation run with two offers, and a two-facility credit note,
+  no longer stall.** The Register lets one `decision_ref` back only one evidence record of
+  each kind. An AM run filed every offer (and every NDA) under the run's id, so the second
+  one, the normal NBO-then-binding sale, was refused and the run retried it forever. A
+  structuring run filed the credit note on each lending line under one reference, so a
+  deal with two facilities was refused on its second line. Each offer, NDA and per-line
+  note now carries its own reference. New runs are fixed at once. **Operator step:** a
+  run already stuck on that refusal keeps retrying the old reference: look for
+  `This decision already backs an evidence record of this kind` in the workflows worker
+  log, then cancel that run and start the mandate again. Found by the E2E journey.
+- **Orchestrator: the approver's list and run reads accept the gateway's signed identity
+  when no OIDC is configured.** `GET /v1/workflows/pending`, `GET /v1/workflows`,
+  `GET /v1/workflows/{id}` and the actions list answered 401 to every caller on a stack
+  with the signed channel on but no `WORKFLOWS_OIDC_ISSUER` (the dev Compose posture),
+  although the same caller could start a run there. They now take the gateway's signed,
+  route-bound context as the reader's identity. With OIDC configured nothing changes;
+  `WORKFLOWS_REQUIRE_AUTH` without OIDC still refuses; an unsigned, mis-signed or
+  wrong-route context is still a 401. Decisions (approve/reject) are untouched. No
+  operator step.
+- **CI green again, and the fixes its checks turned up.** GitHub CI (lint, types, tests,
+  Helm, compose smoke) had failed on every run since August. Now:
+  - **Helm:** the chitti chart is listed in the umbrella (`chitti.enabled`, default false —
+    it runs on the AI host); `validate-secrets.yaml` reads a plain-map copy of the values
+    (`dig` on `.Values` failed the prod render); chitti renders in CI from `ci/values.yaml`.
+  - **Compose smoke:** MinIO no longer serves its image anonymously (Docker Hub removed,
+    quay 401, dl.min.io 410). `deploy/compose/minio/Dockerfile` builds the same release
+    (RELEASE.2025-04-22T22-12-26Z, commit 0d7408fc) from Bitnami's frozen copy; CI sets
+    `MINIO_IMAGE` to it. A fresh machine that cannot pull MinIO can do the same.
+  - **Lint and types:** the pinned ruff and mypy pass on every service (about 626 ruff and
+    144 mypy findings, almost all line length and annotations; no behaviour change).
+  - **Workflows:** a revision, lender/buyer move or control signalled just before a
+    committee, syndication or asset-monetisation decision is handled before the decision
+    instead of being dropped; the covenant monitor no longer swallows a `sweep_now` sent
+    during a sweep. Both are `workflow.patched`, so runs in flight replay unchanged. The
+    workflow tests' fake Register answered committee decisions 404 (a duplicate route).
+  - **Register:** a key-only call to the prospects routes answered 500; it is now refused
+    (403) when RBAC is enforced and read otherwise, like the audit trail.
+  - **PULSE:** news feeds (Google News, Bing, SEBI, configured feeds) are parsed with
+    `defusedxml`: entity expansion and external references in a feed are refused.
+  - **Operator steps:** none for the services beyond a normal rebuild (PULSE gains the
+    `defusedxml` dependency). Helm users who render chitti set `chitti.enabled=true`.
+
+- **The living IRG: every full IRG is kept, and Company 360 says what has changed since.**
+  The IRG is the risk grade kept up to date over time (the CAM is one-time work inside it).
+  A regrade is still started only by a person, one company per click; nothing grades in bulk.
+  - **History in the Register (migration `0040_irg_versions`).** Each finished Full IRG
+    report is stored as a numbered version: rating, score, confidence, pillars, the report,
+    its Q&A and a **manifest** of what it stood on — every file (id, kind, checksum), the
+    records (hashed), product lines and their stages, open early warnings, news, the
+    dossier. Append-only (`POST`/`GET /v1/irg-versions`, `/latest`, `/{id}`; no update or
+    delete), tenant RLS, the `clients` view and company scope as for any client read, and
+    written AS the person who ran the IRG. If the history cannot be kept, the report is
+    still delivered and the job says why ("not kept in the IRG history (…)").
+  - **What changed since the last grade (`GET /orchestrator/v1/panorama/risk-grade/changes`).**
+    No model call, seconds. Today's inputs against the last version's manifest: files
+    added, replaced or removed; new news (RED/AMBER material); new lines and stage moves
+    (sanctioned, disbursed, on hold, dropped, NPA … material); early warnings opened or
+    closed; monitoring breaches; negative intelligence; new financials. Each change names
+    its rubric pillar and whether it can move the grade; any material change → **regrade
+    due**. It also names **data due by now** (financial statements for the last FY after
+    30 Sep, a bank statement older than 90 days, a bureau report older than 180, GST returns
+    older than 120) and anything it could not read this time, so "nothing new" is never
+    claimed blind.
+  - **Company 360 → Risk report** shows "Since the last IRG": the version, its age and
+    author, the material changes first with their pillars, data to ask the client for,
+    other changes folded away, and the version history.
+  - **Not built yet:** a "regrade due" line in the 7 AM desk digest (needs a scan across
+    companies) and incremental regrades of only the changed pillars.
+  - **Operator steps:** deploy the Register first (it runs migration 0040), then the
+    orchestrator/workflows and the UI; reload nginx. No new settings.
+
+- **Register ingest: a source item filed for one company is refused for another without
+  its details.** The source ref (`drive:<file>:<version>`, `email:…`) is unique across the
+  tenant; handed in again for a different company, the ingest door used to answer "seen"
+  with the first company's document. It now answers 409 and names nothing of it. The mail
+  and Drive readers count such a file as "on another company" and do not retry it.
+  Operator steps: deploy the Register and PULSE together.
+
+- **CAM and IRG: reasoning stepped up only where a cheap pass failed a check.** The same
+  lesson as Chitti's. Fact sheets and repairs already ran at `low`; now:
+  - **Step-up retries (`WORKFLOWS_CAM_ESCALATE_REASONING`, default on).** A fix that still
+    fails PRISM's checks (figures in no source, a document called missing that was read,
+    a statement misread, internal terms; or the v2 reviewer's points) is tried once more at
+    the engine's own effort instead of again at `low`. v1 keeps the retry only if it fails
+    less. Logged as stage `repair_hard`, so its cost shows on its own.
+  - **CAM sections at a lower effort (`WORKFLOWS_CAM_SECTION_REASONING_EFFORT`, default
+    empty = unchanged).** Sections below the summary at e.g. `low`; the summary and
+    recommendation keep the engine's. The IRG already does this for its pillar sections.
+  - **Operator steps:** none required. To try cheaper CAM sections, set
+    `WORKFLOWS_CAM_SECTION_REASONING_EFFORT=low` and rebuild/recreate the orchestrator;
+    compare the job's `cost` and Machine QA with a run at the default.
+
+- **Chitti: right answers without paying for reasoning on every turn.** With
+  sarvam-105b's reasoning off, Chitti answered fast and cheap but stopped working things out:
+  "What's happening with Bhavna?" was answered from the name lookup alone, and a missing
+  "pending with" was filled with a guess ("ball with Disbursement"). The judgement now sits in
+  code (`services/chitti/app/agent/shape.py`, `ground.py`):
+  - **Reads the result calls for are run by code.** A name the Register says is a colleague's
+    → their workload; a lookup with one clear company → its record. Still AS the caller,
+    through the same tools (`CHITTI_AGENT_AUTO_FOLLOW`, default on).
+  - **Results carry a headline with every count labelled** (product lines vs deals vs leads,
+    amounts per product added in code) and "not recorded" where no one holds the ball.
+  - **Grounding check after writing.** Who holds the ball, "N days", rupee amounts and bold
+    names must be in what the reads returned (a follow-up with no new reads is checked
+    against the last ones). Anything unsupported is named under the answer as unverified;
+    no model call (`CHITTI_AGENT_GROUNDING`, default on). The reply's `chitti.grounding`
+    and the `agent_turn` log (`unsupported`) carry the count.
+  - **Reasoning only on hard turns.** `CHITTI_AGENT_HARD_REASONING_EFFORT` (blank = same as
+    `CHITTI_AGENT_REASONING_EFFORT`) applies when the question says "those"/"why", or the
+    reads came back ambiguous, failed, or named someone else. `agent_turn` logs `efforts`.
+  - Worked examples (made-up names) in the cached head of the prompt; a conversation
+    remembers who it has pinned down, so "her" and "those" need no working out.
+  - **Measured on cipher-test, 24 Dec, the 10 desk questions:** default reasoning ₹1.58,
+    first words 3–19 s; reasoning off ₹0.20, 0.3–0.8 s, but the "which of those" follow-up
+    still invented a holder (flagged by the check); **off + `low` on hard turns ₹0.25,
+    0.35–1.25 s, all ten right**, one genuine flag (₹170 Cr written for ₹169 Cr).
+  - **Operator steps:** to run the measured setting, set `CHITTI_AGENT_REASONING_EFFORT=none`
+    and `CHITTI_AGENT_HARD_REASONING_EFFORT=low` in the Chitti env; Chitti rebuild only.
+    Defaults are unchanged (the model's own reasoning everywhere).
+
+- **Sarvam: what every call costs, and paying for less.** One price list
+  (`evam_backend_core.sarvam_cost`, Sarvam's rates of 24 Dec 2026: sarvam-105b ₹10 in /
+  ₹0.25 cached / ₹25 out per 1M tokens to the end of 2026, glm5.3 ₹126 / 20 / 390, Doc AI
+  ₹0.50 a page to parse, ₹1 / ₹2.50 to extract) prices every Sarvam call. Reasoning tokens
+  are billed as output and counted; a model the list does not price is reported as
+  unpriced, never as free.
+  - **CAM:** each job's `usage` carries `cost` (`inr`, `llm_inr`, `ocr_inr`, `fields_inr`),
+    `reasoning_tokens` and `cache_hit_pct` per stage; `cam_llm_call` and `cam_draft_usage`
+    log the rupees.
+  - **Chitti:** the closing chunk and `agent_turn` carry `inr` and `reasoning_tokens`. The
+    date, the asker and the reply language moved to the end of the instructions, so the
+    long head of the prompt is the same for every user and day and Sarvam bills it at the
+    cached rate (2.5% of the input price on sarvam-105b), not only within one person's chat.
+  - **DocRAG OCR:** only the pages with no text go to Sarvam, cut into jobs of at most 20
+    pages (parse's limit), mapped back to their page numbers. A 40-page ITR with two scanned
+    pages was billed 40 pages; now 2. It calls `/doc-ai/v1/job/parse` (digitise renamed,
+    same price; the old path still answers). A page Sarvam reads and finds empty (the last
+    page of a bureau report) is cached as blank instead of re-sent on every read (OUR_SIDE P2:
+    95 pages billed for nothing on 27 Oct).
+  - **PULSE mail notes:** `mail_llm_call` logs tokens and rupees per Sarvam note.
+  - **Chitti reasoning, measured (cipher-test, 24 Dec, the 10 desk questions):** with
+    sarvam-105b's default reasoning, ₹1.44 in all, 85% of output tokens are reasoning, first
+    words in 8–18 s. With `CHITTI_AGENT_REASONING_EFFORT=none` (now sent as `null`, the
+    only form Sarvam accepts; the string "none" is refused with 400): ₹0.39 and 0.3–1.7 s,
+    but one answer of ten was wrong (a colleague's book mixed with a look-alike company)
+    and two invented who holds the ball. The default stays as it is; `none` is there to try.
+- **KYC fields with Sarvam's confidence, and a PAN the documents disagree on.** DocRAG's
+  new `POST /v1/fields` (kind `kyc`, mode `basic` or `advanced`) runs Sarvam Doc AI Extract
+  on an identity document: PAN, name, father's name, date of birth, GSTIN, CIN, the last four
+  Aadhaar digits (the full number is never asked for), each with a confidence and the page it
+  came from; cached per tenant, file, schema version and mode. The CAM sends short documents
+  that read like an identity document to it and adds the fields, with confidence, to that
+  document's text; a failed read is a warning on the document. A new check names a PAN
+  that the CAM writes in the form one document gives when a form one character away is
+  printed more often (Pulze: one card's text layer read KWOPS2099A; the CIBIL report, the
+  net-worth form, the ITRs and Sarvam Extract on the card, at 0.977, read KWDPS2099A).
+  Operator steps: none required. `WORKFLOWS_CAM_KYC_FIELDS=false` (Helm
+  `api.cam.kycFields`) turns the Extract reads off; `SARVAM_PRICES` (JSON, e.g.
+  `{"sarvam-105b":[15,5,60],"doc_ai:parse":0.5}`) overrides a price when Sarvam changes
+  one — set it on workflows, Chitti, DocRAG and PULSE when the sarvam-105b introductory
+  price ends after 2026. `DOCRAG_SARVAM_DOCAI_DIGITISE_PATH` still overrides the OCR path;
+  `DOCRAG_SARVAM_DOCAI_MAX_PAGES` (20) and `DOCRAG_SARVAM_DOCAI_EXTRACT_PATH` are new. The
+  AI host needs DocRAG rebuilt for any of the DocRAG part.
+
+- **Chitti: an agent on Sarvam that knows who is handling what.** Ask "what is Bhavana
+  handling?", "we gave money to Zeon, what's happening there?", "what's stuck?", "what
+  happened today?" — in any language — and Chitti answers in seconds from the Register.
+  The old chat ran seven model stages to plan a query and, on the AI host, answered none
+  of the five questions it got in 90 days (each stopped after 8–42 s on a model output
+  that failed validation). The agent gives one Sarvam model (sarvam-105b; ~0.3 s to pick
+  a tool) six read-only tools and lets it choose: a company's whole status, a person's
+  workload, the desk (pipeline, stuck lines, workload, loans, early warnings, covenants
+  due, overdue follow-ups), full-text search of notes and remarks, the Activity Log
+  (Admins), and a name lookup. Reads run in parallel AS the signed-in caller (the
+  gateway's context re-bound per GET), so the Register's RBAC decides what is seen and
+  hidden sections are named. The answer streams; the widget now renders its markdown
+  (as React elements — still escaped) and shows the reads it used and a read-down table
+  of the person's lines or the stuck lines. If Sarvam fails after the reads, the user gets
+  the facts plainly with the reason; if before, the reason (credit exhausted, key refused,
+  timeout). Reads are cached 60 s per caller and permissions, so a follow-up is instant.
+  - New Register routes (GET, delegated caller required): `/v1/assistant/company`
+    (Company 360 + the loan book, tranches, days in stage, pending approvals, recent
+    activity for Admins; a short or misspelt name resolves by trigram, two close matches
+    answer `ambiguous`), `/v1/assistant/person` (every name the roster knows the person
+    by — handle, full name, e-mail, first name when unique — plus their active
+    assignments via Access; the raw names matched are returned), `/v1/assistant/portfolio`,
+    `/v1/assistant/notes` (Postgres `websearch_to_tsquery` + `ts_rank_cd` + `ts_headline`,
+    falling back to a contains match and saying so), `/v1/assistant/activity` (Admin) and
+    `/v1/assistant/find`. With servicing off (`REGISTER_LMS_ENABLED=false`, the default)
+    the loan book says `servicing: off` and the answer says repayments are not tracked in
+    PRISM yet — never "no repayments".
+  - Operator: Chitti `CHITTI_AGENT_ENABLED=true`, `CHITTI_AGENT_API_KEY` (Compose falls
+    back to `SARVAM_API_KEY`), optional `CHITTI_AGENT_MODEL` (default `sarvam-105b`;
+    `glm5.3` needs `CHITTI_AGENT_BASE_URL=https://api.sarvam.ai/v2` and
+    `CHITTI_AGENT_REASONING_EFFORT=low`). The agent also needs `CHITTI_REGISTER_API_KEY`
+    and `CHITTI_INTERNAL_SIGNING_SECRET` and refuses to start without them. Single host
+    (`docker-compose.chitti-grader.yml`): set `CHITTI_AGENT_ENABLED=true` and
+    `CHITTI_LOCAL_CHAT_URL=http://chitti:8000` in `.env` to open the widget's door (never
+    `GATEWAY_CHITTI_URL` on a single host: `prism-deploy.sh` reads it as a split box and
+    loads `docker-compose.services.yml` instead); rebuild
+    `register`, `chitti`, `gateway`, `ui`. AI host: deploy the Register (services host)
+    first, then set the two agent values in `.env.chitti` and rebuild `chitti`. Helm:
+    `chitti.agent.enabled` (off by default) with the key in `credentials.existingSecret`.
+    Nothing to migrate.
+  - From the first test on cipher-test (ten desk questions as the demo Admin):
+    - the last step keeps the tools declared and sets `tool_choice: none`, because Sarvam
+      refuses (400) tool messages in a call with no tools. That had turned a
+      three-read answer into a facts dump.
+    - `CHITTI_AGENT_MAX_TOKENS` now defaults to 8192, because sarvam-105b's reasoning
+      counts against it and a 135-line "what's stuck" answer was cut off.
+    - Long lists are summarised: a count, then the ten that matter, then "and N more".
+    - A misspelt colleague ("Bhavna") is found by spelling similarity.
+    - A company matched only inside a word (Bhavnagar) answers `looks_like_person`
+      instead of describing the wrong company.
+    - A notes search for a short name that fits several companies ("Zeon") searches
+      them all and names each hit's company.
+    - The desk workload folds every spelling onto the roster name and says what it
+      counts (product lines, not deals or leads). A person's answer gives the same
+      `product_lines` count, so the two agree.
 
 - **Documents: View opens the file in place (release 411).** In a company's Data Register,
   **View** (and a click on a file's name) used to download the file. It now opens a viewer

@@ -121,7 +121,8 @@ async def analyse_file(data: bytes, filename: str | None) -> dict[str, Any]:
 
     from app.repositories import naming
 
-    return await asyncio.to_thread(fingerprint.analyse, data, filename, nameless=naming.says_nothing(filename))
+    return await asyncio.to_thread(fingerprint.analyse, data, filename,
+                                   nameless=naming.says_nothing(filename))
 
 
 def _object_key(
@@ -137,7 +138,8 @@ _SECTION_TITLES = {"kyc": "Company KYC & Corporate Documents", "prom": "Promoter
                    "ops": "Business & Operations", "fin": "Financial Statements & Tax",
                    "bank": "Banking & Existing Borrowings", "proj": "Projects, Assets & Security",
                    "deal": "Funding Requests & Transactions", "work": "Analyst Workings",
-                   "cam": "Credit Appraisal & Approvals", "sanc_disb": "Sanctions, Agreements & Disbursements",
+                   "cam": "Credit Appraisal & Approvals",
+                   "sanc_disb": "Sanctions, Agreements & Disbursements",
                    "monitor": "Monitoring & Collections", "corr": "General Correspondence & Clarifications",
                    "meet": "Meetings & Meeting Records"}
 

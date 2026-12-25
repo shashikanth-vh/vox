@@ -8,6 +8,13 @@
 #
 # Needs in .env: CHITTI_GATEWAY_KEY (openssl rand -hex 32). The Bedrock key defaults to
 # the CAM's (WORKFLOWS_CAM_LLM_API_KEY); set CHITTI_LLM_API_KEY to use another.
+#
+# Chat (optional): CHITTI_AGENT_ENABLED=true turns on Chitti's agent — answers on Sarvam
+# (SARVAM_API_KEY), reading the local Register's /v1/assistant/* routes as the signed-in
+# caller. Open the gateway's /chitti door to it with CHITTI_LOCAL_CHAT_URL=http://chitti:8000
+# — NOT GATEWAY_CHITTI_URL: prism-deploy.sh reads that name in .env as "this box is split
+# from a Chitti VM" and would swap this overlay for docker-compose.services.yml.
+# The seven-stage pipeline stays off either way.
 # A split deployment does not use this file: its Chitti host serves /v1/risk-grade.
 services:
   chitti:
@@ -16,6 +23,8 @@ services:
       dockerfile: services/chitti/Dockerfile
     image: prism-chitti-grader:${PRISM_TAG:-local}
     environment:
+      # Sarvam price overrides (JSON) for the cost meter; blank = the built-in list.
+      SARVAM_PRICES: "${SARVAM_PRICES:-}"
       CHITTI_ENVIRONMENT: production
       CHITTI_API_KEYS: "${CHITTI_GATEWAY_KEY:?Set CHITTI_GATEWAY_KEY}"
       CHITTI_PIPELINE_ENABLED: "false"
@@ -26,6 +35,20 @@ services:
       CHITTI_RISK_GRADE_MODEL: "${CHITTI_RISK_GRADE_MODEL:-zai.glm-5}"
       CHITTI_DOCRAG_URL: "http://docrag:8000"
       CHITTI_DOCRAG_API_KEY: "${DOCRAG_FRONT_KEY:-compose-docrag-front}"
+      CHITTI_AGENT_ENABLED: "${CHITTI_AGENT_ENABLED:-false}"
+      CHITTI_AGENT_API_KEY: "${CHITTI_AGENT_API_KEY:-${SARVAM_API_KEY:-}}"
+      CHITTI_AGENT_BASE_URL: "${CHITTI_AGENT_BASE_URL:-https://api.sarvam.ai/v1}"
+      CHITTI_AGENT_MODEL: "${CHITTI_AGENT_MODEL:-sarvam-105b}"
+      CHITTI_AGENT_REASONING_EFFORT: "${CHITTI_AGENT_REASONING_EFFORT:-}"
+      CHITTI_AGENT_HARD_REASONING_EFFORT: "${CHITTI_AGENT_HARD_REASONING_EFFORT:-}"
+      CHITTI_AGENT_AUTO_FOLLOW: "${CHITTI_AGENT_AUTO_FOLLOW:-true}"
+      CHITTI_AGENT_GROUNDING: "${CHITTI_AGENT_GROUNDING:-true}"
+      CHITTI_REGISTER_BASE_URL: "http://register:8000"
+      CHITTI_REGISTER_API_KEY: "${SVC_CHITTI_KEY:-compose-svc-chitti}"
+      CHITTI_REGISTER_TENANT: "EVAM"
+      CHITTI_INTERNAL_SIGNING_SECRET: "${INTERNAL_SIGNING_SECRET:-compose-internal-signing-secret}"
+      CHITTI_INTERNAL_SIGNING_ALGORITHM: "HS256"
+      CHITTI_REQUIRE_DELEGATION: "true"
     restart: unless-stopped
     read_only: true
     cap_drop: ["ALL"]
@@ -39,6 +62,12 @@ services:
       timeout: 5s
       retries: 10
       start_period: 20s
+
+  # The gateway's /chitti door (chat) — empty URL keeps it closed, as before.
+  gateway:
+    environment:
+      GATEWAY_CHITTI_URL: "${CHITTI_LOCAL_CHAT_URL:-}"
+      GATEWAY_CHITTI_API_KEY: "${CHITTI_GATEWAY_KEY:?Set CHITTI_GATEWAY_KEY}"
 
   orchestrator:
     environment:

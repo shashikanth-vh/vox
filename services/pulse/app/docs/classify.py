@@ -193,7 +193,8 @@ ROWS: dict[str, list[tuple[str, str]]] = {
             ("capprove", r"approvals?|committee|\bic\b|minutes"),
             ("camdoc", r"\bcam\b|credit appraisal|credit memo|credit note")],
     "sanc_disb": [("disb", r"disburs|drawdown|draw ?down|\butr\b|transfer advice|release"),
-                  ("cpcs", r"conditions? (precedent|subsequent)|\bcps?\b|\bcs\b|compliance|pre.?disbursement"),
+                  ("cpcs", r"conditions? (precedent|subsequent)|\bcps?\b|\bcs\b|compliance|"
+                           r"pre.?disbursement"),
                   ("agmt", r"agreement|deed|executed|signed|hypothecation|guarantee|\bnach\b|\bpdc\b"),
                   ("fsanc", r"sanction")],
     "monitor": [("stock", r"stock|inventory|drawing power|\bdp\b|\bqis\b|\bmsod\b"),

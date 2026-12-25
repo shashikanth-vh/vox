@@ -43,7 +43,14 @@ from app.cam_pipeline import (
     parse_master_prompt,
 )
 from app.cam_run import OutOfCredit, RunStopped, RunStore, refusal
-from app.cam_telemetry import UsageMeter, metered, record_document, record_llm_call, stage
+from app.cam_telemetry import (
+    UsageMeter,
+    metered,
+    record_document,
+    record_fields,
+    record_llm_call,
+    stage,
+)
 from app.cam_telemetry import log as _tlog
 from app.docx_out import markdown_into_template, markdown_to_docx
 
@@ -197,6 +204,19 @@ _DEAL_FIELDS = ("deal_no", "product_type", "lens", "stage", "rm", "analyst", "so
 
 _SCANNED_PDF = "the PDF has no text layer (a scan)"
 _SCANNED_IMAGE = "the image produced no text"
+
+# An identity document, judged by what it says (the CAM reads files by id, and a scan has
+# no telling name) or by its name inside a zip.
+_KYC_TEXT = re.compile(r"Permanent\s+Account\s+Number|INCOME\s+TAX\s+DEPARTMENT|\bAadhaa?r\b|"
+                       r"Unique\s+Identification|Republic\s+of\s+India.{0,80}Passport|"
+                       r"\bPASSPORT\b|Election\s+Commission|Driving\s+Licen[cs]e|"
+                       r"Certificate\s+of\s+(?:Registration|Incorporation)|\bGSTIN\b.{0,200}"
+                       r"Registration\s+Certificate", re.I | re.S)
+_KYC_NAME = re.compile(r"\bpan\b|aadhaa?r|passport|voter|driving|\bkyc\b|\bgst\s*cert|"
+                       r"incorporation|\bcoi\b", re.I)
+_KYC_LABELS = {"document_type": "Document", "name": "Name", "father_name": "Father's name",
+               "date_of_birth": "Date of birth / incorporation", "pan": "PAN",
+               "gstin": "GSTIN", "cin": "CIN", "aadhaar_last4": "Aadhaar (last four digits)"}
 _PDF_ATTACH_MAX_BYTES = 10 * 1024 * 1024   # Anthropic's request cap is 32MB total
 _PDF_ATTACH_MAX_DOCS = 4                   # …and ~100 pages across attached PDFs
 
@@ -958,6 +978,51 @@ def mount_cam(app: Any, settings: Any, *, denied: Any, verified_email: Any,
         return text, reason, {"via": "basic",
                               "note": f"DocRAG unavailable ({failure}); basic extraction used"}
 
+    async def _kyc_fields(request: Request, doc_id: str, member: str | None, blob: bytes,
+                          ctype: str, text: str, info: dict[str, Any]) -> str:
+        """For an identity document, Sarvam Extract's read of its fields, each with
+        Sarvam's confidence, as a block to add to the document's text — or "".
+
+        OCR text carries no confidence, and one PAN card's text layer read KWOPS2099A for
+        KWDPS2099A. The card's own Extract read (0.977) gives the writer, and the
+        cross-document PAN check, a second, scored reading. A failed read is noted on the
+        document, never silent."""
+        if not docrag_url or not getattr(settings, "cam_kyc_fields", True):
+            return ""
+        suffix = _docrag_suffix(ctype, blob)
+        if suffix not in (".pdf", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp"):
+            return ""
+        if int(info.get("pages") or 1) > 2 or not (
+                _KYC_TEXT.search(text[:4000]) or _KYC_NAME.search(member or "")):
+            return ""
+        import httpx
+        http = getattr(request.app.state, "docrag_http", None) or request.app.state.http
+        try:
+            r = await http.post(
+                f"{docrag_url}/v1/fields", files={"file": (f"{doc_id}{suffix}", blob)},
+                data={"kind": "kyc"},
+                headers={"X-API-Key": settings.docrag_api_key,
+                         "X-Tenant": request.headers.get("X-Tenant", settings.register_tenant)},
+                timeout=float(getattr(settings, "docrag_timeout_s", 600.0)))
+            failure = None if r.status_code < 300 else f"HTTP {r.status_code}"
+        except httpx.HTTPError as exc:
+            r, failure = None, type(exc).__name__
+        if r is None or failure is not None:
+            info.setdefault("warnings", []).append(
+                f"identity fields not read by Sarvam Extract ({failure})")
+            return ""
+        body = r.json() or {}
+        record_fields(doc_id=doc_id, telemetry=body.get("telemetry"))
+        notes = body.get("annotations") or {}
+        lines = [f"- {_KYC_LABELS.get(k, k)}: {v} (confidence {float((notes.get(k) or {}).get('confidence') or 0):.2f})"
+                 for k, v in (body.get("fields") or {}).items()
+                 if v not in (None, "") and k in _KYC_LABELS]
+        if not lines:
+            return ""
+        info["kyc_fields"] = {k: v for k, v in (body.get("fields") or {}).items() if v}
+        return ("\n\n[Identity fields as read by Sarvam Extract from this document, with "
+                "Sarvam's confidence (0 to 1)]\n" + "\n".join(lines))
+
     async def _read_docs(request: Request, caller: Any, who: str,
                          doc_ids: list[str]) -> list[dict[str, Any]]:
         """Fetch + extract several documents CONCURRENTLY (bounded), in input order.
@@ -975,6 +1040,8 @@ def mount_cam(app: Any, settings: Any, *, denied: Any, verified_email: Any,
                        ctype: str) -> dict[str, Any]:
             async with gate:
                 text, reason, info = await _extract(request, doc_id, blob, ctype)
+                if text.strip():
+                    text += await _kyc_fields(request, doc_id, member, blob, ctype, text, info)
             info["figures"] = record_document(
                 doc_id=key, fmt=doc_format(ctype, blob), via=info.get("via", "basic"),
                 ok=bool(text.strip()), telemetry=info.get("telemetry"), reason=reason or "")
@@ -1565,7 +1632,8 @@ def mount_cam(app: Any, settings: Any, *, denied: Any, verified_email: Any,
                         **({"timeline": str(x.get("timeline")).strip()[:200]}
                            if x.get("timeline") else {})})
         # The NUMERIC terms — validated field by field, null for anything unstated.
-        raw_terms = data.get("terms") if isinstance(data.get("terms"), dict) else {}
+        terms_in = data.get("terms")
+        raw_terms: dict[str, Any] = terms_in if isinstance(terms_in, dict) else {}
         terms: dict[str, Any] = {}
 
         def _num(key: str, lo: float, hi: float) -> None:
@@ -1980,12 +2048,15 @@ def mount_cam(app: Any, settings: Any, *, denied: Any, verified_email: Any,
         u = job["usage"]
         _tlog.info(
             "cam_draft_usage job=%s status=%s engine=%s llm_calls=%d failed=%d "
-            "input_tokens=%d cached_tokens=%d output_tokens=%d resumed_steps=%d "
+            "input_tokens=%d cached_tokens=%d output_tokens=%d reasoning_tokens=%d "
+            "inr=%.2f llm_inr=%.2f ocr_inr=%.2f resumed_steps=%d "
             "documents_read=%d skipped=%d "
             "sarvam_jobs=%d sarvam_pages=%d ocr_pages=%d seconds=%.0f",
             job["job_id"], job.get("status"), job.get("engine") or engine.name,
             u["llm"]["calls"], u["llm"]["failed"], u["llm"]["input_tokens"],
             u["llm"]["cached_tokens"], u["llm"]["output_tokens"],
+            u["llm"]["reasoning_tokens"], u["cost"]["inr"], u["cost"]["llm_inr"],
+            u["cost"]["ocr_inr"],
             int(job.get("resumed") or 0), u["documents"]["read"], u["documents"]["skipped"],
             u["documents"]["sarvam_jobs"], u["documents"]["sarvam_pages_submitted"],
             u["documents"]["ocr_pages"], (job.get("finished") or _t.time()) - job["started"],
@@ -2129,7 +2200,12 @@ def mount_cam(app: Any, settings: Any, *, denied: Any, verified_email: Any,
                     repair_effort=((getattr(settings, "cam_repair_reasoning_effort", "")
                                     or None)
                                    if "reasoning_effort" in getattr(engine, "extra_body", {})
-                                   else None))
+                                   else None),
+                    section_effort=((getattr(settings, "cam_section_reasoning_effort", "")
+                                     or None)
+                                    if "reasoning_effort" in getattr(engine, "extra_body", {})
+                                    else None),
+                    escalate=bool(getattr(settings, "cam_escalate_reasoning", True)))
                 draft, workpaper, calls = result.draft_md, result.workpaper_md, result.calls
                 undrafted = result.undrafted
                 # What the drafter could not read of a document joins that document's row.

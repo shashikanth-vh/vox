@@ -562,19 +562,19 @@ def _stub_next_date(low: str, capture_ts: str) -> tuple:
         return (base + _dt.timedelta(days=days)).date().isoformat(), 0.6
     # "14th September [at 11.30]", "September 14th", "14th of September 2026" —
     # a stated month without a year resolves to its NEXT occurrence, never a past one.
-    _MN = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    _mn = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
            "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12}
     day = mon = yr = None
     m = re.search(r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?"
                   r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
                   r"(?:\s*,?\s*(\d{4}))?\b", low)
     if m:
-        day, mon, yr = int(m.group(1)), _MN[m.group(2)], m.group(3)
+        day, mon, yr = int(m.group(1)), _mn[m.group(2)], m.group(3)
     else:
         m = re.search(r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
                       r"\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s*,?\s*(\d{4}))?\b", low)
         if m:
-            day, mon, yr = int(m.group(2)), _MN[m.group(1)], m.group(3)
+            day, mon, yr = int(m.group(2)), _mn[m.group(1)], m.group(3)
     if day and mon:
         try:
             d = _dt.date(int(yr) if yr else base.year, mon, day)

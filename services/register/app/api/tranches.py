@@ -45,8 +45,8 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.authz.engine import service_ctx
-from app.core.config import get_settings
 from app.core.clock import tenant_today
+from app.core.config import get_settings
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, ValidationAppError
 from app.core.logging import request_id_ctx
 from app.core.router import api_router
@@ -531,10 +531,10 @@ async def pending_bookings(ctx: RequestContext = Depends(get_context)) -> dict[s
                 names[str(e.id)] = e.legal_name or e.display_name or ""
     items = []
     for r in rows:
-        ln = lines.get(r.lending_id)
-        eid = str(ln.entity_id) if ln and ln.entity_id else None
+        tracker = lines.get(r.lending_id)
+        eid = str(tracker.entity_id) if tracker and tracker.entity_id else None
         items.append({**_serialize(r),
-                      "stage": ln.stage if ln else None,
+                      "stage": tracker.stage if tracker else None,
                       "entity_id": eid,
                       "borrower": names.get(eid or "", None)})
     return {"items": items, "count": len(items)}

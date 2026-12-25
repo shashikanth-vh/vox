@@ -233,7 +233,8 @@ async def test_deal_product_flags_follow_the_tracker_lines(client: AsyncClient):
 # ---- second batch: B07, B10, B14, B27, B36/B37, B41, B47 -------------------
 async def test_lead_lookup_reports_a_live_deal(client: AsyncClient):
     eid = await _entity(client, "Worked Co", "WORKEDCO")
-    d = await client.post("/v1/deals", headers=ADMIN, json={"entity_id": eid, "stage": "In Pipeline", "rm": "Shubh Dave"})
+    d = await client.post("/v1/deals", headers=ADMIN,
+                          json={"entity_id": eid, "stage": "In Pipeline", "rm": "Shubh Dave"})
     assert d.status_code == 201, d.text
     r = await client.get("/v1/lead-lookup", params={"name": "worked co"}, headers=ADMIN)
     c = r.json()["clients"][0]
@@ -241,7 +242,8 @@ async def test_lead_lookup_reports_a_live_deal(client: AsyncClient):
     ln = await client.post("/v1/lending", headers=ADMIN,
                            json={"entity_id": eid, "deal_id": d.json()["id"], "stage": "Data Awaited"})
     assert ln.status_code == 201, ln.text
-    c = (await client.get("/v1/lead-lookup", params={"name": "worked co"}, headers=ADMIN)).json()["clients"][0]
+    c = (await client.get("/v1/lead-lookup", params={"name": "worked co"},
+                          headers=ADMIN)).json()["clients"][0]
     assert c["live_deal"] is True and c["deal_no"] == d.json()["deal_no"] and c["deal_rm"] == "Shubh Dave"
 
 
@@ -262,23 +264,29 @@ async def test_a_stage_move_from_the_grid_is_written_to_the_history(client: Asyn
 
 async def test_a_lender_row_links_to_the_fi_master_by_name(client: AsyncClient):
     cp = await client.post("/v1/counterparties", headers=ADMIN,
-                           json={"name": "Mas Financial Services", "short_name": "MAS", "counterparty_type": "NBFC"})
+                           json={"name": "Mas Financial Services", "short_name": "MAS",
+                                 "counterparty_type": "NBFC"})
     assert cp.status_code == 201, cp.text
     eid = await _entity(client, "Linked Lender Co")
-    syn = await client.post("/v1/syndication", headers=ADMIN, json={"entity_id": eid, "status": "Deal Sourced"})
+    syn = await client.post("/v1/syndication", headers=ADMIN,
+                            json={"entity_id": eid, "status": "Deal Sourced"})
     sid = syn.json()["id"]
-    a = await client.post(f"/v1/syndication/{sid}/lenders", headers=ADMIN, json={"lender_name": "mas financial services", "status": "Identified"})
+    a = await client.post(f"/v1/syndication/{sid}/lenders", headers=ADMIN,
+                          json={"lender_name": "mas financial services", "status": "Identified"})
     assert a.status_code == 201, a.text
     assert a.json()["counterparty_id"] == cp.json()["id"]
-    b = await client.post(f"/v1/syndication/{sid}/lenders", headers=ADMIN, json={"lender_name": "MAS", "status": "Identified"})
+    b = await client.post(f"/v1/syndication/{sid}/lenders", headers=ADMIN,
+                          json={"lender_name": "MAS", "status": "Identified"})
     assert b.json()["counterparty_id"] == cp.json()["id"]
-    c = await client.post(f"/v1/syndication/{sid}/lenders", headers=ADMIN, json={"lender_name": "Unknown Finance", "status": "Identified"})
+    c = await client.post(f"/v1/syndication/{sid}/lenders", headers=ADMIN,
+                          json={"lender_name": "Unknown Finance", "status": "Identified"})
     assert c.json()["counterparty_id"] is None
 
 
 async def test_sorted_lists_ignore_case(client: AsyncClient):
     for nm, code in (("adani Green", "ADANIG"), ("Bharat Solar", "BHARAT"), ("Zydus Power", "ZYDUS")):
-        assert (await client.post("/v1/leads", headers=ADMIN, json={"company": nm, "entity_id": await _entity(client, nm, code)})).status_code == 201
+        assert (await client.post("/v1/leads", headers=ADMIN, json={
+            "company": nm, "entity_id": await _entity(client, nm, code)})).status_code == 201
     r = await client.get("/v1/leads", params={"order_by": "company", "order_dir": "asc"}, headers=ADMIN)
     assert [x["company"] for x in _items(r.json())] == ["adani Green", "Bharat Solar", "Zydus Power"]
 
@@ -286,12 +294,15 @@ async def test_sorted_lists_ignore_case(client: AsyncClient):
 async def test_activity_pages_by_offset_and_the_stats_count_the_whole_trail(client: AsyncClient):
     eid = await _entity(client, "Busy Co")
     for i in range(6):
-        assert (await client.post("/v1/leads", headers=ADMIN, json={"company": f"Busy Co {i}", "entity_id": eid})).status_code == 201
-    p1 = await client.get("/v1/activity", params={"limit": 4, "offset": 0, "with_total": "true"}, headers=ADMIN)
+        assert (await client.post("/v1/leads", headers=ADMIN,
+                                  json={"company": f"Busy Co {i}", "entity_id": eid})).status_code == 201
+    p1 = await client.get("/v1/activity", params={"limit": 4, "offset": 0, "with_total": "true"},
+                          headers=ADMIN)
     assert p1.status_code == 200, p1.text
     body = p1.json()
     assert len(body["items"]) == 4 and body["total"] >= 7 and body["offset"] == 0
-    p2 = await client.get("/v1/activity", params={"limit": 4, "offset": 4, "with_total": "true"}, headers=ADMIN)
+    p2 = await client.get("/v1/activity", params={"limit": 4, "offset": 4, "with_total": "true"},
+                          headers=ADMIN)
     assert {x["id"] for x in p2.json()["items"]}.isdisjoint({x["id"] for x in body["items"]})
     only = await client.get("/v1/activity", params={"area": "Leads", "with_total": "true"}, headers=ADMIN)
     assert only.json()["total"] >= 6 and all(x["area"] == "Leads" for x in only.json()["items"])
@@ -308,7 +319,8 @@ async def test_activity_pages_by_offset_and_the_stats_count_the_whole_trail(clie
 
 
 async def test_a_prospect_is_linked_when_its_company_gets_a_lead(client: AsyncClient):
-    p = await client.post("/v1/prospects", headers=ADMIN, json={"name": "Ecosoch Solar Pvt Ltd", "verticals": ["Solar"]})
+    p = await client.post("/v1/prospects", headers=ADMIN,
+                          json={"name": "Ecosoch Solar Pvt Ltd", "verticals": ["Solar"]})
     assert p.status_code == 201, p.text
     assert p.json()["status"] == "uncontacted"
     lead = await client.post("/v1/leads", headers=ADMIN, json={"company": "EcoSoch Solar"})
@@ -323,11 +335,13 @@ async def test_a_prospect_is_linked_when_its_company_gets_a_lead(client: AsyncCl
 
 async def test_an_auto_approved_conversion_carries_no_approver_suffix(client: AsyncClient):
     eid = await _entity(client, "Auto Co")
-    lead = await client.post("/v1/leads", headers=ADMIN, json={"company": "Auto Co", "entity_id": eid, "temperature": "Hot", "status": "Active"})
+    lead = await client.post("/v1/leads", headers=ADMIN, json={
+        "company": "Auto Co", "entity_id": eid, "temperature": "Hot", "status": "Active"})
     r = await client.post(f"/v1/leads/{lead.json()['id']}/convert", headers=ADMIN,
                           json={"is_lending": True, "product_type": "Term Loan", "amount_cr": 5,
                                 "note": "Pushed from the grid", "approved_by": "auto-approval@policy"})
     assert r.status_code == 200, r.text
     deal = (await client.get(f"/v1/deals/{r.json()['deal_id']}", headers=ADMIN)).json()
     assert deal["remarks"] == "Pushed from the grid"
-    assert "approved by" not in ((await client.get(f"/v1/leads/{lead.json()['id']}", headers=ADMIN)).json()["conv"] or "")
+    assert "approved by" not in ((await client.get(f"/v1/leads/{lead.json()['id']}",
+                                                   headers=ADMIN)).json()["conv"] or "")

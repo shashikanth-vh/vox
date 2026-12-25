@@ -23,11 +23,13 @@ def _c(v, conf="high"):
 
 
 def test_the_model_report_is_rebuilt_from_the_earliest_edit():
-    approved = {"lending": {"requirement_quantum_cr": _c(5, "n/a"), "existing_bankers": _c("Kotak Mahindra Bank")}}
+    approved = {"lending": {"requirement_quantum_cr": _c(5, "n/a"),
+                            "existing_bankers": _c("Kotak Mahindra Bank")}}
     edits = [
         {"field_path": "lending.requirement_quantum_cr", "old_value": _c(25, "high"), "new_value": _c(10)},
         {"field_path": "lending.requirement_quantum_cr", "old_value": _c(10), "new_value": _c(5, "n/a")},
-        {"field_path": "lending.existing_bankers", "old_value": _c("Kotak Bank", "medium"), "new_value": _c("Kotak Mahindra Bank")},
+        {"field_path": "lending.existing_bankers", "old_value": _c("Kotak Bank", "medium"),
+         "new_value": _c("Kotak Mahindra Bank")},
         {"field_path": "links.entity_id", "old_value": None, "new_value": "x"},
     ]
     m = vox_learn.model_report(_row("a", approved, edits))
@@ -41,11 +43,14 @@ def test_the_scorecard_counts_missed_invented_wrong_and_right():
     rows = [
         _row("a", {"lending": {"requirement_quantum_cr": _c(5), "existing_bankers": _c("SBI"),
                                "project_location": _c("Karnataka")}},
-             [{"field_path": "lending.requirement_quantum_cr", "old_value": _c(25, "high"), "new_value": _c(5)},
-              {"field_path": "lending.existing_bankers", "old_value": _c(None, "n/a"), "new_value": _c("SBI")}]),
+             [{"field_path": "lending.requirement_quantum_cr", "old_value": _c(25, "high"),
+               "new_value": _c(5)},
+              {"field_path": "lending.existing_bankers", "old_value": _c(None, "n/a"),
+               "new_value": _c("SBI")}]),
         _row("b", {"lending": {"requirement_quantum_cr": _c(8), "existing_bankers": _c(None, "n/a"),
                                "project_location": _c("Tamil Nadu")}},
-             [{"field_path": "lending.existing_bankers", "old_value": _c("Nowhere Bank", "medium"), "new_value": _c(None, "n/a")}],
+             [{"field_path": "lending.existing_bankers", "old_value": _c("Nowhere Bank", "medium"),
+               "new_value": _c(None, "n/a")}],
              engine="regional"),
         _row("c", {"lending": {"requirement_quantum_cr": _c(3), "existing_bankers": _c("HDFC Bank"),
                                "project_location": _c(None, "n/a")}}),
@@ -68,7 +73,8 @@ def test_corrections_become_ranked_alias_proposals():
     rows = [
         _row("a", {"syndication": {"probable_lenders": _c("Axis Bank, Kotak Mahindra Bank")}},
              [{"field_path": "syndication.probable_lenders",
-               "old_value": _c("Access Bank, Kotak Menindra Bank"), "new_value": _c("Axis Bank, Kotak Mahindra Bank")}],
+               "old_value": _c("Access Bank, Kotak Menindra Bank"),
+               "new_value": _c("Axis Bank, Kotak Mahindra Bank")}],
              raw="we spoke to Access Bank and Egypt Burla Finance about it",
              fixed="we spoke to Axis Bank and Aditya Birla Finance about it"),
         _row("b", {"syndication": {"probable_lenders": _c("Aditya Birla Finance")}},
@@ -90,7 +96,8 @@ def test_corrections_become_ranked_alias_proposals():
 def test_the_cli_runs_on_an_export_file(tmp_path, capsys):
     p = tmp_path / "x.jsonl"
     rows = [_row("a", {"lending": {"requirement_quantum_cr": _c(5)}},
-                 [{"field_path": "lending.requirement_quantum_cr", "old_value": _c(2, "medium"), "new_value": _c(5)}])]
+                 [{"field_path": "lending.requirement_quantum_cr", "old_value": _c(2, "medium"),
+                   "new_value": _c(5)}])]
     p.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
     assert vox_learn.main(["scorecard", str(p)]) == 0
     out = capsys.readouterr().out
@@ -102,12 +109,16 @@ def test_the_cli_runs_on_an_export_file(tmp_path, capsys):
 def test_swapped_names_and_ordinary_words_are_not_proposed_blind():
     rows = [
         _row("a", {"syndication": {"probable_lenders": _c("Godrej Capital")}},
-             [{"field_path": "syndication.probable_lenders", "old_value": _c("Aditya Birla Capital"), "new_value": _c("Godrej Capital")},
+             [{"field_path": "syndication.probable_lenders", "old_value": _c("Aditya Birla Capital"),
+               "new_value": _c("Godrej Capital")},
               {"field_path": "syndication.lender_updates",
-               "old_value": {"value": [{"lender": "Godrej Capital", "kind": "chase", "note": ""}], "confidence": "high"},
-               "new_value": {"value": [{"lender": "Aditya Birla Capital", "kind": "chase", "note": ""}], "confidence": "high"}}],
+               "old_value": {"value": [{"lender": "Godrej Capital", "kind": "chase", "note": ""}],
+                             "confidence": "high"},
+               "new_value": {"value": [{"lender": "Aditya Birla Capital", "kind": "chase", "note": ""}],
+                             "confidence": "high"}}],
              raw="the Greenfield team and Kenra Bank", fixed="the Greenpill team and Canara Bank"),
-        _row("b", {}, [], raw="met Greenfield again with Kenra Bank", fixed="met Greenpill again with Canara Bank"),
+        _row("b", {}, [], raw="met Greenfield again with Kenra Bank",
+             fixed="met Greenpill again with Canara Bank"),
     ]
     m = vox_learn.mine(rows, min_count=1)
     heard = {p["heard"]: p for p in m["proposals"]}
@@ -118,8 +129,10 @@ def test_swapped_names_and_ordinary_words_are_not_proposed_blind():
 
 def test_cases_show_the_transcript_behind_a_missed_field():
     rows = [_row("a", {"lending": {"requirement_quantum_cr": _c(2)}},
-                 [{"field_path": "lending.requirement_quantum_cr", "old_value": _c(None, "n/a"), "new_value": _c(2)}],
-                 raw="They need a two crore working capital loan. Revenue is eighty five crore. Weather was fine.")]
+                 [{"field_path": "lending.requirement_quantum_cr", "old_value": _c(None, "n/a"),
+                   "new_value": _c(2)}],
+                 raw="They need a two crore working capital loan. "
+                     "Revenue is eighty five crore. Weather was fine.")]
     cs = vox_learn.cases(rows, "lending.requirement_quantum_cr", "missed")
     assert len(cs) == 1 and cs[0]["kind"] == "missed" and cs[0]["approved"] == 2
     assert any("two crore" in h for h in cs[0]["transcript_hints"])

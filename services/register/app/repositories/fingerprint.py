@@ -22,6 +22,7 @@ for e-mail. Release 401 (Dec 2026) adds three things, all pure functions of the 
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import re
@@ -119,7 +120,7 @@ def _xlsx_cells(data: bytes) -> list[str]:
 
 def _xls_cells(data: bytes) -> list[str]:
     try:
-        import xlrd
+        import xlrd  # type: ignore[import-untyped]
     except ImportError:                          # pragma: no cover - optional
         return []
     book = xlrd.open_workbook(file_contents=data, on_demand=True)
@@ -211,7 +212,7 @@ def _picks(n: int) -> list[int]:
 
 
 def _pdfium(data: bytes) -> Any:
-    import pypdfium2 as pdfium
+    import pypdfium2 as pdfium  # type: ignore[import-untyped]
 
     return pdfium.PdfDocument(data)
 
@@ -240,7 +241,7 @@ def _ocr(image_bytes: bytes) -> str | None:
     if not exe:
         return None
     try:
-        return subprocess.run([exe, "stdin", "stdout", "--psm", "6", "-l", "eng"], input=image_bytes,
+        return subprocess.run([exe, "stdin", "stdout", "--psm", "6", "-l", "eng"], input=image_bytes,  # noqa: S603 - fixed argv, the bytes go in on stdin
                               capture_output=True, timeout=90, check=False).stdout.decode("utf-8", "ignore")
     except Exception:  # noqa: BLE001 - a picture OCR cannot read has no words
         return ""
@@ -262,8 +263,9 @@ def _ocr_numbers(doc: Any, picks: list[int], texts: list[str] | None = None) -> 
             im = doc[i].render(scale=150 / 72, grayscale=True).to_pil()
             buf = io.BytesIO()
             im.save(buf, "PNG")
-            text = subprocess.run([exe, "stdin", "stdout", "--psm", "6", "-l", "eng"], input=buf.getvalue(),
-                                  capture_output=True, timeout=90, check=False).stdout.decode("utf-8", "ignore")
+            text = subprocess.run([exe, "stdin", "stdout", "--psm", "6", "-l", "eng"], input=buf.getvalue(),  # noqa: S603 - fixed argv, the page goes in on stdin
+                                  capture_output=True, timeout=90,
+                                  check=False).stdout.decode("utf-8", "ignore")
         except Exception:  # noqa: BLE001 - a page OCR cannot read: no numbers for it
             text = ""
         if texts is not None:
@@ -345,7 +347,8 @@ def _sketch(items: Any) -> list[int] | None:
     much of their content they share (see :func:`similarity`), without keeping it."""
     hs: set[int] = set()
     for it in items:
-        hs.add(int.from_bytes(hashlib.blake2b(it.encode("utf-8", "ignore"), digest_size=8).digest(), "big") >> 1)
+        hs.add(int.from_bytes(hashlib.blake2b(it.encode("utf-8", "ignore"), digest_size=8).digest(),
+                              "big") >> 1)
     return sorted(hs)[:SKETCH] if hs else None
 
 
@@ -403,7 +406,8 @@ def _cells_head(cells: list[str]) -> str | None:
 def _is_picture(filename: str | None, data: bytes) -> bool:
     ext = (filename or "").rsplit(".", 1)[-1].lower() if "." in (filename or "") else ""
     return (ext in ("jpg", "jpeg", "png", "tif", "tiff", "bmp") and len(data) <= MAX_PICTURE
-            and (data[:3] == b"\xff\xd8\xff" or data[:8] == b"\x89PNG\r\n\x1a\n" or data[:2] in (b"II", b"MM", b"BM")))
+            and (data[:3] == b"\xff\xd8\xff" or data[:8] == b"\x89PNG\r\n\x1a\n"
+                 or data[:2] in (b"II", b"MM", b"BM")))
 
 
 def analyse(data: bytes, filename: str | None, *, nameless: bool = False) -> dict[str, Any]:
@@ -424,10 +428,8 @@ def analyse(data: bytes, filename: str | None, *, nameless: bool = False) -> dic
     fam = family(filename, data)
     try:
         if fam in ("xlsx", "docx", "pptx"):
-            try:
+            with contextlib.suppress(Exception):  # no date: versions are then asked about
                 out["modified"] = _ooxml_modified(data)
-            except Exception:  # noqa: BLE001 - no date: versions are then asked about
-                pass
         if fam == "xlsx":
             cells = _xlsx_cells(data)
             out["head"] = _cells_head(cells)
@@ -479,7 +481,7 @@ def analyse(data: bytes, filename: str | None, *, nameless: bool = False) -> dic
         elif fam is None and _is_picture(filename, data) and nameless:
             # a photo of a paper ("IMG-20240312-WA0007.jpg"): read only to name it
             out["head"] = (_ocr(data) or "")[:HEAD_CHARS] or None
-    except Exception:  # noqa: BLE001 - unreadable: kept, compared by bytes only
+    except Exception:  # noqa: BLE001, S110 - unreadable: kept, compared by bytes only
         pass
     prints = {**(out["scan"] or {}), **({"sig": out["sig"]} if out["sig"] else {})}
     out["prints"] = prints or None

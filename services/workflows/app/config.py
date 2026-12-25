@@ -117,6 +117,13 @@ class Settings(BaseServiceSettings):
     # at this effort (~15 s instead of ~60 s each); its rating summary and its risks and
     # recommendation keep the engine's. Empty = the engine's effort everywhere.
     irg_section_reasoning_effort: str = "low"
+    # CAM sections (not the summary/recommendation, which keep the engine's effort) at this
+    # effort; empty = the engine's. With the v2 harness PRISM computes the figures and
+    # tables and checks every section, so a cheap first draft is caught where it fails.
+    cam_section_reasoning_effort: str = ""
+    # A fix that still fails PRISM's checks after the cheap effort is tried once more at
+    # the engine's own effort (CAM and IRG), instead of again at the cheap one.
+    cam_escalate_reasoning: bool = True
     cam_call_budget_chars: int = 360_000
     # v2: the fact sheets one sub-section (and its repair) reads, most relevant first —
     # the locked dataset, ledger, findings and tables always go whole. 0 = the part's
@@ -131,6 +138,11 @@ class Settings(BaseServiceSettings):
     docrag_url: str = ""
     docrag_api_key: str = ""
     docrag_timeout_s: float = 600.0
+    # Identity documents (PAN card, Aadhaar, passport, GST/incorporation certificate) are
+    # also read by Sarvam Extract through DocRAG: each field with Sarvam's confidence, so a
+    # PAN misread in one scan's text layer can be weighed against the card's own read.
+    # About ₹1 a page, once per file (DocRAG caches it). Off = text only.
+    cam_kyc_fields: bool = True
     # Company 360 risk grade runs in Chitti on the AI host (same private-CA edge as
     # its DocRAG, so the DocRAG CA client carries it). Empty URL = grading off.
     chitti_url: str = ""

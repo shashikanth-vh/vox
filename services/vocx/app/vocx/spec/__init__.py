@@ -5,15 +5,14 @@ registry, the model's output is validated against it before ANY database write, 
 the review renderer draws its blocks from it. There is no second copy to drift.
 """
 
+from .contract import ContractError, build_tool_schema, compute_data_quality_flags, validate_report
 from .registry import (
     RegistryError,
-    latest_registry_version,
     latest_prompt_version,
+    latest_registry_version,
     load_prompt,
     load_registry,
 )
-from .contract import (ContractError, build_tool_schema,
-                       compute_data_quality_flags, validate_report)
 
 __all__ = [
     "RegistryError",

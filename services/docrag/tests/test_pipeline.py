@@ -251,3 +251,84 @@ def test_model_download_is_retried_then_succeeds(monkeypatch, tmp_path):
 
     assert bake_models.download(flaky, "Qdrant/bm25", "22b8d2af", str(tmp_path)) == "/opt/models/sparse"
     assert calls == [2, 2, 2]
+
+
+def _mixed_pdf(layout: str) -> bytes:
+    """One page per letter: T = a text page, S = a scan (no text layer)."""
+    import fitz
+
+    doc = fitz.open()
+    for i, kind in enumerate(layout, start=1):
+        page = doc.new_page()
+        if kind == "T":
+            for line in range(12):
+                page.insert_text((72, 72 + 14 * line),
+                                 f"Page {i} statement line {line}: opening balance and receipts.",
+                                 fontsize=10)
+        else:
+            page.draw_rect(fitz.Rect(72, 72, 300, 200), fill=(0.8, 0.8, 0.8))
+    out = doc.tobytes()
+    doc.close()
+    return out
+
+
+def _fake_ocr(sent: list[int], blank: frozenset[int] = frozenset()):
+    """Sarvam as a fake: reads each page of the part it is sent, numbered from 1."""
+    import fitz
+
+    def fake(path):
+        with fitz.open(path) as doc:
+            n = doc.page_count
+        sent.append(n)
+        return SarvamDigitiseResult(
+            pages=[SarvamPage(page_number=k, markdown="" if (len(sent), k) in blank
+                              else f"scan text part {len(sent)} page {k}")
+                   for k in range(1, n + 1)],
+            status="completed", job_id=f"job-{len(sent)}",
+            usage={"pages_total": n, "pages_succeeded": n})
+    return fake
+
+
+def test_only_the_scanned_pages_go_to_sarvam_and_come_back_in_place(tmp_path, monkeypatch):
+    monkeypatch.setenv("DOCRAG_SARVAM_API_KEY", "real-looking-key")
+    from app.config import get_settings
+
+    get_settings.cache_clear()
+    sent: list[int] = []
+    monkeypatch.setattr(pipeline_mod, "digitise_document", _fake_ocr(sent))
+    result = run_pipeline(_write(tmp_path, "itr.pdf", _mixed_pdf("TTSTST")))
+    # Two scanned pages of six: one job of two pages, not six billed pages.
+    assert sent == [2] and result.telemetry["sarvam"]["pages_submitted"] == 2
+    text = "\n".join(c.text for c in result.chunks)
+    assert "scan text part 1 page 1" in text and "scan text part 1 page 2" in text
+    # The part's page 1 is the document's page 3, its page 2 is page 5.
+    [first] = [c for c in result.chunks if "part 1 page 1" in c.text]
+    [second] = [c for c in result.chunks if "part 1 page 2" in c.text]
+    assert 3 in first.pages and 5 in second.pages
+
+
+def test_a_long_run_of_scans_is_sent_in_parts_of_twenty(tmp_path, monkeypatch):
+    monkeypatch.setenv("DOCRAG_SARVAM_API_KEY", "real-looking-key")
+    from app.config import get_settings
+
+    get_settings.cache_clear()
+    sent: list[int] = []
+    monkeypatch.setattr(pipeline_mod, "digitise_document", _fake_ocr(sent))
+    result = run_pipeline(_write(tmp_path, "scan.pdf", _mixed_pdf("S" * 45)))
+    assert sent == [20, 20, 5] and result.telemetry["sarvam"]["jobs"] == 3
+    assert result.telemetry["ocr_pages"] == 45
+    assert "scan text part 3 page 5" in "\n".join(c.text for c in result.chunks)
+
+
+def test_a_page_sarvam_reads_as_blank_is_an_answer_not_a_retry(tmp_path, monkeypatch):
+    monkeypatch.setenv("DOCRAG_SARVAM_API_KEY", "real-looking-key")
+    from app.config import get_settings
+    from app.extract import _TRANSIENT
+
+    get_settings.cache_clear()
+    sent: list[int] = []
+    monkeypatch.setattr(pipeline_mod, "digitise_document",
+                        _fake_ocr(sent, blank=frozenset({(1, 2)})))
+    result = run_pipeline(_write(tmp_path, "bureau.pdf", _mixed_pdf("TSS")))
+    [w] = [w for w in result.document.warnings if "page 3" in w]
+    assert "blank page" in w and not any(t in w for t in _TRANSIENT)

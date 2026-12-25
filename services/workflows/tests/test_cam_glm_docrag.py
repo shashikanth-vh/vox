@@ -378,3 +378,72 @@ def test_sarvam_engine_follows_config(monkeypatch):
     get_settings.cache_clear()
     assert isinstance(cam_mod.build_engine(get_settings()), cam_mod.StubEngine)
     get_settings.cache_clear()
+
+
+class _WithKycCard(_WithDocrag):
+    """DocRAG that also answers /v1/fields: a PAN card whose text layer misreads a letter
+    and whose Sarvam Extract read is right. Made-up person and number."""
+
+    def __init__(self, fields: str = "ok") -> None:
+        super().__init__()
+        self.docs["card-1"] = ("application/pdf", "%PDF-1.7 card")
+        self.fields_mode = fields
+        self.fields_calls: list[dict] = []
+
+    async def post(self, url, **kw):  # noqa: ANN001, ANN003
+        u = str(url)
+        if u.endswith("/v1/extract") and b"card" in kw["files"]["file"][1]:
+            self.extract_calls.append(kw)
+            return httpx.Response(200, json={
+                "markdown": "[page 1]\n\nINCOME TAX DEPARTMENT\nPermanent Account Number Card\n"
+                            "ABOPK1234Q\nASHA K", "warnings": [], "page_count": 1,
+                "extraction_engines": ["opendataloader"]}, request=httpx.Request("POST", u))
+        if u.endswith("/v1/fields"):
+            self.fields_calls.append(kw)
+            if self.fields_mode == "down":
+                return httpx.Response(503, json={"detail": "credit"},
+                                      request=httpx.Request("POST", u))
+            return httpx.Response(200, json={
+                "fields": {"pan": "ABDPK1234Q", "name": "ASHA K", "aadhaar_last4": None},
+                "annotations": {"pan": {"confidence": 0.977, "pages": [1]},
+                                "name": {"confidence": 0.97, "pages": [1]}},
+                "telemetry": {"cached": False, "pages": 1, "inr": 1.0}},
+                request=httpx.Request("POST", u))
+        return await super().post(url, **kw)
+
+
+async def test_an_identity_card_carries_sarvams_fields_with_confidence(monkeypatch):
+    eng = _Capture()
+    app = _docrag_app(monkeypatch, eng)
+    stub = _WithKycCard()
+    app.state.http = stub
+    gen = await _call(app, "POST", f"/v1/cam/{LENDING}/generate", json={
+        "source_doc_ids": ["pdf-1", "card-1"], "prompt_doc_id": "prompt-1"})
+    assert gen.status_code == 201, gen.text
+    prompt = eng.calls[0][0]["content"]
+    assert "Identity fields as read by Sarvam Extract" in prompt
+    assert "- PAN: ABDPK1234Q (confidence 0.98)" in prompt and "Aadhaar" not in prompt
+    # Only the card is sent for fields — not the term sheet.
+    [call] = stub.fields_calls
+    assert call["files"]["file"][0] == "card-1.pdf" and call["data"] == {"kind": "kyc"}
+
+
+async def test_a_failed_fields_read_is_noted_and_the_text_is_kept(monkeypatch):
+    eng = _Capture()
+    app = _docrag_app(monkeypatch, eng)
+    app.state.http = _WithKycCard(fields="down")
+    gen = await _call(app, "POST", f"/v1/cam/{LENDING}/generate", json={
+        "source_doc_ids": ["card-1"], "prompt_doc_id": "prompt-1"})
+    assert gen.status_code == 201, gen.text
+    assert "ABOPK1234Q" in eng.calls[0][0]["content"]
+    [card] = [d for d in gen.json()["included"] if d["doc_id"] == "card-1"]
+    assert any("not read by Sarvam Extract (HTTP 503)" in w for w in card.get("warnings") or [])
+
+
+async def test_fields_reads_can_be_switched_off(monkeypatch):
+    app = _docrag_app(monkeypatch, _Capture(), WORKFLOWS_CAM_KYC_FIELDS="false")
+    stub = _WithKycCard()
+    app.state.http = stub
+    gen = await _call(app, "POST", f"/v1/cam/{LENDING}/generate", json={
+        "source_doc_ids": ["card-1"], "prompt_doc_id": "prompt-1"})
+    assert gen.status_code == 201 and stub.fields_calls == []

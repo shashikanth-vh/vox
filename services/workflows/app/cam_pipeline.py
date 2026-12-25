@@ -2050,8 +2050,14 @@ async def draft_staged(*, generate: Engine, system: str, prompt: MasterPrompt,
                        critic: Engine | None = None, rubric_path: str = "",
                        signal_overrides: dict[str, dict[str, str]] | None = None,
                        whole_review: bool = False, resume: Run | None = None,
-                       repair_together: bool = False) -> DraftResult:
+                       repair_together: bool = False, escalate: bool = False) -> DraftResult:
     gate = asyncio.Semaphore(max(1, concurrency))
+
+    def harder(effort: str | None) -> tuple[str | None, str]:
+        """(effort, label) for the LAST try at a fix the cheap effort did not make: the
+        engine's own effort (None), when ``escalate`` and a lower one was in use. Chitti's
+        lesson (Dec 2026): reasoning paid for only where the cheap pass failed a check."""
+        return (None, "repair_hard") if escalate and effort else (effort, "repair")
     result = DraftResult(draft_md="", workpaper_md="")
     base_system = f"{system}\n\n===== THE CREDIT TEAM'S RULES (Block A) =====\n{prompt.rules}"
     stopped: list[RunStopped] = []
@@ -2551,6 +2557,30 @@ async def draft_staged(*, generate: Engine, system: str, prompt: MasterPrompt,
                         plain = internal_terms(text)
                 except RuntimeError:
                     pass                    # the first draft stands; QA names what is wrong
+                hard, hard_label = harder(repair_effort or effort)
+                if (off or gone or wrong or plain) and hard_label == "repair_hard":
+                    # Still failing after the cheap pass: once more at the engine's effort.
+                    issues = "\n".join(
+                        ([f"- figures in no source: {', '.join(off[:30])}"] if off else [])
+                        + [f"- document called missing: {g}" for g in gone[:10]]
+                        + [f"- statement misread: {w}" for w in wrong[:10]]
+                        + [f"- internal code or tool talk the committee should not read: {t}"
+                           for t in plain[:10]])
+                    try:
+                        redo = polish(spec, await call_retry(
+                            f"{context}\n\n{task}\n\n" + REPAIR_TASK.format(
+                                issues=issues, draft=text), hard_label, hard))
+                        if redo.startswith("#") and len(redo) > len(text) * 0.5:
+                            r_off = untraced_figures(redo, known, names)
+                            r_gone = claims_missing(redo, present)
+                            r_wrong = misread_claims(redo, statements) + asset_claims(redo, declared)
+                            r_plain = internal_terms(redo)
+                            # Kept only if it fails less than the version it replaces.
+                            if len(r_off) + len(r_gone) + len(r_wrong) + len(r_plain) < \
+                                    len(off) + len(gone) + len(wrong) + len(plain):
+                                text, off, gone, wrong, plain = redo, r_off, r_gone, r_wrong, r_plain
+                    except RuntimeError:
+                        pass
             if off:
                 traced_off[spec.heading] = off
             if gone:
@@ -2710,13 +2740,15 @@ async def draft_staged(*, generate: Engine, system: str, prompt: MasterPrompt,
             # version that fails least is kept.
             asked, best = issues[n], part_faults(subs[n])
             draft = subs[n]
-            for budget in (sub_sheet_chars // 3, sub_sheet_chars):
+            for attempt, budget in enumerate((sub_sheet_chars // 3, sub_sheet_chars)):
                 listed = "\n".join(f"- {i}" for i in asked)
+                # The second try (full sheets) is the hard case: the engine's own effort.
+                e, lbl = harder(repair_effort or effort) if attempt else (repair_effort or effort, "repair")
                 try:
                     redo = clean_sub(plan[n]["heading"], await call_retry(
                         ask(plan[n], sub_ctx(plan[n], budget, listed)) + "\n\n"
                         + REPAIR_SUB_TASK.format(issues=listed, text=draft),
-                        "repair", repair_effort or effort))
+                        lbl, e))
                 except RuntimeError:
                     return                          # the draft stands; QA names what is left
                 if len(redo) <= len(draft) * 0.4:
@@ -2740,8 +2772,9 @@ async def draft_staged(*, generate: Engine, system: str, prompt: MasterPrompt,
             its own; what still fails, or did not come back, is asked for once more."""
             asked = {n: issues[n] for n in need}
             best = {n: part_faults(subs[n]) for n in need}
-            for budget in (sub_sheet_chars // 3, sub_sheet_chars):
+            for attempt, budget in enumerate((sub_sheet_chars // 3, sub_sheet_chars)):
                 order = sorted(asked)
+                e, lbl = harder(repair_effort or effort) if attempt else (repair_effort or effort, "repair")
                 if not order:
                     return
                 listed = {n: "\n".join(f"- {i}" for i in asked[n]) for n in order}
@@ -2759,7 +2792,7 @@ async def draft_staged(*, generate: Engine, system: str, prompt: MasterPrompt,
                     raw = await call_retry(
                         f"{ctx}\n\n{rules}\n\n"
                         + REPAIR_PART_TASK.format(title=spec.title, n=len(order), subs=blocks),
-                        "repair", repair_effort or effort)
+                        lbl, e)
                 except RuntimeError:
                     return                          # the drafts stand; QA names what is left
                 got = match_subs(raw, [plan[n]["heading"] for n in order])

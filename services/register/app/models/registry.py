@@ -114,7 +114,8 @@ class Person(RegisterBase):
     inactive: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     # Gets the website / WhatsApp enquiry Approve / Reject e-mail when the sender
     # names nobody (ticked in the Employees master).
-    enquiry_approver: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    enquiry_approver: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False,
+                                                   server_default="false")
     notes: Mapped[str | None] = mapped_column(Text)
 
 

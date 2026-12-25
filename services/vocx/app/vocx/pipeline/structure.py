@@ -15,8 +15,9 @@ import json
 import logging
 import os as _os
 import re as _re
+from collections.abc import Callable
 from datetime import date as _date
-from typing import Any, Callable
+from typing import Any
 
 from ..spec import (
     ContractError,
@@ -324,7 +325,7 @@ def _coerce_cell_value(fdef: dict, cell: dict) -> None:
                             item["action"] = item.pop(alias)
                             break
     elif ftype == "string":
-        if isinstance(v, (int, float)) and not isinstance(v, bool):
+        if isinstance(v, int | float) and not isinstance(v, bool):
             cell["value"] = str(v)
         elif isinstance(v, list) and v and all(isinstance(x, str) for x in v):
             joiner = "\n" if (fdef.get("judgement") or fdef.get("system")) else ", "
@@ -340,7 +341,7 @@ def _scrub_cell(fdef: dict, cell: dict) -> None:
     validator refuses the cell and the repair round sees it. Decorative extras
     (notes, reasoning) carry no meaning for the stored value and drop; the
     confidence's spelling folds to the four legal words."""
-    if fdef.get("type") == "number" and isinstance(cell.get("value"), (int, float)) \
+    if fdef.get("type") == "number" and isinstance(cell.get("value"), int | float) \
             and not isinstance(cell.get("value"), bool):
         u = _canon(cell["unit"]) if isinstance(cell.get("unit"), str) else None
         if u in ("lakh", "lakhs", "lac", "lacs", "l"):
@@ -480,25 +481,25 @@ def _normalize(obj: dict, registry_version: str | None = None) -> dict:
 
         sector, subsector = _val("sector"), _val("subsector")
         if isinstance(sector, str) and sector not in taxonomy:
-            fixed = _match_one(sector, sectors) or _SECTOR_SYN.get(_canon(sector))
-            if not fixed:
+            sec_fixed = _match_one(sector, sectors) or _SECTOR_SYN.get(_canon(sector))
+            if not sec_fixed:
                 # "Solar" is not a sector — but every subsector that word names
                 # lives under one roof, and the roof is the answer.
                 fam = {parent_of[s] for s in parent_of if _tokens(sector) <= _tokens(s)}
-                fixed = fam.pop() if len(fam) == 1 else None
-            if fixed:
-                sector = fixed
+                sec_fixed = fam.pop() if len(fam) == 1 else None
+            if sec_fixed:
+                sector = sec_fixed
                 _set("sector", sector)
         if isinstance(subsector, str):
             pool = taxonomy[sector] if isinstance(sector, str) and sector in taxonomy \
                 else list(parent_of)
             if subsector not in pool:
-                fixed = _match_one(subsector, pool)
-                if not fixed:
+                sub_fixed = _match_one(subsector, pool)
+                if not sub_fixed:
                     syn = _SUBSECTOR_SYN.get(_canon(subsector))
-                    fixed = syn if syn in pool else None
-                if fixed:
-                    subsector = fixed
+                    sub_fixed = syn if syn in pool else None
+                if sub_fixed:
+                    subsector = sub_fixed
                     _set("subsector", subsector)
             # The subsector is the more specific claim: it names its parent when
             # the sector is absent — or contradicts it.
@@ -1110,7 +1111,7 @@ _NATURE_LABELS = {
 
 
 def _num_str(v) -> str:
-    if isinstance(v, (int, float)) and not isinstance(v, bool):
+    if isinstance(v, int | float) and not isinstance(v, bool):
         return f"{v:g}"
     return str(v).strip()
 
@@ -1362,7 +1363,8 @@ def _structure_sarvam(transcript: str, ask: Callable[[str, str], str],
             and "lending" in ucs and _REQUIREMENT_RE.search(transcript)):
         detected.append("lending")
     known_common = {f["key"] for f in common_f}
-    raw_common = head.get("common") if isinstance(head.get("common"), dict) else {}
+    head_common = head.get("common")
+    raw_common = head_common if isinstance(head_common, dict) else {}
     obj: dict = {
         "detected_use_cases": detected,
         "common": _wrap_bare(raw_common, known_common),
@@ -1436,7 +1438,7 @@ def _structure_sarvam(transcript: str, ask: Callable[[str, str], str],
                 continue
             for k, cell in block.items():
                 v = cell.get("value") if isinstance(cell, dict) else None
-                if isinstance(v, (str, int, float)) and str(v).strip():
+                if isinstance(v, str | int | float) and str(v).strip():
                     lines.append(f"- {uc}.{k}: {v}")
         return "\n".join(lines[:24])
 
@@ -1486,7 +1488,8 @@ def structure_transcript(
     transcript: str,
     *,
     mode: str,
-    ask_model: Callable[[str, str, str], str],
+    # (model, system, user) -> text; a callable that also takes ``schema=`` gets it
+    ask_model: Callable[..., str],
     capture_ts: str | None = None,
     registry_version: str | None = None,
     known_names: str | None = None,
@@ -1532,7 +1535,7 @@ def structure_transcript(
         params = inspect.signature(ask_model).parameters
     except (TypeError, ValueError):
         params = None
-    takes_schema = bool(params) and ("schema" in params or any(
+    takes_schema = params is not None and bool(params) and ("schema" in params or any(
         p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()))
 
     def _ask(u: str) -> str:
@@ -1559,11 +1562,12 @@ def structure_transcript(
             report = validate_report(norm, registry_version)
         except ContractError as first:
             detail = "; ".join(first.errors)
-            report = _salvage(norm, registry_version,
-                              cause=f"sarvam contract violation: {detail}")
-            if report is None:
+            salvaged = _salvage(norm, registry_version,
+                                cause=f"sarvam contract violation: {detail}")
+            if salvaged is None:
                 raise StructuringError(
                     f"sarvam decomposed structuring failed: {detail}") from first
+            report = salvaged
         _scrub_machinery(report, registry_version)
         _compose_lane_status(report)
     else:
@@ -1593,16 +1597,17 @@ def structure_transcript(
                     "structuring: repair round also failed — first: %s | "
                     "second: %s | raw head: %r",
                     detail[:400], detail2[:400], (raw or "")[:400])
-                report = None
+                rescued: dict | None = None
                 for cand in (obj2, obj1):
                     if isinstance(cand, dict):
-                        report = _salvage(
+                        rescued = _salvage(
                             cand, registry_version,
                             cause=f"contract violation after repair: {detail2}")
-                        if report is not None:
+                        if rescued is not None:
                             break
-                if report is None:
+                if rescued is None:
                     raise StructuringError(f"contract violation after repair round: {detail2}") from second
+                report = rescued
 
 
     # A post-meeting note is recorded when the meeting just happened: if the

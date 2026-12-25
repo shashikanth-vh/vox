@@ -114,6 +114,26 @@ spec:
                   name: {{ required "chitti.credentials.existingSecret is required" $.Values.credentials.existingSecret }}
                   key: {{ . }}
             {{- end }}
+            {{- if .Values.agent.enabled }}
+            - {name: CHITTI_AGENT_ENABLED, value: "true"}
+            - name: CHITTI_AGENT_BASE_URL
+              value: {{ .Values.agent.baseUrl | quote }}
+            - name: CHITTI_AGENT_MODEL
+              value: {{ .Values.agent.model | quote }}
+            - name: CHITTI_AGENT_REASONING_EFFORT
+              value: {{ .Values.agent.reasoningEffort | quote }}
+            - name: CHITTI_AGENT_HARD_REASONING_EFFORT
+              value: {{ .Values.agent.hardReasoningEffort | default "" | quote }}
+            - name: CHITTI_AGENT_AUTO_FOLLOW
+              value: {{ ternary "true" "false" (ne .Values.agent.autoFollow false) | quote }}
+            - name: CHITTI_AGENT_GROUNDING
+              value: {{ ternary "true" "false" (ne .Values.agent.grounding false) | quote }}
+            - name: CHITTI_AGENT_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "chitti.credentials.existingSecret is required" $.Values.credentials.existingSecret }}
+                  key: {{ .Values.agent.apiKeyKey }}
+            {{- end }}
             {{- range $name, $value := dict "REQUEST_TIMEOUT_SECONDS" .Values.requestTimeoutSeconds "LLM_TIMEOUT_SECONDS" .Values.provider.timeoutSeconds "LLM_MAX_RETRIES" .Values.provider.maxRetries "LLM_MAX_COMPLETION_TOKENS" .Values.provider.maxCompletionTokens }}
             - name: CHITTI_{{ $name }}
               value: {{ $value | quote }}

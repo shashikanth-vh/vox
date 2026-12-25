@@ -22,12 +22,12 @@ _TRANSPORT_RETRIES = 3
 _BACKOFF_BASE_S = 0.5
 
 
-class RegisterConflict(RuntimeError):
+class RegisterConflict(RuntimeError):  # noqa: N818 - public name imported by other modules and tests
     """The register's status machine refused the move (409) — the row moved on
     under us. Re-read and reconcile; do not retry the same write."""
 
 
-class RegisterRefusal(RuntimeError):
+class RegisterRefusal(RuntimeError):  # noqa: N818 - public name imported by other modules and tests
     """A 4xx other than conflict: the request itself is wrong. Never retried."""
 
 
@@ -46,14 +46,14 @@ class RegisterClient:
         payload = json.dumps(body).encode() if body is not None else None
         last_exc: Exception | None = None
         for attempt in range(1, _TRANSPORT_RETRIES + 1):
-            req = urllib.request.Request(url, data=payload, method=method, headers={
+            req = urllib.request.Request(url, data=payload, method=method, headers={  # noqa: S310 - operator-set Register URL
                 "Content-Type": "application/json",
                 "X-API-Key": self.api_key,
                 "X-Tenant": self.tenant,
                 "X-Actor": "vox-pipeline",
             })
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
+                with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:  # noqa: S310 - operator-set Register URL
                     return json.loads(resp.read() or b"{}")
             except urllib.error.HTTPError as exc:
                 detail = exc.read().decode(errors="replace")[:500]

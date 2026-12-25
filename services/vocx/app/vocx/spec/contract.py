@@ -70,7 +70,7 @@ def _check_value(fdef: dict, value: Any, errors: list[str], where: str) -> None:
         elif allowed is not None and value not in allowed and value != "not_specified":
             errors.append(f"{where}: {value!r} is not one of {sorted(allowed)} (or 'not_specified')")
     elif ftype == "number":
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
+        if isinstance(value, bool) or not isinstance(value, int | float):
             errors.append(f"{where}: expected a number, got {type(value).__name__}")
     elif ftype == "int":
         if isinstance(value, bool) or not isinstance(value, int):
@@ -158,7 +158,8 @@ def _check_block(registry: dict, block: str, data: Any, errors: list[str]) -> No
         # buyer_criteria [] with "n/a"), so only a REAL value demands a real confidence.
         absent = cell["value"] is None or cell["value"] == [] or cell["value"] == ""
         if not judgement and not absent and conf == "n/a" and not cell.get("user_override"):
-            errors.append(f"{where}: a present model value needs high|medium|low (n/a is for judgement, nulls and overrides)")
+            errors.append(f"{where}: a present model value needs high|medium|low"
+                          " (n/a is for judgement, nulls and overrides)")
         if key == "opportunity_score":
             if "user_override" in cell and not isinstance(cell["user_override"], bool):
                 errors.append(f"{where}: user_override must be boolean")
@@ -232,14 +233,15 @@ def validate_report(obj: Any, registry_version: str | None = None) -> dict:
         wanted = uc in detected
         has_fields = bool(registry["blocks"][uc]["fields"])
         if present and not wanted:
-            errors.append(f"{uc}: block present but the use case was not detected/tagged (absent means absent)")
+            errors.append(f"{uc}: block present but the use case was not detected/tagged"
+                          " (absent means absent)")
         elif wanted and has_fields and not present:
             errors.append(f"{uc}: detected but its block is missing")
         elif present and has_fields:
             _check_block(registry, uc, obj[uc], errors)
-        elif present and not has_fields and obj[uc] not in ({}, None):
-            if not isinstance(obj[uc], dict) or obj[uc]:
-                errors.append(f"{uc}: v1 carries the common field set only — block must be empty")
+        elif (present and not has_fields and obj[uc] not in ({}, None)
+              and (not isinstance(obj[uc], dict) or obj[uc])):
+            errors.append(f"{uc}: v1 carries the common field set only — block must be empty")
 
     # The per-subsector canonical data points (9.8) live under "subsector_details" —
     # only when a subsector is chosen, only that subsector's registered keys, and the
@@ -283,7 +285,8 @@ def compute_data_quality_flags(obj: dict, registry_version: str | None = None) -
     registry = load_registry(registry_version)
     flags: list[str] = []
     detected = obj.get("detected_use_cases") or []
-    common_obj = obj.get("common") if isinstance(obj.get("common"), dict) else {}
+    common = obj.get("common")
+    common_obj = common if isinstance(common, dict) else {}
     sector = _cell_value(common_obj.get("sector"))
     if "lending" in detected and sector is None:
         flags.append("sector not determinable")

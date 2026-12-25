@@ -27,6 +27,21 @@ requestTimeoutSeconds: 240
 riskGrade:
   docragUrl: ''
   docragKey: ''
+# The agent (CHITTI_AGENT_*): chat answered by one Sarvam model calling the Register's
+# assistant reads as the caller. Off by default; apiKeyKey names the key in
+# credentials.existingSecret that holds the Sarvam API key.
+agent:
+  enabled: false
+  baseUrl: https://api.sarvam.ai/v1
+  model: sarvam-105b
+  reasoningEffort: ''
+  # For hard turns only (several matches, a follow-up saying "those", a "why"); blank =
+  # same as reasoningEffort. With reasoningEffort "none" and this "low", ordinary turns
+  # run without reasoning.
+  hardReasoningEffort: ''
+  autoFollow: true   # code runs the read a result plainly calls for next
+  grounding: true    # claims the reads do not support are named under the answer
+  apiKeyKey: sarvam-api-key
 storage:
   className: ''
   accessModes:

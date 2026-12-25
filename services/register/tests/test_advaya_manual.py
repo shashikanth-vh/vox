@@ -129,7 +129,8 @@ async def test_manual_attestation_guards(client: AsyncClient):
 async def test_manual_lane_refuses_service_keys(client: AsyncClient, monkeypatch):
     """A machine presenting a service key is refused here — machines use the service
     lane; the manual lane exists to attribute the attestation to a person."""
-    from httpx import ASGITransport, AsyncClient as AC
+    from httpx import ASGITransport
+    from httpx import AsyncClient as AdvClient
 
     from app.core.config import get_settings
     from app.main import create_app as _mk
@@ -137,7 +138,7 @@ async def test_manual_lane_refuses_service_keys(client: AsyncClient, monkeypatch
     lid = await _submitted_line(client)
     monkeypatch.setattr(get_settings(), "service_api_keys", {"adv-key": "svc_advaya"})
     svc = {"X-API-Key": "adv-key", "X-Tenant": "EVAM", "X-Actor": "advaya"}
-    async with AC(transport=ASGITransport(app=_mk()), base_url="http://adv",
+    async with AdvClient(transport=ASGITransport(app=_mk()), base_url="http://adv",
                   headers=svc) as adv:
         r = await adv.post(f"/v1/lending/{lid}/advaya-events",
                            json={"event": "accepted", "reference": "ADV-LTR/9"})

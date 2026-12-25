@@ -74,6 +74,15 @@ async def _deal(ctx: RequestContext, deal_id: uuid.UUID) -> Deal:
     return row
 
 
+def _lending_finished(line: Any) -> bool:
+    """A lending line at 'CP/CS Completed' AFTER its money moved is finished: that is the
+    lifecycle's normal ending (Disbursed, then the last condition subsequent closes the
+    book). The same label reached BEFORE disbursement (the CS chase settled first) is not,
+    so it still blocks closure until the money moves."""
+    return line.stage == "CP/CS Completed" and (
+        line.disbursement_date is not None or float(line.disbursed_amount or 0) > 0)
+
+
 async def _open_items(ctx: RequestContext, deal: Deal) -> dict[str, Any]:
     """Everything that still blocks this deal's closure, by category."""
     did = deal.id
@@ -101,6 +110,8 @@ async def _open_items(ctx: RequestContext, deal: Deal) -> dict[str, Any]:
                                 model.deleted_at.is_(None)))).scalars())
         for r in rows:
             value = getattr(r, field)
+            if label == "Lending" and _lending_finished(r):
+                continue
             if value not in _LINE_TERMINALS[label]:
                 lines.append({"line_type": label, "id": str(r.id), field: value,
                               "terminal_stages": sorted(_LINE_TERMINALS[label])})

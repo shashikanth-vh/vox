@@ -24,11 +24,11 @@ from __future__ import annotations
 import uuid
 from collections import defaultdict
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import or_, select
-from sqlalchemy.orm import defer
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from app import storage as storage_mod
 from app.db.base import AuditLog
@@ -106,7 +106,8 @@ async def pending_count(session: AsyncSession, tenant_id: uuid.UUID,
     conds = [Document.tenant_id == tenant_id, *_live(), _pending()]
     if entity_id is not None:
         conds.append(Document.entity_id == entity_id)
-    return int((await session.execute(select(func.count()).select_from(Document).where(*conds))).scalar() or 0)
+    return int((await session.execute(
+        select(func.count()).select_from(Document).where(*conds))).scalar() or 0)
 
 
 def _read(d: Document) -> bool:
@@ -237,7 +238,8 @@ def _merge_sources(keep: Document, copy: Document) -> None:
     have = [s for s in (km.get("sources") or []) if isinstance(s, dict)]
     seen = {(s.get("kind"), s.get("account"), s.get("name"), s.get("label")) for s in have}
     for s in (copy.meta or {}).get("sources") or []:
-        if isinstance(s, dict) and (s.get("kind"), s.get("account"), s.get("name"), s.get("label")) not in seen:
+        if (isinstance(s, dict)
+                and (s.get("kind"), s.get("account"), s.get("name"), s.get("label")) not in seen):
             have.append(s)
     if not found_by_reader(copy.meta):
         # the copy was a person's upload: say so on the one kept
@@ -357,7 +359,8 @@ async def fold_scans(session: AsyncSession, tenant_id: uuid.UUID, *,
     if entity_id is not None:
         conds.append(Document.entity_id == entity_id)
     docs = (await session.execute(select(Document).options(_light()).where(*conds))).scalars().all()
-    by_company: dict[uuid.UUID, list[tuple[Document, dict[str, Any]]]] = defaultdict(list)
+    # keyed as the column is typed; the query above keeps only filed documents
+    by_company: dict[uuid.UUID | None, list[tuple[Document, dict[str, Any]]]] = defaultdict(list)
     for d in docs:
         p = _prints(d)
         if p.get("p"):
@@ -366,7 +369,7 @@ async def fold_scans(session: AsyncSession, tenant_id: uuid.UUID, *,
     for scans in by_company.values():
         parent: dict[uuid.UUID, uuid.UUID] = {}
 
-        def find(x: uuid.UUID) -> uuid.UUID:
+        def find(x: uuid.UUID, parent: dict[uuid.UUID, uuid.UUID] = parent) -> uuid.UUID:
             while parent.get(x, x) != x:
                 x = parent[x]
             return x
@@ -438,7 +441,8 @@ def mark_not_same(docs: list[Document]) -> None:
 # --------------------------------------------------------------------------- suggest
 def _brief(d: Document, extra: dict[str, Any] | None = None) -> dict[str, Any]:
     meta = d.meta or {}
-    kinds = sorted({s.get("kind") for s in meta.get("sources") or [] if isinstance(s, dict) and s.get("kind")})
+    kinds = sorted({s["kind"] for s in meta.get("sources") or []
+                    if isinstance(s, dict) and s.get("kind")})
     return {"id": str(d.id), "title": d.title, "filename": d.original_filename, "section": d.section,
             "row": _row_of(d), "status": d.status, "size": d.size_bytes,
             "at": (d.uploaded_at or d.created_at).isoformat() if (d.uploaded_at or d.created_at) else None,
@@ -446,7 +450,8 @@ def _brief(d: Document, extra: dict[str, Any] | None = None) -> dict[str, Any]:
             "content_type": d.content_type, "modified": meta.get("file_modified"), **(extra or {})}
 
 
-async def suggestions(session: AsyncSession, tenant_id: uuid.UUID, entity_id: uuid.UUID) -> list[dict[str, Any]]:
+async def suggestions(session: AsyncSession, tenant_id: uuid.UUID,
+                      entity_id: uuid.UUID) -> list[dict[str, Any]]:
     docs = (await session.execute(select(Document).options(_light()).where(
         Document.tenant_id == tenant_id, Document.entity_id == entity_id, *_live()))).scalars().all()
     by_id = {d.id: d for d in docs}
@@ -468,22 +473,22 @@ async def suggestions(session: AsyncSession, tenant_id: uuid.UUID, entity_id: uu
 
     kinds: dict[uuid.UUID, set[str]] = defaultdict(set)
     alike: dict[uuid.UUID, float] = {}
-    for kind, a, b, s in pairs:
-        if str(b) in _not_same(by_id[a]) or str(a) in _not_same(by_id[b]):
+    for kind, ida, idb, s in pairs:
+        if str(idb) in _not_same(by_id[ida]) or str(ida) in _not_same(by_id[idb]):
             continue
-        ra, rb = find(a), find(b)
+        ra, rb = find(ida), find(idb)
         if ra != rb:
             parent[ra] = rb
             kinds[rb] |= kinds.pop(ra, set())
         kinds[rb].add(kind)
         if s is not None:
-            alike[a] = max(alike.get(a, 0.0), s)
-            alike[b] = max(alike.get(b, 0.0), s)
+            alike[ida] = max(alike.get(ida, 0.0), s)
+            alike[idb] = max(alike.get(idb, 0.0), s)
     groups: dict[uuid.UUID, list[uuid.UUID]] = defaultdict(list)
     for x in {p for _, a, b, _ in pairs for p in (a, b)}:
         groups[find(x)].append(x)
-    out = []
-    for root, ids in groups.items():
+    out: list[dict[str, Any]] = []
+    for _root, ids in groups.items():
         if len(ids) < 2:
             continue
         members = [by_id[i] for i in ids]
@@ -496,23 +501,27 @@ async def suggestions(session: AsyncSession, tenant_id: uuid.UUID, entity_id: uu
     return out
 
 
-async def folded_list(session: AsyncSession, tenant_id: uuid.UUID, entity_id: uuid.UUID) -> list[dict[str, Any]]:
+async def folded_list(session: AsyncSession, tenant_id: uuid.UUID,
+                      entity_id: uuid.UUID) -> list[dict[str, Any]]:
     rows = (await session.execute(select(Document).options(_light()).where(
         Document.tenant_id == tenant_id, Document.entity_id == entity_id,
         Document.deleted_at.is_(None), Document.status == "Superseded",
         Document.meta.has_key("duplicate")).order_by(Document.updated_at.desc()))).scalars().all()
-    keep_ids = {uuid.UUID(d.meta["duplicate"]["of"]) for d in rows if (d.meta or {}).get("duplicate", {}).get("of")}
+    # every row has meta: the query asks for its "duplicate" key
+    keep_ids = {uuid.UUID(cast(dict, d.meta)["duplicate"]["of"]) for d in rows
+                if (d.meta or {}).get("duplicate", {}).get("of")}
     keeps = {k.id: k for k in (await session.execute(select(Document).options(_light()).where(
         Document.tenant_id == tenant_id, Document.id.in_(keep_ids)))).scalars()} if keep_ids else {}
     out = []
     for d in rows:
-        dup = d.meta["duplicate"]
+        dup = cast(dict, d.meta)["duplicate"]
         k = keeps.get(uuid.UUID(dup["of"])) if dup.get("of") else None
         out.append(_brief(d, {"folded": dup, "kept": _brief(k) if k else None}))
     return out
 
 
-async def overview(session: AsyncSession, tenant_id: uuid.UUID, scope_clause: Any = None) -> list[dict[str, Any]]:
+async def overview(session: AsyncSession, tenant_id: uuid.UUID,
+                   scope_clause: Any = None) -> list[dict[str, Any]]:
     """Per company: copies folded, and groups to check."""
     from sqlalchemy import func
 
@@ -521,7 +530,7 @@ async def overview(session: AsyncSession, tenant_id: uuid.UUID, scope_clause: An
         base.append(scope_clause)
     folded = dict((await session.execute(select(Document.entity_id, func.count()).where(
         *base, Document.status == "Superseded", Document.meta.has_key("duplicate"))
-        .group_by(Document.entity_id))).all())
+        .group_by(Document.entity_id))).tuples().all())
     # companies where there can be something to ask: two or more live SCANS already read.
     # (Asking every company with two documents made this list take longer than the
     # screen waits once a few thousand files were on record.)
@@ -529,10 +538,10 @@ async def overview(session: AsyncSession, tenant_id: uuid.UUID, scope_clause: An
         *base, Document.status.notin_(DEAD), Document.scan_print.is_not(None),
         Document.meta["fp_v"].as_integer() >= fingerprint.FINGERPRINT_VERSION)
         .group_by(Document.entity_id).having(func.count() > 1))).scalars().all())
-    ids = set(folded) | cand
+    ids = cast("set[uuid.UUID]", set(folded) | cand)     # base keeps only filed documents
     ents = {e.id: e for e in (await session.execute(select(Entity).where(
         Entity.tenant_id == tenant_id, Entity.id.in_(ids)))).scalars()} if ids else {}
-    items = []
+    items: list[dict[str, Any]] = []
     for eid in ids:
         e = ents.get(eid)
         if e is None or e.deleted_at is not None:

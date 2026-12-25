@@ -46,7 +46,8 @@ from app.docs.resort import resort, target_section
     ("Stock Statement Sep.xlsx", [], "monitor"), ("Covenant compliance certificate.pdf", [], "monitor"),
     ("x.pdf", ["11 Monitoring & Collections"], "monitor"),
     # 12 General Correspondence & Clarifications, 13 Meetings & Meeting Records
-    ("Clarification on GST.pdf", [], "corr"), ("x.pdf", ["12 General Correspondence & Clarifications"], "corr"),
+    ("Clarification on GST.pdf", [], "corr"),
+    ("x.pdf", ["12 General Correspondence & Clarifications"], "corr"),
     ("Minutes of meeting 3 Dec.pdf", [], "meet"), ("x.pdf", ["13 Meetings & Meeting Records"], "meet"),
     # the earlier six- and nine-folder names still read right
     ("x.pdf", ["05 Compliance & Bureau"], "fin"), ("x.pdf", ["06 Business & Project"], "proj"),
@@ -66,7 +67,8 @@ def test_the_company_folder_is_not_read_as_a_kind_of_document():
     item = {"name": "scan_01.pdf", "company": ["Ovik Solar"], "path": "Clients/Ovik Solar/KYC/Individual KYC"}
     assert target_section(item) in ("kyc", "prom")
     # a Drive link in an e-mail: its path is not ours to read
-    assert target_section({"name": "x.pdf", "path": "Their/Stock Statement", "via": "link in an e-mail"}) is None
+    assert target_section({"name": "x.pdf", "path": "Their/Stock Statement",
+                           "via": "link in an e-mail"}) is None
     assert target_section({"name": "Stock statement Oct.pdf"}) == "monitor"
 
 
@@ -122,25 +124,31 @@ async def test_progressed_deals_reads_as_companies_groups_and_containers(tmp_pat
     d.add("F-srip", "x-srip", "GST certificate.pdf", data=b"%PDF src gst")
     d.add("F-sri", "x-sanc", "Evam_Sanction_Letter.pdf", data=b"%PDF evam sanction")
     d.add("F-own", "F-untitled", "Untitled folder", FOLDER)
-    firms = [Firm(id="e-src", name="Srichakra Polyplast (India) Pvt. Ltd.", legal_name="Srichakra Polyplast (India) Pvt Ltd"),
-             Firm(id="e-srr", name="Srichakra Reclamations Private Limited", legal_name="Srichakra Reclamations Pvt Ltd"),
+    firms = [Firm(id="e-src", name="Srichakra Polyplast (India) Pvt. Ltd.",
+                  legal_name="Srichakra Polyplast (India) Pvt Ltd"),
+             Firm(id="e-srr", name="Srichakra Reclamations Private Limited",
+                  legal_name="Srichakra Reclamations Pvt Ltd"),
              Firm(id="e-indus", name="IndusAssist Private Limited", legal_name="IndusAssist Private Limited")]
     store = MailStore(str(tmp_path / "mail.json"))
     reg, ingest = FakeRegister(firms), FakeIngest()
-    dr = driver.DriveReader(store, DriveGoogle(d.owner, {}), d, reg.firms_fn, ingest, driver.DriveConfig(), ["EVAM"])
+    dr = driver.DriveReader(store, DriveGoogle(d.owner, {}), d, reg.firms_fn, ingest, driver.DriveConfig(),
+                            ["EVAM"])
     await dr.connect("EVAM", d.owner, "c", "https://drive.google.com/drive/folders/ROOTPROGRESSED")
     q = store.tenant("EVAM").setdefault("drive_queue", {})
-    q["F-untitled"] = {"folder_id": "F-untitled", "owner": d.owner, "name": "Untitled folder", "path": "Own Book/Untitled folder"}
+    q["F-untitled"] = {"folder_id": "F-untitled", "owner": d.owner, "name": "Untitled folder",
+                       "path": "Own Book/Untitled folder"}
     await dr.run_drive("EVAM", d.owner)
     q = store.tenant("EVAM")["drive_queue"]
     by_path = {e["path"]: e for e in q.values()}
-    assert set(by_path) == {"Syndication/Ovik Solar", "Syndication/Dexler", "Own Book/Sri Chakra/Evam_Sanction_Letter.pdf"}
+    assert set(by_path) == {"Syndication/Ovik Solar", "Syndication/Dexler",
+                            "Own Book/Sri Chakra/Evam_Sanction_Letter.pdf"}
     assert by_path["Syndication/Ovik Solar"]["under"] == "container"
     assert by_path["Syndication/Dexler"]["under"] == "container"
     sanc = by_path["Own Book/Sri Chakra/Evam_Sanction_Letter.pdf"]
     assert sanc["under"] == "group" and sanc["suggested"]["name"].startswith("Srichakra")
     filed = {c["filename"]: c["entity_id"] for c in ingest.calls}
-    assert filed == {"Audited FY25.pdf": "e-indus", "GST certificate.pdf": "e-src"}, "spacing no longer hides a company"
+    assert filed == {"Audited FY25.pdf": "e-indus", "GST certificate.pdf": "e-src"}, (
+        "spacing no longer hides a company")
     # Own Book = Evam's lending; Syndication = platform deals: every item says which.
     assert by_path["Syndication/Ovik Solar"]["book"] == "syndication"
     assert sanc["book"] == "own_book"

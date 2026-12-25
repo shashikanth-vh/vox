@@ -101,8 +101,8 @@ class SegmentStore:
         retried batch after a failed response merely duplicates a moment of
         audio — unpleasant, never corrupting. Empty chunks are a no-op."""
         if not chunk:
-            m = self.manifest(capture_id) or {}
-            return {"bytes_total": m.get("bytes_total", 0)}
+            cur = self.manifest(capture_id) or {}
+            return {"bytes_total": cur.get("bytes_total", 0)}
         with _lock_for(capture_id):
             m = self.manifest(capture_id)
             if m is None:

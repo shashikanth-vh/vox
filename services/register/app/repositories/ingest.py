@@ -31,7 +31,7 @@ from typing import Any
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import NotFoundError, ValidationAppError
+from app.core.errors import ConflictError, NotFoundError, ValidationAppError
 from app.models import Document, DocumentSource, Entity
 from app.repositories.documents import analyse_file, store_and_register
 
@@ -71,7 +71,8 @@ FOUND_KINDS = ("email", "drive")
 
 def found_by_reader(meta: dict[str, Any] | None) -> bool:
     """A document a reader FOUND (mail, Drive) — not one a person uploaded."""
-    return any(isinstance(s, dict) and s.get("kind") in FOUND_KINDS for s in ((meta or {}).get("sources") or []))
+    return any(isinstance(s, dict) and s.get("kind") in FOUND_KINDS
+               for s in ((meta or {}).get("sources") or []))
 
 
 def needs_review(doc: Any) -> bool:
@@ -84,7 +85,7 @@ def needs_review(doc: Any) -> bool:
 
 
 def is_reader_slot(slot: str | None) -> bool:
-    return bool(slot) and (slot.startswith("x_") or "~x_" in slot)
+    return bool(slot and (slot.startswith("x_") or "~x_" in slot))
 
 
 def _stem(name: str | None) -> str:
@@ -162,6 +163,10 @@ async def ingest_document(
         DocumentSource.tenant_id == tenant_id, DocumentSource.kind == kind,
         DocumentSource.source_ref == source_ref))).scalar_one_or_none()
     if seen is not None:
+        # The ref is unique across the tenant; a hit under another company says so and
+        # nothing more — that company's file is not the caller's to see.
+        if seen.entity_id != entity_id:
+            raise ConflictError("This source item is already filed for another company.")
         doc = await session.get(Document, seen.document_id)
         return {"outcome": "seen", "document": doc, "source_id": seen.id}
 
@@ -171,6 +176,7 @@ async def ingest_document(
     checksum = hashlib.sha256(data).hexdigest()
 
     async def _link(doc: Document, outcome: str) -> dict[str, Any]:
+        assert meta is not None             # made a dict above; mypy does not carry that in here
         src = DocumentSource(tenant_id=tenant_id, document_id=doc.id, entity_id=entity_id,
                              kind=kind, source_ref=source_ref, item_key=item_key,
                              account=account, name=(filename or "")[:300] or None,

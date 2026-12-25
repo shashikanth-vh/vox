@@ -79,6 +79,7 @@ def _smtp_send(claim: dict[str, Any]) -> None:
     msg = build_email(claim)
     # 465 is implicit TLS (Gmail's SSL port); anything else connects plain and
     # upgrades with STARTTLS when configured (587).
+    conn: smtplib.SMTP
     if int(s.smtp_port) == 465:
         conn = smtplib.SMTP_SSL(s.smtp_host, s.smtp_port, timeout=s.smtp_timeout_s)
     else:

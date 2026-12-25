@@ -12,6 +12,7 @@ The gate for this increment is the RECURRING and EXCEPTION paths:
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import timedelta
 
@@ -75,6 +76,7 @@ async def test_covenant_monitor_alerts_overdue_and_lapsed_waivers(
                         CovenantMonitorWorkflow.state)).get("sweeps", 0) < 1:
                     deadline -= 1
                     assert deadline > 0, "monitor never swept"
+                    await asyncio.sleep(0.02)   # a bounded wait (~2 s), not a spin
                 # A second, immediate sweep proves the RECURRING path is a no-op once
                 # everything is reported (the mock mirrors the Register's status flips).
                 await handle.signal(CovenantMonitorWorkflow.sweep_now)
@@ -82,6 +84,7 @@ async def test_covenant_monitor_alerts_overdue_and_lapsed_waivers(
                         CovenantMonitorWorkflow.state)).get("sweeps", 0) < 2:
                     deadline -= 1
                     assert deadline > 0, "second sweep never ran"
+                    await asyncio.sleep(0.02)   # a bounded wait (~2 s), not a spin
                 await handle.signal(CovenantMonitorWorkflow.stop)
                 result = await handle.result()
 
@@ -98,6 +101,53 @@ async def test_covenant_monitor_alerts_overdue_and_lapsed_waivers(
         assert all(r["recipient"] == "credit@evamfinance.com" for r in rows)
     finally:
         get_settings.cache_clear()
+
+
+async def test_covenant_monitor_honours_sweep_now_sent_during_a_sweep():
+    """A ``sweep_now`` that lands WHILE a sweep is running asks for another sweep. The run
+    used to clear the flag only AFTER sweeping, which swallowed that request and slept the
+    whole interval (1000 h here) — the regression this pins."""
+    from temporalio import activity
+    from temporalio.worker import Worker
+
+    entered, release = asyncio.Event(), asyncio.Event()
+    calls = 0
+
+    @activity.defn(name="sweep_covenants")
+    async def held_sweep(horizon_days: int, caller=None) -> dict:  # noqa: ANN001
+        nonlocal calls
+        calls += 1
+        if calls == 1:              # hold the FIRST sweep open until the test says so
+            entered.set()
+            await release.wait()
+        return {"swept_on": "2026-12-25", "generated": 0, "overdue": [],
+                "waivers_expired": []}
+
+    env = await _env()
+    async with env:
+        tq = "cov-held-tq"
+        async with Worker(env.client, task_queue=tq, workflows=[CovenantMonitorWorkflow],
+                          activities=[held_sweep, activities.emit_operational_event]):
+            handle = await env.client.start_workflow(
+                CovenantMonitorWorkflow.run, CovenantMonitorInput(interval_hours=1000.0),
+                id=f"cov-monitor-{uuid.uuid4().hex[:8]}", task_queue=tq)
+            await asyncio.wait_for(entered.wait(), timeout=10)
+            await handle.signal(CovenantMonitorWorkflow.sweep_now)   # mid-sweep
+            # Let the signal reach the run before the sweep finishes — a query is answered
+            # only once the workflow task that delivered the signal has completed.
+            await handle.query(CovenantMonitorWorkflow.state)
+            release.set()
+            sweeps = 0
+            for _ in range(200):            # ~4 s; the second sweep needs no time to pass
+                sweeps = (await handle.query(CovenantMonitorWorkflow.state)).get("sweeps", 0)
+                if sweeps >= 2:
+                    break
+                await asyncio.sleep(0.02)
+            await handle.signal(CovenantMonitorWorkflow.stop)
+            result = await handle.result()
+
+    assert sweeps >= 2, "the sweep_now sent during the first sweep was dropped"
+    assert result.sweeps == 2 and calls == 2
 
 
 # --------------------------------------------------------------------------------------- #

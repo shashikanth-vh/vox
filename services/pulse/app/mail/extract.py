@@ -22,6 +22,7 @@ import re
 from typing import Any
 
 import httpx
+from evam_backend_core.sarvam_cost import chat_cost, tokens_of
 
 from app.mail.threads import Thread
 
@@ -196,6 +197,9 @@ class Extractor:
         self.calls = 0
         self.tokens_in = 0
         self.tokens_out = 0
+        # Sarvam's bill for these notes, by its price list; None once a call is on a model
+        # the list does not price (never counted as free).
+        self.inr: float | None = 0.0
 
     async def aclose(self) -> None:
         if self._own_http:
@@ -220,7 +224,8 @@ class Extractor:
             return await self._sarvam(convo)
         raise ExtractError(f"unknown engine '{self.engine}'")
 
-    async def ask_json(self, system: str, content: str, *, key: str, max_tokens: int = 1024) -> dict[str, Any]:
+    async def ask_json(self, system: str, content: str, *, key: str,
+                       max_tokens: int = 1024) -> dict[str, Any]:
         """Any one-shot question answered with a JSON object holding ``key`` (the
         document placer's). Raises EngineUnavailableError / ExtractError like ``note``."""
         if self.provider == "stub":
@@ -302,6 +307,15 @@ class Extractor:
             usage = payload.get("usage") or {}
             self.tokens_in += int(usage.get("prompt_tokens") or 0)
             self.tokens_out += int(usage.get("completion_tokens") or 0)
+            used, cost = tokens_of(usage), chat_cost(body["model"], usage)["inr"]
+            self.inr = None if cost is None or self.inr is None else self.inr + cost
+            log.info("mail_llm_call engine=%s input_tokens=%d cached_tokens=%d output_tokens=%d "
+                     "reasoning_tokens=%d inr=%s", self.engine, used.prompt, used.cached, used.output,
+                     used.reasoning, "-" if cost is None else f"{cost:.4f}",
+                     extra={"event": "mail_llm_call", "engine": self.engine,
+                            "input_tokens": used.prompt, "cached_tokens": used.cached,
+                            "output_tokens": used.output, "reasoning_tokens": used.reasoning,
+                            "inr": cost, "inr_total": None if self.inr is None else round(self.inr, 4)})
             choices = payload.get("choices") or []
             choice = choices[0] if choices else {}
             text = _answer_text(choice.get("message") or {}, key)

@@ -313,7 +313,7 @@ async def test_export_lists_the_data_register_documents(client: AsyncClient):
     wb = load_workbook(io.BytesIO(exported))
     assert "Documents" in wb.sheetnames
     rows = list(wb["Documents"].iter_rows(values_only=True))
-    docs = [dict(zip(rows[1], r)) for r in rows[2:]]   # rows[0] = banner
+    docs = [dict(zip(rows[1], r, strict=False)) for r in rows[2:]]   # rows[0] = banner
 
     coi = next(d for d in docs if d["Document"] == "Certificate of Incorporation")
     assert coi["Register"] == "Leads" and coi["Reference"] == lead["lead_no"]

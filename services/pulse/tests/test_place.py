@@ -28,7 +28,8 @@ def test_the_row_keys_are_the_screens_and_the_registers():
     mine = {sec: {r for r, _ in rows} for sec, rows in ROWS.items()}
     assert mine == screen
     reg = (ROOT / "services/register/app/repositories/ingest.py").read_text()
-    regrows = dict(re.findall(r'"([a-z_]+)": \{([^}]*)\}', reg[reg.index("READER_ROWS"):reg.index("def reader_slot")]))
+    regrows = dict(re.findall(r'"([a-z_]+)": \{([^}]*)\}',
+                              reg[reg.index("READER_ROWS"):reg.index("def reader_slot")]))
     assert {k: set(re.findall(r'"([a-z0-9_]+)"', v)) for k, v in regrows.items()} == screen
 
 
@@ -71,7 +72,8 @@ def _xlsx(sheets: list[str], cells: list[str]) -> bytes:
     with zipfile.ZipFile(buf, "w") as z:
         z.writestr("xl/workbook.xml", "<workbook><sheets>" + "".join(
             f'<sheet name="{s}" sheetId="{i}"/>' for i, s in enumerate(sheets, 1)) + "</sheets></workbook>")
-        z.writestr("xl/sharedStrings.xml", "<sst>" + "".join(f"<si><t>{c}</t></si>" for c in cells) + "</sst>")
+        z.writestr("xl/sharedStrings.xml",
+                   "<sst>" + "".join(f"<si><t>{c}</t></si>" for c in cells) + "</sst>")
     return buf.getvalue()
 
 
@@ -111,7 +113,8 @@ class FakeModel:
         self.answer = answer
         self.asked: list[str] = []
 
-    async def ask_json(self, system: str, content: str, *, key: str, max_tokens: int = 1024) -> dict[str, Any]:
+    async def ask_json(self, system: str, content: str, *, key: str,
+                       max_tokens: int = 1024) -> dict[str, Any]:
         self.asked.append(content)
         if isinstance(self.answer, Exception):
             raise self.answer
@@ -125,10 +128,13 @@ async def test_the_model_places_by_content_only_from_the_lists_and_above_the_bar
                                             "what": "HDFC bank statement"}), "scan_0001.pdf", [], text)
     assert got["section"] == "bank" and got["row"] == "bs12" and got["how"].startswith("read the document")
     # a row from another folder is dropped; an unknown folder or low confidence is no answer
-    got = await place_by_content(FakeModel({"section": "bank", "row": "stock", "confidence": 0.9}), "x.pdf", [], text)
+    got = await place_by_content(FakeModel({"section": "bank", "row": "stock", "confidence": 0.9}),
+                                 "x.pdf", [], text)
     assert got["row"] is None
-    assert await place_by_content(FakeModel({"section": "misc", "confidence": 0.99}), "x.pdf", [], text) is None
-    assert await place_by_content(FakeModel({"section": "bank", "confidence": 0.4}), "x.pdf", [], text) is None
+    assert await place_by_content(FakeModel({"section": "misc", "confidence": 0.99}),
+                                  "x.pdf", [], text) is None
+    assert await place_by_content(FakeModel({"section": "bank", "confidence": 0.4}),
+                                  "x.pdf", [], text) is None
     assert await place_by_content(FakeModel({"section": "bank", "confidence": 0.9}), "x.pdf", [], "") is None
 
 
@@ -137,7 +143,8 @@ async def test_without_a_model_only_the_documents_title_is_read():
     from app.mail.extract import EngineUnavailableError
 
     got = await place_by_content(FakeModel(EngineUnavailableError("no key")), "scan.pdf", [],
-                                 "SANCTION LETTER\nRef 123\nWe are pleased to sanction a stock statement facility")
+                                 "SANCTION LETTER\nRef 123\n"
+                                 "We are pleased to sanction a stock statement facility")
     assert got == {"section": "bank", "row": "sanc", "how": "the document's title", "what": "sanction letter"}
 
     class Stub:
@@ -148,12 +155,14 @@ async def test_without_a_model_only_the_documents_title_is_read():
 @pytest.mark.asyncio
 async def test_new_documents_get_their_row_and_the_unnamed_ones_are_read():
     model = FakeModel({"section": "monitor", "row": "stock", "confidence": 0.85, "what": "stock statement"})
-    f = await place_fields({"kind": "email", "section": "bank", "meta": {}}, b"", "HDFC statement.pdf", "", model)
+    f = await place_fields({"kind": "email", "section": "bank", "meta": {}}, b"", "HDFC statement.pdf", "",
+                           model)
     assert f["row"] == "bs12" and not model.asked, "the name decides: the model is not asked"
     assert f["meta"]["placed"] == "name", "placed: on file, not in review"
     f = await place_fields({"kind": "drive", "section": None, "meta": {"path": "PD/Own Book/Pulze/Misc",
                                                                         "team_folder": True}},
-                           _pdf(["Stock statement as on 31 Mar 2026"]), "scan_0001.pdf", "application/pdf", model)
+                           _pdf(["Stock statement as on 31 Mar 2026"]), "scan_0001.pdf", "application/pdf",
+                           model)
     assert (f["section"], f["row"]) == ("monitor", "stock")
     assert f["meta"]["placed_by"].startswith("read the document") and f["meta"]["placed"] == "content"
     # a scan with no text: nothing places it. From the team's own Drive it is still on file
@@ -161,7 +170,8 @@ async def test_new_documents_get_their_row_and_the_unnamed_ones_are_read():
     f = await place_fields({"kind": "drive", "section": None, "meta": {"team_folder": True}},
                            b"\xff\xd8", "IMG_1.jpg", "image/jpeg", model)
     assert f.get("section") is None and "placed" not in f["meta"] and f["meta"]["team_folder"] is True
-    f = await place_fields({"kind": "email", "section": None, "meta": {}}, b"\xff\xd8", "IMG_1.jpg", "image/jpeg", model)
+    f = await place_fields({"kind": "email", "section": None, "meta": {}}, b"\xff\xd8", "IMG_1.jpg",
+                           "image/jpeg", model)
     assert f.get("section") is None and "placed" not in f["meta"] and not f["meta"].get("team_folder")
     # inside a zip: the zip's name speaks for a file whose name says nothing
     f = await place_fields({"kind": "email", "section": "monitor",
@@ -179,9 +189,12 @@ async def test_documents_filed_before_go_onto_rows_and_the_unsorted_are_read_onc
          "company": ["Pulze Batteries"]},
         {"id": "d3", "name": "Stock statement Mar.pdf", "section": "monitor", "row": "stock", "kind": "drive",
          "path": "PD/Own Book/Pulze/Stock", "company": ["Pulze Batteries"]},
-        {"id": "d4", "name": "IMG_2231.jpg", "section": "From email", "row": None, "kind": "email", "company": []},
-        {"id": "d5", "name": "Audited FY25.pdf", "section": "kyc", "row": None, "kind": "email", "company": []},
-        {"id": "p1", "name": "Bank statement.pdf", "section": "bank", "row": None, "kind": None, "company": []},
+        {"id": "d4", "name": "IMG_2231.jpg", "section": "From email", "row": None, "kind": "email",
+         "company": []},
+        {"id": "d5", "name": "Audited FY25.pdf", "section": "kyc", "row": None, "kind": "email",
+         "company": []},
+        {"id": "p1", "name": "Bank statement.pdf", "section": "bank", "row": None, "kind": None,
+         "company": []},
     ]
     files = {"d2": _pdf(["SANCTION LETTER", "Ref SBI/2026"]), "d4": b"\xff\xd8",
              "d1": _pdf(["HDFC BANK", "Statement period: 01/04/2025 to 30/09/2025"])}
@@ -245,7 +258,8 @@ def test_the_months_a_document_covers(text, row, want):
 
 def test_a_name_signature_leaves_out_dates_numbers_and_noise():
     from app.docs.place import name_signature
-    assert name_signature("Stock_AsOf_20251231 (2).xlsx") == name_signature("Stock AsOf 20260131.xlsx") == "stock"
+    assert (name_signature("Stock_AsOf_20251231 (2).xlsx") == name_signature("Stock AsOf 20260131.xlsx")
+            == "stock")
     assert name_signature("Drawing Power Mar-26 FINAL.pdf") == "drawing power"
     assert name_signature("scan_0012.pdf") is None and name_signature("Document (3).pdf") is None
 
@@ -255,7 +269,8 @@ async def test_a_persons_move_is_learnt_and_used_for_the_next_file():
     from app.docs.place import learn
     lessons: dict[str, Any] = {}
     assert learn(lessons, "QIS Mar-26.pdf", "monitor", "stock", by="prateek@evamfinance.com") == "qis"
-    assert learn(lessons, "scan_0001.pdf", "bank", None, by="x") is None, "a name that says nothing teaches nothing"
+    assert learn(lessons, "scan_0001.pdf", "bank", None, by="x") is None, (
+        "a name that says nothing teaches nothing")
     f = await place_fields({"kind": "email", "section": "fin", "meta": {}}, b"", "QIS Jun-26.pdf", "", None,
                            lessons=lessons)
     assert (f["section"], f["row"]) == ("monitor", "stock")
@@ -265,7 +280,8 @@ async def test_a_persons_move_is_learnt_and_used_for_the_next_file():
 
 @pytest.mark.asyncio
 async def test_new_documents_carry_their_period_from_the_name_or_their_words():
-    f = await place_fields({"kind": "email", "section": "bank", "meta": {}}, b"", "SBI statement Apr-Sep 2025.pdf", "", None)
+    f = await place_fields({"kind": "email", "section": "bank", "meta": {}}, b"",
+                           "SBI statement Apr-Sep 2025.pdf", "", None)
     assert f["meta"]["period"] == {"from": "2025-04", "to": "2025-09"}
     f = await place_fields({"kind": "email", "section": "bank", "meta": {}},
                            _pdf(["Account Statement", "Period: 01-Oct-2025 to 31-Mar-2026"]), "Statement.pdf",

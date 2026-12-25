@@ -379,7 +379,7 @@ async def test_the_roster_reconciles_from_access(client: AsyncClient, monkeypatc
     roster-only fields untouched, never deleted, collisions reported not guessed."""
     from app.api import people_sync
 
-    ADMIN = {"X-User-Email": "admin@evamfinance.com", "X-User-Roles": "Admin",
+    admin = {"X-User-Email": "admin@evamfinance.com", "X-User-Roles": "Admin",
              "X-User-Id": "8c5a2c1e-0000-4000-8000-00000000000a"}
 
     # An existing roster row with roster-only data the sync must not touch —
@@ -387,11 +387,11 @@ async def test_the_roster_reconciles_from_access(client: AsyncClient, monkeypatc
     assert (await client.post("/v1/people", json={
         "name": "Priya", "full_name": "E2E Priya Nair", "role": "RM",
         "email": "e2e.rm@evamfinance.com", "geography": "Karnataka"},
-        headers=ADMIN)).status_code == 201
+        headers=admin)).status_code == 201
     # A leaver who IS on the roster: the sync marks them inactive (never deletes).
     assert (await client.post("/v1/people", json={
         "name": "gone", "full_name": "Left The Firm", "role": "BDRM",
-        "email": "gone@evamfinance.com"}, headers=ADMIN)).status_code == 201
+        "email": "gone@evamfinance.com"}, headers=admin)).status_code == 201
 
     access_users = [
         {"id": "u1", "email": "e2e.rm@evamfinance.com", "full_name": "E2E Priya Nair",
@@ -409,7 +409,7 @@ async def test_the_roster_reconciles_from_access(client: AsyncClient, monkeypatc
 
     monkeypatch.setattr(people_sync, "_list_access_users", fake_list)
 
-    r = await client.post("/v1/internal/people/sync-access", headers=ADMIN)
+    r = await client.post("/v1/internal/people/sync-access", headers=admin)
     assert r.status_code == 200, r.text
     out = r.json()
     # The inactive u3 UPDATES its existing row; an inactive user with NO row would be
@@ -421,19 +421,19 @@ async def test_the_roster_reconciles_from_access(client: AsyncClient, monkeypatc
     # Priya: role now matches Access; geography (roster-only) survived.
     got = (await client.get("/v1/people/resolve",
                             params={"name": "e2e.rm@evamfinance.com"},
-                            headers=ADMIN)).json()
+                            headers=admin)).json()
     assert got["resolved"]["role"] == "BDRM, Syn RM, AM RM"
     # Divya is now on the roster (no short_name in Access → handle = e-mail local
     # part, the same key VocX uses); the leaver is inactive, not deleted.
     divya = (await client.get("/v1/people/resolve", params={"name": "E2E Divya Rao"},
-                              headers=ADMIN)).json()
+                              headers=admin)).json()
     assert divya["resolved"] and divya["resolved"]["name"] == "e2e.checker"
     leaver = (await client.get("/v1/people/resolve", params={"name": "gone"},
-                               headers=ADMIN)).json()
+                               headers=admin)).json()
     assert leaver["resolved"]["inactive"] is True
 
     # Idempotent: a second run changes nothing.
-    again = (await client.post("/v1/internal/people/sync-access", headers=ADMIN)).json()
+    again = (await client.post("/v1/internal/people/sync-access", headers=admin)).json()
     assert again["created"] == [] and again["updated"] == []
 
 
@@ -443,25 +443,25 @@ async def test_a_deleted_person_frees_their_name(client: AsyncClient, monkeypatc
     The sync must not undo the release by resurrecting the deactivated user."""
     from app.api import people_sync
 
-    ADMIN = {"X-User-Email": "admin@evamfinance.com", "X-User-Roles": "Admin",
+    admin = {"X-User-Email": "admin@evamfinance.com", "X-User-Roles": "Admin",
              "X-User-Id": "8c5a2c1e-0000-4000-8000-00000000000a"}
 
     first = (await client.post("/v1/people", json={
         "name": "Arun", "full_name": "Arun Menon", "role": "Credit Head",
-        "email": "e2e.maker@evamfinance.com"}, headers=ADMIN))
+        "email": "e2e.maker@evamfinance.com"}, headers=admin))
     assert first.status_code == 201, first.text
 
     # Same full name, different mailbox → refused, naming the holder.
     dup = await client.post("/v1/people", json={
         "name": "Arun", "full_name": "Arun Menon", "role": "Credit Head",
-        "email": "arun.menon@evamfinance.com"}, headers=ADMIN)
+        "email": "arun.menon@evamfinance.com"}, headers=admin)
     assert dup.status_code == 422, dup.text
     assert "already on the roster" in dup.text
     assert "e2e.maker@evamfinance.com" in dup.text
 
     # The employee is deleted (Access keeps the deactivated user; roster soft-deletes).
     assert (await client.delete(f"/v1/people/{first.json()['id']}",
-                                headers=ADMIN)).status_code == 204
+                                headers=admin)).status_code == 204
 
     # A sync that still sees the deactivated Access user must NOT resurrect the row.
     async def fake_list(tenant_code):  # noqa: ANN001
@@ -470,27 +470,27 @@ async def test_a_deleted_person_frees_their_name(client: AsyncClient, monkeypatc
                  "is_active": False}]
     monkeypatch.setattr(people_sync, "_list_access_users", fake_list)
     synced = (await client.post("/v1/internal/people/sync-access",
-                                headers=ADMIN)).json()
+                                headers=admin)).json()
     assert synced["created"] == []
 
     # The name is free: the successor (or namesake) can be hired.
     again = await client.post("/v1/people", json={
         "name": "Arun", "full_name": "Arun Menon", "role": "Credit Head",
-        "email": "arun.menon@evamfinance.com"}, headers=ADMIN)
+        "email": "arun.menon@evamfinance.com"}, headers=admin)
     assert again.status_code == 201, again.text
 
 
 async def test_a_leavers_book_hands_over_whole(client: AsyncClient):
     """Every row the leaver owns — by EITHER of their names — moves to the successor in
     one call, with counts; their active assignments end and mirror to the successor."""
-    ADMIN = {"X-User-Email": "admin@evamfinance.com", "X-User-Roles": "Admin",
+    admin = {"X-User-Email": "admin@evamfinance.com", "X-User-Roles": "Admin",
              "X-User-Id": "8c5a2c1e-0000-4000-8000-00000000000a"}
     for body in ({"name": "Priya", "full_name": "E2E Priya Nair", "role": "BDRM",
                   "email": "e2e.rm@evamfinance.com"},
                  {"name": "Kiran", "full_name": "E2E Kiran Shah", "role": "BDRM",
                   "email": "kiran@evamfinance.com"}):
         assert (await client.post("/v1/people", json=body,
-                                  headers=ADMIN)).status_code == 201
+                                  headers=admin)).status_code == 201
 
     ent = (await client.post("/v1/entities", json={
         "code": f"HB-{uuid.uuid4().hex[:6]}", "legal_name": "Handover Book Co"})).json()
@@ -504,7 +504,7 @@ async def test_a_leavers_book_hands_over_whole(client: AsyncClient):
         "entity_id": ent["id"], "rm": "Priya", "analyst": "Priya"})).json()
 
     r = await client.post("/v1/internal/people/handover", json={
-        "from_person": "e2e.rm@evamfinance.com", "to_person": "Kiran"}, headers=ADMIN)
+        "from_person": "e2e.rm@evamfinance.com", "to_person": "Kiran"}, headers=admin)
     assert r.status_code == 200, r.text
     out = r.json()
     assert out["moved"]["leads"] == 2
@@ -512,14 +512,14 @@ async def test_a_leavers_book_hands_over_whole(client: AsyncClient):
     assert out["to"] == "E2E Kiran Shah"
 
     for lid in (lead1["id"], lead2["id"]):
-        got = (await client.get(f"/v1/leads/{lid}", headers=ADMIN)).json()
+        got = (await client.get(f"/v1/leads/{lid}", headers=admin)).json()
         assert got["rm"] == "Kiran", got
     assert (await client.get(f"/v1/lending/{lend['id']}",
-                             headers=ADMIN)).json()["rm"] == "Kiran"
+                             headers=admin)).json()["rm"] == "Kiran"
 
     # Guard rails: no self-handover, no inactive successor, ambiguity refused upstream.
     self_h = await client.post("/v1/internal/people/handover", json={
-        "from_person": "Kiran", "to_person": "kiran@evamfinance.com"}, headers=ADMIN)
+        "from_person": "Kiran", "to_person": "kiran@evamfinance.com"}, headers=admin)
     assert self_h.status_code == 422
 
 
@@ -529,56 +529,56 @@ async def test_a_row_naming_you_is_your_book_everywhere(client: AsyncClient):
     and vertical-head defaults, never the NAME on the row. Now that rm/analyst resolve
     against the roster, the name is an ownership fact, and it must hold on every
     surface at once: the list, the direct GET, the write, and the company reads."""
-    ADMIN = {"X-User-Email": "admin@evamfinance.com", "X-User-Roles": "Admin",
+    admin = {"X-User-Email": "admin@evamfinance.com", "X-User-Roles": "Admin",
              "X-User-Id": "8c5a2c1e-0000-4000-8000-00000000000a"}
-    PRIYA = {"X-User-Email": "e2e.rm@evamfinance.com", "X-User-Roles": "BDRM",
+    priya = {"X-User-Email": "e2e.rm@evamfinance.com", "X-User-Roles": "BDRM",
              "X-User-Id": "8c5a2c1e-0000-4000-8000-0000000000b1"}
     assert (await client.post("/v1/people", json={
         "name": "Priya", "full_name": "E2E Priya Nair", "role": "BDRM",
-        "email": "e2e.rm@evamfinance.com"}, headers=ADMIN)).status_code == 201
+        "email": "e2e.rm@evamfinance.com"}, headers=admin)).status_code == 201
 
     ent = (await client.post("/v1/entities", json={
         "code": f"NB-{uuid.uuid4().hex[:6]}", "legal_name": "NameBook Co"},
-        headers=ADMIN)).json()
+        headers=admin)).json()
     # Admin creates the lead (so created_by is NOT Priya, and no assignment exists) —
     # but the rm column names her, in three different spellings across three rows.
     lead_ids = []
     for rm in ("Priya", "E2E Priya Nair", "e2e.rm"):
         lead = (await client.post("/v1/leads", json={
             "company": "NameBook Co", "entity_id": ent["id"], "rm": rm},
-            headers=ADMIN)).json()
+            headers=admin)).json()
         lead_ids.append(lead["id"])
 
     # LIST: all three are her book.
-    lst = (await client.get("/v1/leads", params={"limit": 100}, headers=PRIYA)).json()
+    lst = (await client.get("/v1/leads", params={"limit": 100}, headers=priya)).json()
     ids = {r["id"] for r in (lst.get("items") or lst)}
     assert set(lead_ids) <= ids, "a lead naming the user must appear in their list"
 
     # DIRECT GET + WRITE on the row that names her by the raw local part.
-    got = await client.get(f"/v1/leads/{lead_ids[2]}", headers=PRIYA)
+    got = await client.get(f"/v1/leads/{lead_ids[2]}", headers=priya)
     assert got.status_code == 200, got.text
     patched = await client.patch(f"/v1/leads/{lead_ids[2]}",
-                                 json={"temperature": "Hot"}, headers=PRIYA)
+                                 json={"temperature": "Hot"}, headers=priya)
     assert patched.status_code == 200, patched.text
 
     # COMPANY surfaces follow: the dossier of a company whose line names her opens.
-    dossier = await client.get(f"/v1/entities/{ent['id']}/dossier", headers=PRIYA)
+    dossier = await client.get(f"/v1/entities/{ent['id']}/dossier", headers=priya)
     assert dossier.status_code == 200, dossier.text
 
     # And a row naming SOMEBODY ELSE is still not hers.
     other = (await client.post("/v1/leads", json={
         "company": "NameBook Co", "entity_id": ent["id"], "rm": "Somebody Else"},
-        headers=ADMIN)).json()
+        headers=admin)).json()
     # The company is in her scope (its other lines name her), so the row is readable —
     # but remove the company link and the name alone decides:
     ent2 = (await client.post("/v1/entities", json={
         "code": f"NB-{uuid.uuid4().hex[:6]}", "legal_name": "NotHers Co"},
-        headers=ADMIN)).json()
+        headers=admin)).json()
     foreign = (await client.post("/v1/leads", json={
         "company": "NotHers Co", "entity_id": ent2["id"], "rm": "Somebody Else"},
-        headers=ADMIN)).json()
+        headers=admin)).json()
     assert other["id"]  # (readable via company connection — intended)
-    denied = await client.get(f"/v1/leads/{foreign['id']}", headers=PRIYA)
+    denied = await client.get(f"/v1/leads/{foreign['id']}", headers=priya)
     assert denied.status_code == 403, denied.text
 
 

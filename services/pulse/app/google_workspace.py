@@ -84,7 +84,8 @@ class Workspace:
             self.error = (f"PRISM is not allowed to read the key file — on the server run: sudo chown "
                           f"{os.getuid()}:{os.getgid()} deploy/compose/pulse-secrets/workspace-sa.json, "
                           f"then docker compose restart pulse")
-            log.error("pulse_workspace_key_unreadable", extra={"error": "permission denied", "uid": os.getuid()})
+            log.error("pulse_workspace_key_unreadable",
+                      extra={"error": "permission denied", "uid": os.getuid()})
         except (OSError, ValueError, TypeError) as exc:
             self.error = f"the key file could not be read ({type(exc).__name__})"
             log.error("pulse_workspace_key_unreadable", extra={"error": str(exc)[:200]})

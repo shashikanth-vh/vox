@@ -49,6 +49,9 @@ dependencies:
   - name: workflows
     version: "0.1.0"
     condition: workflows.enabled
+  - name: chitti
+    version: "0.1.0"
+    condition: chitti.enabled
   - name: ui
     version: "0.1.0"
     condition: ui.enabled

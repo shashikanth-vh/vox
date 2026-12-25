@@ -46,7 +46,7 @@ def mark_suspect_segments(segments: list[dict]) -> list[dict]:
         text = (seg.get("text") or "").strip()
         reason = None
         nsp = seg.get("no_speech_prob")
-        if isinstance(nsp, (int, float)) and nsp >= NO_SPEECH_THRESHOLD:
+        if isinstance(nsp, int | float) and nsp >= NO_SPEECH_THRESHOLD:
             reason = f"no_speech_prob {nsp:.2f}"
         elif _degenerate_repetition(text):
             reason = "degenerate repetition"

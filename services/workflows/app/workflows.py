@@ -116,6 +116,13 @@ _SA_BUSINESS_STATUS = SearchAttributeKey.for_keyword("PrismBusinessStatus")
 _SA_SUBJECT = SearchAttributeKey.for_keyword("PrismSubject")
 
 
+# Patch id (workflow.patched) for the decision loops' "finish queued work before the
+# decision" rule — new runs take it; histories recorded before it replay without it.
+_DRAIN_BEFORE_DECISION = "drain-queues-before-decision"
+# Patch id for the covenant monitor clearing ``sweep_now`` before (not after) each sweep.
+_SWEEP_NOW_CLEARED_FIRST = "covenant-sweep-now-cleared-first"
+
+
 class _Foundation:
     """The shared run-control + SLA state machine for a decision-waiting workflow.
 
@@ -947,13 +954,16 @@ class DealStructuringWorkflow:
                 # evidence row per (decision_ref, kind), and Temporal REUSES a closed
                 # workflow's id for the next attempt — so the ref must be unique per
                 # revision (v1 vs v2 within a run) AND per attempt (reject → re-raise),
-                # or the reject-and-raise-again loop dies on its second lap.
+                # or the reject-and-raise-again loop dies on its second lap. And per LINE:
+                # the index has no subject in it, so a two-facility deal's second line
+                # would otherwise be refused.
                 note_ev = await workflow.execute_activity(
                     activities.attach_evidence,
                     args=["Lending", str(line.get("id")), "credit_note",
                           inp.credit_note_reference, None,
                           "Structured credit note circulated to committee (v1)", caller,
-                          f"{wf_id}:{workflow.info().run_id[:12]}:credit-note:v1"],
+                          f"{wf_id}:{workflow.info().run_id[:12]}:credit-note:v1"
+                          f":line:{line.get('id')}"],
                     **_DURABLE_IO)
                 evidence_ids.append(note_ev.get("id"))
 
@@ -1019,7 +1029,8 @@ class DealStructuringWorkflow:
                               f"Revised credit note circulated to committee "
                               f"(v{self._note_version}"
                               + (f", by {revised_by}" if revised_by else "") + ")",
-                              caller, f"{wf_id}:{workflow.info().run_id[:12]}:credit-note:v{self._note_version}"],
+                              caller, f"{wf_id}:{workflow.info().run_id[:12]}:credit-note:v{self._note_version}"
+                              f":line:{line.get('id')}"],
                         **_DURABLE_IO)
                     evidence_ids.append(ev.get("id"))
                 self._stage = "Awaiting committee decision"
@@ -1064,6 +1075,13 @@ class DealStructuringWorkflow:
                     decided_by=self._fnd.cancelled_by,
                     stage=lines[0].get("stage"), evidence_ids=evidence_ids,
                     note=self._fnd.cancel_note)
+            # Anything signalled while this lap was busy (it queued behind the decision's
+            # wake-up) is handled BEFORE the decision is acted on: the run ends on a verified
+            # decision, so leaving it queued would drop it without a trace. Patched so runs
+            # already in flight replay their recorded history unchanged.
+            if ((self._note_revisions or self._fnd.controls)
+                    and workflow.patched(_DRAIN_BEFORE_DECISION)):
+                continue
             if not self._notified:
                 continue
             self._notified = False
@@ -1444,6 +1462,10 @@ class SyndicationMandateWorkflow:
                     status="Cancelled", decided_by=self._fnd.cancelled_by,
                     im_version=self._im_version, evidence_ids=evidence_ids,
                     note=self._fnd.cancel_note)
+            # Queued work before the decision (same rule as DealStructuringWorkflow).
+            if ((self._im_queue or self._lender_queue or self._fnd.controls)
+                    and workflow.patched(_DRAIN_BEFORE_DECISION)):
+                continue
             if not self._notified:
                 continue
             self._notified = False
@@ -1745,7 +1767,11 @@ class AssetMonetisationWorkflow:
                     args=["AssetMonetisation", inp.asset_mon_id, "am_nda", ref, None,
                           f"NDA signed for buyer row {row_id}"
                           + (" — data-room access GRANTED" if data_room else "")
-                          + (f" (by {by})" if by else ""), caller],
+                          + (f" (by {by})" if by else ""), caller,
+                          # One decision_ref backs one record per kind (the Register's
+                          # unique index): each NDA gets its own, as the teaser does, or a
+                          # mandate's second NDA is refused and the run retries forever.
+                          f"{wf_id}:{workflow.info().run_id[:12]}:nda:{len(evidence_ids)}"],
                     **_DURABLE_IO)
                 evidence_ids.append(ev.get("id"))
                 await _emit_ops("am_nda", {"subject": subject, "buyer_row": row_id,
@@ -1760,7 +1786,10 @@ class AssetMonetisationWorkflow:
                           ref or f"offer/{wf_id}/{len(self._offers) + 1}", None,
                           f"{'Binding offer' if kind == 'binding' else 'NBO'} from buyer "
                           f"row {row_id}: {amount} Cr"
-                          + (f" (by {by})" if by else ""), caller],
+                          + (f" (by {by})" if by else ""), caller,
+                          # Its own decision_ref per offer (see the NDA above): an NBO
+                          # followed by a binding offer is the normal sale.
+                          f"{wf_id}:{workflow.info().run_id[:12]}:offer:{len(self._offers) + 1}"],
                     **_DURABLE_IO)
                 evidence_ids.append(ev.get("id"))
                 self._offers.append({"buyer_row": row_id, "kind": kind,
@@ -1825,6 +1854,11 @@ class AssetMonetisationWorkflow:
                     decided_by=self._fnd.cancelled_by,
                     teaser_version=self._teaser_version, offers=self._offers,
                     evidence_ids=evidence_ids, note=self._fnd.cancel_note)
+            # Queued work before the decision (same rule as DealStructuringWorkflow).
+            if ((self._teaser_queue or self._buyer_queue or self._nda_queue
+                    or self._offer_queue or self._fnd.controls)
+                    and workflow.patched(_DRAIN_BEFORE_DECISION)):
+                continue
             if not self._notified:
                 continue
             self._notified = False
@@ -2275,6 +2309,12 @@ class CovenantMonitorWorkflow:
         _upsert_search(inp.emit_search_attributes, "Monitoring",
                        f"Covenants:{inp.caller.tenant or 'default'}")
         while not self._stopped:
+            # A sweep_now that arrives WHILE this sweep runs asks for another sweep, so the
+            # flag is cleared BEFORE sweeping — clearing it afterwards swallowed that request
+            # and the run slept the whole interval. Patched: older histories replay unchanged.
+            clear_first = workflow.patched(_SWEEP_NOW_CLEARED_FIRST)
+            if clear_first:
+                self._sweep_now = False
             report = await workflow.execute_activity(
                 activities.sweep_covenants, args=[inp.horizon_days, inp.caller],
                 start_to_close_timeout=timedelta(minutes=2), retry_policy=_DURABLE)
@@ -2301,7 +2341,8 @@ class CovenantMonitorWorkflow:
                     notify_to=list(inp.notify), severity="critical")
             if self._stopped:
                 break
-            self._sweep_now = False
+            if not clear_first:
+                self._sweep_now = False
             try:
                 await workflow.wait_condition(
                     lambda: self._stopped or self._sweep_now,

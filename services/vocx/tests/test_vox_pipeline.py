@@ -6,13 +6,11 @@ from __future__ import annotations
 
 import json
 import time
-
-import pytest
+from pathlib import Path
 
 from app.vocx.pipeline import PipelineRunner, mark_suspect_segments
 from app.vocx.pipeline.runner import MAX_RETRIES
 from app.vocx.pipeline.structure import MODEL_LIVE, MODEL_NOTE
-
 
 # ------------------------------------------------------------------ test doubles
 
@@ -543,10 +541,10 @@ def test_calendar_event_carries_the_promised_reminder():
     from app.vocx.google.workspace import CalendarWriter
 
     class FakeEvents:
-        def insert(self, calendarId, body):
+        def insert(self, calendarId, body):  # noqa: N803 - the Google API's own keyword
             self.body = body
             class _X:
-                def execute(_s):
+                def execute(self):
                     return {"id": "e1", "htmlLink": "http://cal/e1", "start": body["start"]}
             return _X()
 
@@ -582,7 +580,7 @@ def test_a_video_follow_up_gets_a_real_google_meet_room():
             self.calls.append(kwargs)
             refuse = self.refuse and "conferenceData" in kwargs["body"]
             class _X:
-                def execute(_s):
+                def execute(self):
                     if refuse:
                         raise RuntimeError("conference not allowed")
                     out = {"id": "e2", "htmlLink": "http://cal/e2",
@@ -643,9 +641,8 @@ def test_date_rules_reach_the_prompt_context():
 def test_auth_tickets_are_single_use_and_expire(tmp_path):
     """The Connect Google tab is bearer-less: its identity is a single-use
     ticket minted by the authenticated call. Replay dies, expiry dies."""
-    import time
-    from app.vocx.core.server import VocxApp
     from app.vocx.core.atlas import AtlasStore
+    from app.vocx.core.server import VocxApp
 
     app = VocxApp(store=AtlasStore({}), config={
         "google": {"tokens_dir": str(tmp_path)}, "thresholds": {}, "scores": {}})
@@ -656,9 +653,11 @@ def test_auth_tickets_are_single_use_and_expire(tmp_path):
     # age it past the 300s window on disk
     import json as _j
     p = app._ticket_path()
-    data = _j.load(open(p))
+    with open(p) as fh:
+        data = _j.load(fh)
     data[t2]["ts"] -= 301
-    _j.dump(data, open(p, "w"))
+    with open(p, "w") as fh:
+        _j.dump(data, fh)
     assert app._ticket_pop(t2) is None           # expired
 
 
@@ -779,7 +778,7 @@ def test_segment_store_appends_reads_finalizes_and_caps(tmp_path):
     assert m["bytes_total"] == len(b"hello world") + len(b"segment two")
     assert m["elapsed"] == 20 and m["rm"] == "Ananda H"
     paths = st.segment_paths("cap-abc-123")
-    assert [open(p, "rb").read() for p in paths] == [b"hello world", b"segment two"]
+    assert [Path(p).read_bytes() for p in paths] == [b"hello world", b"segment two"]
     # the caller's resume list finds it; a stranger's does not
     assert st.unfinished_for("ananda h")[0]["segments"] == 2
     assert st.unfinished_for("someone else") == []
@@ -940,6 +939,7 @@ def test_quick_lane_marker_survives_by_ref_and_defaults_safe(tmp_path):
     on the persistent volume: a retry after a restart still uses the model the
     user picked, and a missing marker degrades to the accurate default."""
     import logging
+
     from app.vocx.core.server import VocxApp
     app = VocxApp.__new__(VocxApp)
     app.log = logging.getLogger("t")
@@ -1097,4 +1097,5 @@ def test_dual_readings_are_reconciled_and_the_lender_list_reaches_the_resolver()
     flags = a["common"]["data_quality_flags"]["value"]
     assert any("disagree" in f and "'25'" in f and "'40'" in f for f in flags)
     assert b["lending"]["existing_bankers"]["value"] == "Kotak Mahindra Bank"
-    assert any("'Kotak Bank' → 'Kotak Mahindra Bank'" in f for f in b["common"]["data_quality_flags"]["value"])
+    assert any("'Kotak Bank' → 'Kotak Mahindra Bank'" in f
+               for f in b["common"]["data_quality_flags"]["value"])

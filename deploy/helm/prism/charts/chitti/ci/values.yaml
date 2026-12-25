@@ -1,7 +1,9 @@
-# Render-only fixture. These references do not provision credentials.
-artifactId: fixture
+# Example values CI renders the chart with (`helm template ... -f ci/values.yaml`). The
+# chart requires these on purpose, so a real install can never start without them;
+# none of them is a credential.
+artifactId: ci-render-only
 credentials:
-  existingSecret: fixture-chitti-credentials
+  existingSecret: prism-chitti-ci
 provider:
-  baseUrl: https://provider.invalid/v1
-  model: fixture
+  baseUrl: https://api.example.invalid/v1
+  model: example-model

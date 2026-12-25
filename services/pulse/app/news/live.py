@@ -32,13 +32,16 @@ import hashlib
 import re
 import time
 import urllib.parse
-import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
+
+# Fetched XML is parsed with defusedxml: entity expansion and external references
+# in a feed are refused instead of expanded.
+from defusedxml.ElementTree import fromstring as parse_xml
 from evam_backend_core.logging import get_logger
 
 from app.news.schedules import desk_tz, trading_name
@@ -202,7 +205,7 @@ def parse_feed(xml_text: str, via: str) -> list[dict[str, Any]]:
     body that is not XML, for the caller to report as that feed's failure."""
     # The standard parser refuses external entities and DTD fetches; a hostile feed
     # can cost a parse, not a file read. Bounded by the HTTP body anyway.
-    root = ET.fromstring(xml_text)  # noqa: S314
+    root = parse_xml(xml_text)
     out: list[dict[str, Any]] = []
     for el in root.iter():
         if _local(el.tag) not in ("item", "entry"):

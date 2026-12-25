@@ -35,7 +35,8 @@ SECTION_TITLES: dict[str, str] = {
     "ops": "Business & Operations", "fin": "Financial Statements & Tax",
     "bank": "Banking & Existing Borrowings", "proj": "Projects, Assets & Security",
     "deal": "Funding Requests & Transactions", "work": "Analyst Workings",
-    "cam": "Credit Appraisal & Approvals", "sanc_disb": "Sanctions, Agreements & Disbursements (Evam's facility)",
+    "cam": "Credit Appraisal & Approvals",
+    "sanc_disb": "Sanctions, Agreements & Disbursements (Evam's facility)",
     "monitor": "Monitoring & Collections", "corr": "General Correspondence & Clarifications",
     "meet": "Meetings & Meeting Records",
 }
@@ -189,8 +190,8 @@ async def place_by_content(extractor: Any, filename: str, folders: list[str], te
     # No model: the document's own title, read like a file name — and only a title that
     # names a checklist row ("STATEMENT OF ACCOUNT", "SANCTION LETTER") is trusted.
     title = _clean(_title_lines(text))
-    sec = section_for(title, [])
-    row = row_for(sec, title, []) if sec else None
-    if sec is None or row is None:
+    title_sec = section_for(title, [])
+    title_row = row_for(title_sec, title, []) if title_sec else None
+    if title_sec is None or title_row is None:
         return None
-    return {"section": sec, "row": row, "how": "the document's title", "what": title[:80]}
+    return {"section": title_sec, "row": title_row, "how": "the document's title", "what": title[:80]}

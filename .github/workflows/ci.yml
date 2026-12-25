@@ -276,6 +276,11 @@ jobs:
           echo "OK: multi-issuer + allowlist render, and both env vars reach the container"
           for c in deploy/helm/prism/charts/*/; do
             echo "::group::helm template $c"
-            helm template "$(basename "$c")" "$c" > /dev/null
+            # A chart that requires values (chitti) carries an example set in ci/values.yaml.
+            if [ -f "$c/ci/values.yaml" ]; then
+              helm template "$(basename "$c")" "$c" -f "$c/ci/values.yaml" > /dev/null
+            else
+              helm template "$(basename "$c")" "$c" > /dev/null
+            fi
             echo "::endgroup::"
           done

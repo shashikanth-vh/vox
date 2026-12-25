@@ -45,20 +45,18 @@ from app.models import (
     SyndicationTracker,
 )
 from app.models.system import RefValue
+from app.seed.ledger_xlsx import LEAD_STATUS_CANON as _LEAD_STATUS_CANON
+from app.seed.ledger_xlsx import LENDER_RANK as _LENDER_RANK
+from app.seed.ledger_xlsx import LENDER_VOCAB as _LENDER_VOCAB
+from app.seed.ledger_xlsx import SYN_RANK as _SYN_RANK
+from app.seed.ledger_xlsx import canon_lender_status as _canon_lender_status
+from app.seed.ledger_xlsx import canon_temp as _canon_temp
+from app.seed.ledger_xlsx import extras_note as _extras_note
+from app.seed.ledger_xlsx import join_notes as _join_notes
+from app.seed.ledger_xlsx import ledger_syn_rows as _ledger_syn_rows
+from app.seed.ledger_xlsx import parse_field_tags as _parse_field_tags
+from app.seed.ledger_xlsx import sheet_rows as _sheet
 from app.seed.refdata import REF_VALUES
-from app.seed.ledger_xlsx import (
-    LEAD_STATUS_CANON as _LEAD_STATUS_CANON,
-    LENDER_RANK as _LENDER_RANK,
-    LENDER_VOCAB as _LENDER_VOCAB,
-    SYN_RANK as _SYN_RANK,
-    canon_lender_status as _canon_lender_status,
-    canon_temp as _canon_temp,
-    extras_note as _extras_note,
-    join_notes as _join_notes,
-    ledger_syn_rows as _ledger_syn_rows,
-    parse_field_tags as _parse_field_tags,
-    sheet_rows as _sheet,
-)
 
 log = get_logger(__name__)
 
@@ -674,7 +672,7 @@ async def import_workbook(
                 return candidate
 
     n_new = n_upd = 0
-    _LEADS_USED = {"Lead ID", "Company Name", "Sector", "Mitigation / Adaptation",
+    _leads_used = {"Lead ID", "Company Name", "Sector", "Mitigation / Adaptation",
                    "Source", "Source Detail", "RM Owner", "Status", "Status#2",
                    "Contact Person", "Designation", "Contact Phone", "Location",
                    "Last Interaction Date", "Next Action", "Next Action Date", "Notes"}
@@ -720,7 +718,7 @@ async def import_workbook(
             "last_interaction_date": _date(r.get("Last Interaction Date")),
             "next_action": _s(r.get("Next Action")),
             "next_action_date": _date(r.get("Next Action Date")),
-            "notes": _join_notes(_s(r.get("Notes")), _extras_note(r, _LEADS_USED)),
+            "notes": _join_notes(_s(r.get("Notes")), _extras_note(r, _leads_used)),
         }
         if existing is None:
             # The ledger's own Lead ID is the lead number when it is free — round-trip
@@ -803,7 +801,7 @@ async def import_workbook(
             derived.append({"sheet": "Deals", "company": nm, "batch_id": batch_id,
                             "note": "Partnership? = Yes → is_syndication (partnership "
                                     "tracker rides the platform-deals plane)"})
-        _DEALS_USED = {"Client ID", "Group Code", "Company Name", "Sector", "Location",
+        _deals_used = {"Client ID", "Group Code", "Company Name", "Sector", "Location",
                        "Source", "Source Detail", "Status", "RM", "Lending?",
                        "Syndication?", "Partnership?", "Asset Mon?", "Stage",
                        "Date Received", "Remarks"}
@@ -827,7 +825,7 @@ async def import_workbook(
                 "[Partnership: Yes]"
                 if part_flag and "[Partnership: Yes]" not in (_s(r.get("Remarks")) or "")
                 else None,
-                _extras_note(r, _DEALS_USED)),
+                _extras_note(r, _deals_used)),
         }
         # _screen against STAGE_VOCAB["Deal"] (the funnel): a canonical funnel value passes;
         # anything else (e.g. a credit-lifecycle word) quarantines by name.
@@ -835,8 +833,8 @@ async def import_workbook(
                                    "Deals", nm, fields)
         if verdict == "skip":
             continue
-        existing = deal_obj_by_entity.get(entity)
-        if existing is None:
+        existing_deal = deal_obj_by_entity.get(entity)
+        if existing_deal is None:
             # The deal's human number: the entity code (suffixed on a second facility),
             # exactly what the interactive convert path allocates. Left blank, the Deals
             # grid's server-side search — which covers `code`/`deal_no` — could never
@@ -852,20 +850,20 @@ async def import_workbook(
             n_new += 1
             obj = deal
         else:
-            _note_stage_change(existing, "stage_history", "stage",
-                               getattr(existing, "stage", None), fields["stage"], "Deals")
+            _note_stage_change(existing_deal, "stage_history", "stage",
+                               getattr(existing_deal, "stage", None), fields["stage"], "Deals")
             for key, val in fields.items():
                 # flags are always meaningful; strings only overwrite when present.
                 if key.startswith("is_") or val is not None:
-                    setattr(existing, key, val)
+                    setattr(existing_deal, key, val)
             # A deal an earlier import left un-numbered gets its number now — the same
             # entity-code stem the create path allocates.
-            if not existing.deal_no and entity_code_by_id.get(entity):
-                existing.deal_no = await allocate_suffixed(
+            if not existing_deal.deal_no and entity_code_by_id.get(entity):
+                existing_deal.deal_no = await allocate_suffixed(
                     session, Deal, tenant_id, "deal_no", entity_code_by_id[entity])
-            existing.updated_by = "xlsx-import"
+            existing_deal.updated_by = "xlsx-import"
             n_upd += 1
-            obj = existing
+            obj = existing_deal
         if verdict == "retain":
             _open_recon("Deal", obj, "stage", fields["stage"], missing, "Deals", nm, fields)
     await session.flush()
@@ -955,7 +953,7 @@ async def import_workbook(
                                     "field": "proposed_disbursement_date",
                                     "from_column": "Stage Updated", "value": dt.isoformat(),
                                     "batch_id": batch_id})
-        _LENDING_USED = {"Client ID", "Company Name", "Lending Amount (₹ Cr)", "RM",
+        _lending_used = {"Client ID", "Company Name", "Lending Amount (₹ Cr)", "RM",
                          "Credit Analyst", "Stage", "Stage Updated", "Pending With",
                          "Sanction Date", "Date Sanctioned",
                          "Proposed Disbursement Amount (₹ Cr)",
@@ -972,7 +970,7 @@ async def import_workbook(
             "sanction_date": _date(r.get("Sanction Date")) or _date(r.get("Date Sanctioned")),
             "proposed_disbursement_amount": prop_amt, "proposed_disbursement_date": prop_date,
             "disbursed_amount": disb_amt, "disbursement_date": disb_date,
-            "remarks": _join_notes(_s(r.get("Remarks")), _extras_note(r, _LENDING_USED)),
+            "remarks": _join_notes(_s(r.get("Remarks")), _extras_note(r, _lending_used)),
         }
         # force_retain: a facility the sheet says is DISBURSED is a real exposure — if the
         # mandatory drawdown data cannot even be derived, it imports FLAGGED for
@@ -1245,7 +1243,7 @@ async def import_workbook(
     # company's syndication mandate), each partner a lender row. The partner's stage
     # speaks the shared lender vocabulary; a sanctioned amount lands on the lender's
     # allocation; the rejection reason and every unmapped column survive on the note.
-    _PART_USED = {"Client ID", "Company Name", "RM", "Partner Lender", "Stage",
+    _part_used = {"Client ID", "Company Name", "RM", "Partner Lender", "Stage",
                   "Stage Updated", "Pending With", "Sanctioned Amount (₹ Cr)",
                   "Rejection Reason", "Remarks"}
     partnership.sort(key=lambda r: (
@@ -1311,7 +1309,7 @@ async def import_workbook(
         reason = _s(r.get("Rejection Reason"))
         p_note = _join_notes(f"[Rejection reason: {reason}]" if reason else None,
                              _s(r.get("Remarks")),
-                             _extras_note(r, _PART_USED))
+                             _extras_note(r, _part_used))
         if partner:
             lk = (tr.id, partner.lower())
             raw_p = raw_stage
@@ -1370,9 +1368,9 @@ async def import_workbook(
                       AssetMonetisation.id))
     ).scalars().all()
     am_by_entity: dict[uuid.UUID, list[AssetMonetisation]] = {}
-    for a in existing_am:
-        if a.entity_id is not None:
-            am_by_entity.setdefault(a.entity_id, []).append(a)
+    for am_rec in existing_am:
+        if am_rec.entity_id is not None:
+            am_by_entity.setdefault(am_rec.entity_id, []).append(am_rec)
     _, next_am_no = await _tracker_no_pool(AssetMonetisation, "A")
     am_row_ix: dict[uuid.UUID, int] = {}
     n_new = n_upd = 0
@@ -1381,13 +1379,13 @@ async def import_workbook(
         entity = eid(nm)
         if entity is None:
             continue
-        _AM_USED = {"Client ID", "Company Name", "RM", "State",
+        _am_used = {"Client ID", "Company Name", "RM", "State",
                     "Indicative Value (₹ Cr)", "Size (MW)", "Nature", "Deal Type",
                     "Investor", "Investor Type", "Status", "Date Teaser Shared",
                     "Notes", "Analyst", "Updated Remarks 19 July 2026"}
         notes = _join_notes(_s(r.get("Notes")),
                             _s(r.get("Updated Remarks 19 July 2026")),
-                            _extras_note(r, _AM_USED))
+                            _extras_note(r, _am_used))
         fields = {
             "deal_id": deal_by_entity.get(entity), "state": _s(r.get("State")),
             "indicative_value_cr": _float(r.get("Indicative Value (₹ Cr)")),

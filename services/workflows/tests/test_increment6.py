@@ -27,6 +27,21 @@ async def _env():
         pytest.skip(f"Temporal test server unavailable: {exc}")
 
 
+async def _query_until(handle, query, ready, timeout_s: float = 10.0):  # noqa: ANN001, ANN201
+    """Query the run until ``ready(answer)`` holds, or the wait runs out (returning the last
+    answer, so the caller's assertion reports what the run actually showed). A workflow acts
+    on its start / a signal asynchronously — often only after an activity — so a single
+    query straight after ``start_workflow`` or ``signal`` races the run."""
+    import asyncio
+
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    while True:
+        answer = await handle.query(query)
+        if ready(answer) or asyncio.get_running_loop().time() >= deadline:
+            return answer
+        await asyncio.sleep(0.05)
+
+
 def _acts():
     return [activities.get_resource, activities.find_lines_for_deal,
             activities.advance_stage, activities.update_fields,
@@ -71,6 +86,10 @@ async def test_am_journey_teaser_nda_offers_closure(mock_register):
                                        requested_by="amrm@evamfinance.com",
                                        teaser_reference="teaser/T-1"),
                 id=wf_id, task_queue=tq)
+            # Buyer signals are whitelisted to the rows the run has DISCOVERED (an activity
+            # at start); one sent before that is dropped by design — wait for discovery.
+            await _query_until(handle, AssetMonetisationWorkflow.state,
+                               lambda st: len(st["buyer_rows"]) == 2)
             # Buyer outreach: b1 walks legally; a signal for a row the run never
             # discovered is ignored outright (whitelist).
             await handle.signal(AssetMonetisationWorkflow.buyer_update,
@@ -89,7 +108,9 @@ async def test_am_journey_teaser_nda_offers_closure(mock_register):
             await handle.signal(AssetMonetisationWorkflow.record_offer,
                                 args=[b2, "binding", 195.0, "offer/BF-BO",
                                       "amrm@evamfinance.com"])
-            comparison = await handle.query(AssetMonetisationWorkflow.offer_comparison)
+            # Each offer is filed as evidence before it joins the comparison — wait for both.
+            comparison = await _query_until(handle, AssetMonetisationWorkflow.offer_comparison,
+                                            lambda offers: len(offers) >= 2)
             assert [(o["buyer_row"], o["kind"], o["amount_cr"]) for o in comparison] == [
                 (b1, "nbo", 180.0), (b2, "binding", 195.0)]
             # The AM Head closes it — durably recorded FIRST, then the wake-up.

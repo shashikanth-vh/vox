@@ -25,10 +25,14 @@ def _m(n: int, sender: str, to: str, text: str, **kw):
                 text, rfc=f"<m{n}@acmesolar.in>", extra_headers=refs, **kw)
 
 
-M1 = lambda: _m(1, "Ravi Shah <ravi@acmesolar.in>", A, "We need a term loan of Rs 25 crore for the Jodhpur plant.")  # noqa: E731
-M2 = lambda: _m(2, f"Prateek <{A}>", "ravi@acmesolar.in", "Sure, please share audited financials for three years.")  # noqa: E731
-M3 = lambda cc="": _m(3, "Ravi Shah <ravi@acmesolar.in>", A, "Attached are the financials; the sanction timeline?", cc=cc)  # noqa: E731
-M4 = lambda: _m(4, f"Kannan <{B}>", "ravi@acmesolar.in", "Kannan here, taking this forward; site visit next week.")  # noqa: E731
+M1 = lambda: _m(1, "Ravi Shah <ravi@acmesolar.in>", A,  # noqa: E731
+                "We need a term loan of Rs 25 crore for the Jodhpur plant.")
+M2 = lambda: _m(2, f"Prateek <{A}>", "ravi@acmesolar.in",  # noqa: E731
+                "Sure, please share audited financials for three years.")
+M3 = lambda cc="": _m(3, "Ravi Shah <ravi@acmesolar.in>", A,  # noqa: E731
+                      "Attached are the financials; the sanction timeline?", cc=cc)
+M4 = lambda: _m(4, f"Kannan <{B}>", "ravi@acmesolar.in",  # noqa: E731
+                "Kannan here, taking this forward; site visit next week.")
 
 
 def _reader(tmp_path):

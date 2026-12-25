@@ -28,8 +28,7 @@ from app.core.security import RequestContext, get_context
 from app.models.deals import Deal, Lead
 from app.models.interactions import Interaction
 from app.models.registry import Entity
-from app.models.trackers import (AssetMonetisation, LendingTracker,
-                                 SyndicationLender, SyndicationTracker)
+from app.models.trackers import AssetMonetisation, LendingTracker, SyndicationLender, SyndicationTracker
 
 router = api_router()
 
@@ -52,12 +51,12 @@ def _entity_row(e: Entity) -> dict:
             "status": e.register_status}
 
 
-def _lead_row(l: Lead) -> dict:
-    return {"lead_no": l.lead_no, "company": l.company, "status": l.status,
-            "temperature": l.temperature, "rm": l.rm, "sector": l.sector,
-            "next_action": l.next_action,
-            "next_action_date": _d(l.next_action_date),
-            "last_interaction_date": _d(l.last_interaction_date)}
+def _lead_row(lead: Lead) -> dict:
+    return {"lead_no": lead.lead_no, "company": lead.company, "status": lead.status,
+            "temperature": lead.temperature, "rm": lead.rm, "sector": lead.sector,
+            "next_action": lead.next_action,
+            "next_action_date": _d(lead.next_action_date),
+            "last_interaction_date": _d(lead.last_interaction_date)}
 
 
 def _deal_row(d: Deal) -> dict:
@@ -103,7 +102,7 @@ async def chitti_search(q: str = Query(min_length=2, max_length=120),
                            or_(Deal.deal_no.ilike(like), Deal.code.ilike(like)))
         .order_by(Deal.deal_no).limit(limit))).scalars().all()
     return {"q": q, "companies": [_entity_row(e) for e in ents],
-            "leads": [_lead_row(l) for l in leads],
+            "leads": [_lead_row(lead) for lead in leads],
             "deals": [_deal_row(d) for d in deals]}
 
 
@@ -168,7 +167,7 @@ async def chitti_company(code: str,
 
     return {
         "company": _entity_row(ent),
-        "leads": [_lead_row(l) for l in leads],
+        "leads": [_lead_row(lead) for lead in leads],
         "deals": [_deal_row(d) for d in deals],
         "lending": [{"stage": t.stage, "stage_updated_at": _d(t.stage_updated_at),
                      "remarks": t.remarks} for t in lending],

@@ -9,7 +9,6 @@ and a company's interaction feed.
 """
 from __future__ import annotations
 
-import uuid
 from collections.abc import AsyncIterator
 
 import pytest_asyncio
@@ -24,8 +23,7 @@ from app.models.deals import Deal, Lead
 from app.models.interactions import Interaction
 from app.models.registry import Entity
 from app.models.system import Tenant
-from app.models.trackers import (LendingTracker, SyndicationLender,
-                                 SyndicationTracker)
+from app.models.trackers import LendingTracker, SyndicationLender, SyndicationTracker
 from app.seed.loader import ensure_tenant
 
 

@@ -14,13 +14,16 @@ from app.mail.store import MailStore
 from app.mail.threads import parse_thread
 from tests.test_mailbox import D0, INTERNAL, LABELS, FakeGoogle, FakeRegister, _connected, _msg, _thread
 
-INFRAMAT = Firm(id="e-inf", name="Inframat Alloys Private Limited", legal_name="Inframat Alloys Private Limited")
+INFRAMAT = Firm(id="e-inf", name="Inframat Alloys Private Limited",
+                legal_name="Inframat Alloys Private Limited")
 LITHINA = Firm(id="e-lit", name="Lithina Energy Solutions Private Limited",
                legal_name="Lithina Energy Solutions Private Limited")
 ULTRA = Firm(id="e-ult", name="Ultravibrant Solar Energy Private Limited",
              legal_name="Ultravibrant Solar Energy Private Limited")
-SRI1 = Firm(id="e-s1", name="Srichakra Polyplast (India) Pvt. Ltd.", legal_name="Srichakra Polyplast (India) Pvt Ltd")
-SRI2 = Firm(id="e-s2", name="Srichakra Reclamations Private Limited", legal_name="Srichakra Reclamations Pvt Ltd")
+SRI1 = Firm(id="e-s1", name="Srichakra Polyplast (India) Pvt. Ltd.",
+            legal_name="Srichakra Polyplast (India) Pvt Ltd")
+SRI2 = Firm(id="e-s2", name="Srichakra Reclamations Private Limited",
+            legal_name="Srichakra Reclamations Pvt Ltd")
 GREEN = Firm(id="e-g", name="Green Valley Power", legal_name="Green Valley Power Pvt Ltd")
 FIRMS = [INFRAMAT, LITHINA, ULTRA, SRI1, SRI2, GREEN]
 
@@ -48,7 +51,8 @@ def test_the_companys_distinctive_first_word_in_the_subject_files_it():
     assert match_thread(_t("r <r@lender.co.in>", "Srichakra pending documents"), FIRMS, INTERNAL) is None
     assert match_thread(_t("r <r@lender.co.in>", "Green shoots in the market"), FIRMS, INTERNAL) is None
     # two companies' first words: a guess for a person, below the filing bar
-    m = match_thread(_t("r <r@lender.co.in>", "Documents requirement - Lithina and Ultravibrant"), FIRMS, INTERNAL)
+    m = match_thread(_t("r <r@lender.co.in>", "Documents requirement - Lithina and Ultravibrant"),
+                     FIRMS, INTERNAL)
     assert m is not None and m.confidence < 0.6
 
 
@@ -70,11 +74,14 @@ async def test_service_providers_otps_and_vendor_feeds_never_reach_the_queue(tmp
         "a": _thread("a", _msg("a1", "Quest <hello.blr@questoffices.com>", "prateek@evamfinance.com", D0,
                                "Tea Wednesdays", "Join us for tea in the lounge today at 4pm, all welcome.")),
         "b": _thread("b", _msg("b1", "TU CIBIL <cibil@tucibil.in>", "prateek@evamfinance.com", D0,
-                               "Your TU CIBIL One Time Password", "Your one time password is 123456 for login.")),
+                               "Your TU CIBIL One Time Password",
+                               "Your one time password is 123456 for login.")),
         "c": _thread("c", _msg("c1", "PC <recap@pcnews.in>", "prateek@evamfinance.com", D0,
-                               "MCA Daily Highlights", "Today's filings across companies in the MCA database.")),
+                               "MCA Daily Highlights",
+                               "Today's filings across companies in the MCA database.")),
         "d": _thread("d", _msg("d1", "Quest <hello.blr@questoffices.com>", "prateek@evamfinance.com", D0,
-                               "Cabin booking for Inframat Alloys meeting", "Room booked for your meeting at 3pm today.")),
+                               "Cabin booking for Inframat Alloys meeting",
+                               "Room booked for your meeting at 3pm today.")),
     }
     reader, reg = _reader(tmp_path, threads)
     reader.google.added = list(threads)
@@ -89,7 +96,8 @@ async def test_service_providers_otps_and_vendor_feeds_never_reach_the_queue(tmp
 @pytest.mark.asyncio
 async def test_a_lookalike_domain_files_the_mail_and_teaches_the_company_its_domain(tmp_path):
     threads = {"a": _thread("a", _msg("a1", "Accounts <accounts@inframat.in>", "prateek@evamfinance.com", D0,
-                                      "Stock Statement", "Attached the stock statement for September as asked."))}
+                                      "Stock Statement",
+                                      "Attached the stock statement for September as asked."))}
     reader, reg = _reader(tmp_path, threads)
     reader.google.added = ["a"]
     stats = await reader.run_mailbox("EVAM", "prateek@evamfinance.com")
@@ -100,7 +108,8 @@ async def test_a_lookalike_domain_files_the_mail_and_teaches_the_company_its_dom
 async def test_ignoring_a_domain_clears_its_queue_and_keeps_it_out(tmp_path):
     threads = {
         "a": _thread("a", _msg("a1", "Ops <ops@scoremeish.in>", "prateek@evamfinance.com", D0,
-                               "Issue in merging banking statements", "The merge failed for the uploaded statements.")),
+                               "Issue in merging banking statements",
+                               "The merge failed for the uploaded statements.")),
         "b": _thread("b", _msg("b1", "Ops <ops@scoremeish.in>", "prateek@evamfinance.com", D0,
                                "Scorme Id Creation", "Your ID has been created; log in to continue.")),
         "c": _thread("c", _msg("c1", "Ravi <ravi@unknownclient.in>", "prateek@evamfinance.com", D0,
@@ -119,7 +128,8 @@ async def test_ignoring_a_domain_clears_its_queue_and_keeps_it_out(tmp_path):
 @pytest.mark.asyncio
 async def test_the_queue_is_read_again_once_under_the_new_rules(tmp_path):
     threads = {"a": _thread("a", _msg("a1", "Accounts <accounts@inframat.in>", "prateek@evamfinance.com", D0,
-                                      "Stock Statement", "Attached the stock statement for September as asked.")),
+                                      "Stock Statement",
+                                      "Attached the stock statement for September as asked.")),
                "z": _thread("z", _msg("z1", "Zed <z@zedcorp.in>", "prateek@evamfinance.com", D0,
                                       "Hello", "A note about something unrelated to any client."))}
     # queued under the old rules (no company knew inframat.in then)
@@ -166,7 +176,8 @@ async def test_placing_a_lenders_conversation_never_teaches_its_domain(tmp_path)
     """A lender writes about many clients: filing one of its conversations on a company
     must not make the lender's domain that company's (the next mail would mis-file)."""
     threads = {"a": _thread("a", _msg("a1", "Ravi <ravi@jiocredit.in>", "prateek@evamfinance.com", D0,
-                                      "Indicative term sheet", "Sharing the indicative terms for the proposal."))}
+                                      "Indicative term sheet",
+                                      "Sharing the indicative terms for the proposal."))}
     reader, reg = _reader(tmp_path, threads)
     reader.google.added = ["a"]
     await reader.run_mailbox("EVAM", "prateek@evamfinance.com")

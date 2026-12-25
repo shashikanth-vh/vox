@@ -99,6 +99,15 @@ class _Register:
                 request=req)
         raise AssertionError(f"unexpected read {u}")
 
+    async def post(self, url, **kw):  # noqa: ANN001, ANN003
+        """A finished IRG is kept in the Register's history (POST /v1/irg-versions)."""
+        u = str(url)
+        if u.endswith("/v1/irg-versions"):
+            self.versions = [*getattr(self, "versions", []), kw["json"]]
+            return httpx.Response(201, json={"version_no": len(self.versions)},
+                                  request=httpx.Request("POST", u))
+        raise AssertionError(f"unexpected write {u}")
+
 
 class _AiHost:
     """The AI host edge: DocRAG /v1/extract and Chitti /v1/risk-grade."""

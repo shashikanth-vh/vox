@@ -17,11 +17,10 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
-from app.core.clock import tenant_date
-
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import tenant_date
 from app.core.errors import NotFoundError, ValidationAppError
 from app.models import (
     Interaction,

@@ -6,14 +6,15 @@ from app.db.base import AuditLog, Base
 from app.models.advaya import AdvayaHandoff, AdvayaHandoverPackage
 from app.models.calendar import CalendarEvent
 from app.models.covenants import Covenant, EwsCase
-from app.models.sanction import CamReport, CamTurn, SanctionTerms
 from app.models.cpcs import CpcsChecklist
 from app.models.deals import Deal, Lead
 from app.models.decisions import WorkflowDecision, WorkflowDecisionOutbox
 from app.models.document_sources import DocumentSource
 from app.models.documents import Document, DocumentChecklistItem
 from app.models.evidence import GovernanceEvidence, GovernanceEvidenceStatus
+from app.models.intake import LeadEnquiry, LeadEnquiryToken
 from app.models.interactions import Interaction
+from app.models.irg import IrgVersion
 from app.models.lms import LoanAccount, LoanLedgerEntry
 from app.models.notifications import Notification, NotificationDelivery
 from app.models.prism import (
@@ -23,10 +24,9 @@ from app.models.prism import (
     MonitoringReporting,
 )
 from app.models.prospects import Prospect
-from app.models.tracxn import TracxnCache
-from app.models.intake import LeadEnquiry, LeadEnquiryToken
 from app.models.reconciliation import ImportReconciliationItem
 from app.models.registry import Counterparty, Entity, Person
+from app.models.sanction import CamReport, CamTurn, SanctionTerms
 from app.models.series import NumberSeries
 from app.models.system import IdempotencyKey, RefValue, Tenant, TenantSettings
 from app.models.trackers import (
@@ -35,6 +35,7 @@ from app.models.trackers import (
     SyndicationLender,
     SyndicationTracker,
 )
+from app.models.tracxn import TracxnCache
 from app.models.users import ChangeRequest, LineAssignment
 from app.models.vox import (
     VoxConsentRecord,
@@ -44,6 +45,7 @@ from app.models.vox import (
 )
 
 __all__ = [
+    "IrgVersion",
     "VoxConsentRecord", "VoxConversation", "VoxConversationEdit", "VoxConversationUseCase",
     "Base",
     "AuditLog",

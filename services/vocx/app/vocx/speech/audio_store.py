@@ -25,6 +25,7 @@ import logging
 import os
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 log = logging.getLogger("vocx")
@@ -290,7 +291,7 @@ class S3AudioStore:
         """
         key = f"streams/{capture_id}.webm"
         try:
-            payload = b"".join(open(p, "rb").read() for p in segment_paths)
+            payload = b"".join(Path(p).read_bytes() for p in segment_paths)
             if not payload:
                 return None
             self._s3().put_object(Bucket=self.bucket, Key=key, Body=payload,

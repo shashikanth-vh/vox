@@ -235,7 +235,8 @@ class MailStore:
         with self._lock:
             return self.tenant(tenant).setdefault("left_out", {})
 
-    def note_left_out(self, tenant: str, key: str, entry: dict[str, Any], *, keep: int = LEFT_OUT_MAX) -> None:
+    def note_left_out(self, tenant: str, key: str, entry: dict[str, Any], *,
+                      keep: int = LEFT_OUT_MAX) -> None:
         with self._lock:
             lo = self.left_out(tenant)
             known = lo.get(key)

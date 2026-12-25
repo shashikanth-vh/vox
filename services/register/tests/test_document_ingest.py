@@ -131,6 +131,23 @@ async def test_a_drive_file_moved_to_another_company_is_never_filed_on_the_first
     assert [d["id"] for d in await _live(client, b)] == [moved["document"]["id"]]
 
 
+async def test_a_source_filed_for_another_company_is_refused_without_its_details(
+        client: AsyncClient):
+    """A source ref is unique across the tenant. Handed in again for a second company, it
+    is refused with 409 and nothing of the first company's file comes back."""
+    a, b = await _entity(client), await _entity(client)
+    await _ingest(client, a, b"%PDF bank statement A", "Bank.pdf", kind="email",
+                  ref="mail:t1:m1:0", section="bank")
+    r = await client.post(f"/v1/entities/{b}/documents/ingest",
+                          files={"file": ("Other.pdf", b"%PDF other", "application/pdf")},
+                          data={"kind": "email", "source_ref": "mail:t1:m1:0",
+                                "account": "ravi@evamfinance.com", "meta": "{}"},
+                          headers=ADMIN)
+    assert r.status_code == 409, r.text
+    assert "Bank.pdf" not in r.text and a not in r.text
+    assert await _live(client, b) == []
+
+
 async def test_a_removed_document_is_not_brought_back_by_another_source(client: AsyncClient):
     eid = await _entity(client)
     a = await _ingest(client, eid, b"%PDF stale note", "note.pdf", kind="email", ref="email:m:1")
@@ -183,11 +200,13 @@ async def test_the_duplicates_report_lists_copies_filed_before_dedup(client: Asy
 async def test_a_reviewer_accepts_a_folder_of_found_files_at_once(client: AsyncClient):
     eid = await _entity(client)
     docs = [(await _ingest(client, eid, f"%PDF stock statement {i}".encode(), f"Stock {i}.pdf",
-                           kind="drive", ref=f"drive:S{i}:v1", item=f"drive:S{i}", section="bank"))["document"]
+                           kind="drive", ref=f"drive:S{i}:v1", item=f"drive:S{i}",
+                           section="bank"))["document"]
             for i in range(3)]
     reviewer = {"X-User-Email": "prateek@evamfinance.com", "X-User-Roles": "Management"}
     r = await client.post("/v1/documents/validate-bulk", headers=reviewer,
-                          json={"ids": [d["id"] for d in docs] + [str(uuid.uuid4())], "note": "checked folder"})
+                          json={"ids": [d["id"] for d in docs] + [str(uuid.uuid4())],
+                                "note": "checked folder"})
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["verified"] == 3 and body["skipped"] == [{"id": body["skipped"][0]["id"], "why": "not found"}]
@@ -203,7 +222,8 @@ async def test_a_reviewer_accepts_a_folder_of_found_files_at_once(client: AsyncC
 async def test_the_teams_drive_filing_is_on_file_without_review(client: AsyncClient):
     eid = await _entity(client)
     team = (await _ingest(client, eid, b"%PDF team drive file", "DPR.pdf", kind="drive",
-                          ref="drive:T1:v1", item="drive:T1", meta={"path": "Clients/X", "team_folder": True}))
+                          ref="drive:T1:v1", item="drive:T1",
+                          meta={"path": "Clients/X", "team_folder": True}))
     assert team["document"]["meta"]["review"] == "team-drive"
     mail = (await _ingest(client, eid, b"%PDF from a customer", "KYC.pdf", kind="email", ref="email:m:1"))
     assert "review" not in (mail["document"]["meta"] or {})
@@ -253,10 +273,13 @@ async def test_the_folder_migrations_move_every_file_with_its_row(client: AsyncC
         assert r.status_code == 201, r.text
         return r.json()["id"]
 
-    ids = {"dir": await up("dir kyc.pdf", "kyc", "dirkyc"), "dir2": await up("dir kyc 2.pdf", "kyc", "dirkyc~2"),
-           "gstr": await up("GSTR3B.pdf", "comp", "gstr"), "cibc": await up("CIBIL consent.pdf", "comp", "cibc"),
+    ids = {"dir": await up("dir kyc.pdf", "kyc", "dirkyc"),
+           "dir2": await up("dir kyc 2.pdf", "kyc", "dirkyc~2"),
+           "gstr": await up("GSTR3B.pdf", "comp", "gstr"),
+           "cibc": await up("CIBIL consent.pdf", "comp", "cibc"),
            "bureau": await up("Company CIBIL report.pdf", "comp", "a_bureau"),
-           "roc": await up("ROC filing.pdf", "comp", "a_roc"), "tds": await up("TDS paid.pdf", "comp", "a_tds"),
+           "roc": await up("ROC filing.pdf", "comp", "a_roc"),
+           "tds": await up("TDS paid.pdf", "comp", "a_tds"),
            "coi": await up("coi.pdf", "kyc", "coi")}
     for body in ({"section": "KYC & Constitutional", "section_order": 1, "slot_key": "promoter_director_kyc",
                   "label": "Promoter / Director KYC", "is_required": True},
@@ -282,11 +305,14 @@ async def test_the_folder_migrations_move_every_file_with_its_row(client: AsyncC
     items = (await client.get("/v1/document-checklist", headers=ADMIN, params={"limit": 200})).json()
     items = items if isinstance(items, list) else items["items"]
     by = {i["slot_key"]: i for i in items}
-    assert by["promoter_director_kyc"]["section"] == "Promoters & Management" and by["promoter_director_kyc"]["is_required"]
+    assert (by["promoter_director_kyc"]["section"] == "Promoters & Management"
+            and by["promoter_director_kyc"]["is_required"])
     assert by["project_report_dpr"]["section"] == "Projects, Assets & Security"
     assert by["gst_returns"]["section"] == "Financial Statements & Tax" and by["gst_returns"]["is_required"]
-    assert by["cibil_consent"]["section"] == "Banking & Existing Borrowings" and by["cibil_consent"]["is_required"]
-    assert by["cam_document"]["section"] == "Credit Appraisal & Approvals" and not by["cam_document"]["is_required"]
+    assert (by["cibil_consent"]["section"] == "Banking & Existing Borrowings"
+            and by["cibil_consent"]["is_required"])
+    assert (by["cam_document"]["section"] == "Credit Appraisal & Approvals"
+            and not by["cam_document"]["is_required"])
     assert by["facility_agreements"]["section"] == "Sanctions, Agreements & Disbursements"
     assert by["facility_agreements"]["section_order"] == 10
     # and back: 0035 down returns the nine folders, with the files
@@ -314,7 +340,8 @@ async def test_an_old_zip_is_read_back_and_superseded_by_its_documents(client: A
                            data={"section": "kyc", "slot_key": "coi", "title": "COI"})
     r = await client.get(f"/v1/documents/{z['id']}/found-content", headers=ADMIN)
     assert r.status_code == 200 and r.content == b"PK\x03\x04 old zip bytes"
-    assert (await client.get(f"/v1/documents/{up.json()['id']}/found-content", headers=ADMIN)).status_code == 404, \
+    assert (await client.get(f"/v1/documents/{up.json()['id']}/found-content",
+                             headers=ADMIN)).status_code == 404, \
         "a person's checklist file is not the reader's"
     ans = (await client.post("/v1/documents/unpacked", headers=ADMIN, json={"items": [
         {"id": z["id"], "documents": [inner["id"]], "left_out": 0},
@@ -353,7 +380,8 @@ async def test_found_documents_go_on_their_row_placed_ones_on_file_unplaced_for_
                          section="bank", row="coi"))["document"]
     assert odd["slot_key"].startswith("x_")
     # not placed (no folder, nothing read): waits for review
-    unk = (await _ingest(client, eid, b"%PDF unknown", "scan_0001.pdf", kind="email", ref="email:c:3"))["document"]
+    unk = (await _ingest(client, eid, b"%PDF unknown", "scan_0001.pdf", kind="email",
+                         ref="email:c:3"))["document"]
     assert unk["section"] == "From email" and "review" not in (unk["meta"] or {})
     # a found document that NOBODY placed on a required row does not complete it
     pan = (await _ingest(client, eid, b"%PDF pan found", "pan.pdf", kind="email", ref="email:c:4",
@@ -385,25 +413,29 @@ async def test_found_documents_go_on_their_row_placed_ones_on_file_unplaced_for_
         {"id": unk["id"], "section": "bank", "row": "stock"}]})
     assert bad.status_code == 422
     # back to loose in the folder: the row comes off
-    await client.post("/v1/documents/resection", headers=ADMIN, json={"moves": [{"id": unk["id"], "section": "bank"}]})
+    await client.post("/v1/documents/resection", headers=ADMIN,
+                      json={"moves": [{"id": unk["id"], "section": "bank"}]})
     live = {d["id"]: d for d in await _live(client, eid)}
     assert live[unk["id"]]["slot_key"].startswith("x_")
 
 
 async def test_the_placed_list_and_periods(client: AsyncClient):
     eid = await _entity(client)
-    a = (await _ingest(client, eid, b"%PDF hdfc apr-sep", "HDFC Apr-Sep 2025.pdf", kind="email", ref="email:p:1",
-                       section="bank", row="bs12", meta={"placed": "name", "placed_by": "its name and folders",
-                                                         "period": {"from": "2025-04", "to": "2025-09"}}))["document"]
+    a = (await _ingest(client, eid, b"%PDF hdfc apr-sep", "HDFC Apr-Sep 2025.pdf", kind="email",
+                       ref="email:p:1", section="bank", row="bs12",
+                       meta={"placed": "name", "placed_by": "its name and folders",
+                             "period": {"from": "2025-04", "to": "2025-09"}}))["document"]
     assert a["meta"]["period"] == {"from": "2025-04", "to": "2025-09"}
-    b = (await _ingest(client, eid, b"%PDF unknown p", "scan_9.pdf", kind="email", ref="email:p:2"))["document"]
+    b = (await _ingest(client, eid, b"%PDF unknown p", "scan_9.pdf", kind="email",
+                       ref="email:p:2"))["document"]
     placed = (await client.get("/v1/documents/placed", headers=ADMIN, params={"limit": 2000})).json()["items"]
     mine = {i["id"]: i for i in placed if i["entity_id"] == eid}
     assert set(mine) == {a["id"]}, "only what PRISM placed and nobody checked"
     assert mine[a["id"]]["row"] == "bs12" and mine[a["id"]]["period"]["from"] == "2025-04"
-    assert mine[a["id"]]["account"] == "ravi@evamfinance.com" and mine[a["id"]]["placed_by"] == "its name and folders"
+    assert (mine[a["id"]]["account"] == "ravi@evamfinance.com"
+            and mine[a["id"]]["placed_by"] == "its name and folders")
     # a person moves it (placed again, by them), with a period read later
-    r = (await client.post("/v1/documents/resection", headers=ADMIN, json={"moves": [
+    (await client.post("/v1/documents/resection", headers=ADMIN, json={"moves": [
         {"id": a["id"], "section": "bank", "row": "soa", "placed": "moved by prateek@evamfinance.com",
          "period": {"from": "2025-04", "to": "2025-10"}},
         {"id": b["id"], "section": "bank", "period": {"from": "bad", "to": "2025-01"}}]})).json()
@@ -440,10 +472,12 @@ async def test_the_documents_explorer_lists_companies_and_searches_files(client:
     row = next(c for c in body["items"] if c["entity_id"] == empty)
     assert row["documents"] == 0 and row["folders"] == {} and body["with_documents"] >= 2
     assert body["items"][-1]["documents"] == 0 or all(c["documents"] for c in body["items"])
-    only = (await client.get("/v1/documents/explorer/companies", headers=ADMIN, params={"all": "false"})).json()
+    only = (await client.get("/v1/documents/explorer/companies", headers=ADMIN,
+                             params={"all": "false"})).json()
     assert empty not in {c["entity_id"] for c in only["items"]}
 
-    hits = (await client.get("/v1/documents/explorer/search", headers=ADMIN, params={"q": "stock mar"})).json()
+    hits = (await client.get("/v1/documents/explorer/search", headers=ADMIN,
+                             params={"q": "stock mar"})).json()
     names = {(h["original_filename"], h["company_code"]) for h in hits["items"]}
     assert ("Stock statement Mar-26.pdf", mine[a]["code"]) in names and hits["complete"] is True
     review = (await client.get("/v1/documents/explorer/search", headers=ADMIN,
@@ -480,26 +514,31 @@ async def test_review_only_where_prism_is_unsure(client: AsyncClient, db_session
                            data={"section": "Sanction", "slot_key": "x_person1", "title": "Sanction letter"})
     assert up.status_code == 201, up.text
     drive = (await _ingest(client, eid, b"%PDF unsorted drive", "Aug-2024 to July-2025.pdf", kind="drive",
-                           ref="drive:U1:v1", meta={"path": "PD/Syndication/Enspar", "team_folder": True}))["document"]
+                           ref="drive:U1:v1",
+                           meta={"path": "PD/Syndication/Enspar", "team_folder": True}))["document"]
     assert drive["meta"]["review"] == "team-drive" and drive["section"] == "From Drive"
-    mail = (await _ingest(client, eid, b"%PDF unknown mail", "scan_77.pdf", kind="email", ref="email:u:1"))["document"]
+    mail = (await _ingest(client, eid, b"%PDF unknown mail", "scan_77.pdf", kind="email",
+                          ref="email:u:1"))["document"]
     # as release 390 filed an unplaced team-Drive file: waiting
     old = (await _ingest(client, eid, b"%PDF old drive", "Performance cert.pdf", kind="drive",
-                         ref="drive:U2:v1", meta={"path": "PD/Syndication/Enspar", "team_folder": False}))["document"]
+                         ref="drive:U2:v1",
+                         meta={"path": "PD/Syndication/Enspar", "team_folder": False}))["document"]
     assert "review" not in (old["meta"] or {})
 
     comps = (await client.get("/v1/documents/explorer/companies", headers=ADMIN)).json()["items"]
     row = next(c for c in comps if c["entity_id"] == eid)
     assert row["documents"] == 4 and row["needs_review"] == 2, "the mail scan and the old Drive file"
-    waiting = {h["id"] for h in (await client.get("/v1/documents/explorer/search", headers=ADMIN,
-                                                  params={"needs_review": "true", "q": row["code"]})).json()["items"]}
+    waiting = {h["id"] for h in (await client.get(
+        "/v1/documents/explorer/search", headers=ADMIN,
+        params={"needs_review": "true", "q": row["code"]})).json()["items"]}
     assert waiting == {mail["id"], old["id"]}
 
     root = os.path.dirname(os.path.dirname(__file__))
     for cmd in (["alembic", "downgrade", "0035"], ["alembic", "upgrade", "head"]):
         res = subprocess.run(cmd, env={**os.environ}, capture_output=True, cwd=root)
         assert res.returncode == 0, res.stderr.decode()[-1500:]
-    row = next(c for c in (await client.get("/v1/documents/explorer/companies", headers=ADMIN)).json()["items"]
+    row = next(c for c in (await client.get("/v1/documents/explorer/companies",
+                                            headers=ADMIN)).json()["items"]
                if c["entity_id"] == eid)
     assert row["needs_review"] == 1, "0036: the old team-Drive file is on file; only the mail scan waits"
     res = subprocess.run(["alembic", "downgrade", "0035"], env={**os.environ}, capture_output=True, cwd=root)

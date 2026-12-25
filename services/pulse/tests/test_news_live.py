@@ -11,6 +11,7 @@ import time
 from datetime import UTC, datetime
 from email.utils import format_datetime
 from typing import Any
+from xml.etree import ElementTree  # noqa: S405 - only the exception class
 
 import httpx
 import pytest
@@ -101,7 +102,8 @@ def test_rss_and_atom_read_into_one_shape_with_the_publish_time():
 
 
 def test_a_feed_that_is_not_xml_raises_for_the_caller_to_name():
-    with pytest.raises(live.ET.ParseError):
+    # defusedxml raises the standard library's ParseError for malformed XML.
+    with pytest.raises(ElementTree.ParseError):
         live.parse_feed("<html>captcha", "X")
 
 

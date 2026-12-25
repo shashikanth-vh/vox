@@ -16,7 +16,6 @@ from app.vocx.spec import (
     validate_report,
 )
 
-
 # ---------------------------------------------------------------- the registry
 
 def test_the_registry_loads_and_is_v2():
@@ -86,7 +85,8 @@ def _valid_report():
             "key_discussion_points": _cell(["40 MW under construction"], "high"),
             "meeting_summary": _cell(None, "n/a"),
             "follow_up_time": _cell(None, "n/a"),
-            "action_items": _cell([{"action": "Share DPR", "owner": "R. Sharma", "deadline": None}], "medium"),
+            "action_items": _cell([{"action": "Share DPR", "owner": "R. Sharma", "deadline": None}],
+                                  "medium"),
             "next_steps": _cell("Review DPR together", "high"),
             "follow_up_date": _cell(None, "n/a"),
             "opportunity_assessment": _cell("Strong sponsor, real ask.", "n/a"),

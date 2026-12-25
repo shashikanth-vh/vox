@@ -338,7 +338,7 @@
                 "exec": [
                   "pm.test('status ok', () => pm.expect(pm.response.code).to.be.oneOf([200, 201]));",
                   "const b = pm.response.json();",
-                  "pm.test('leads view is SCOPED for a BDRM', () => pm.expect(b.views.leads).to.eql('SCOPED'));",
+                  "pm.test('leads view is READ for a BDRM (firm-wide visibility since Aug 2026; writes stay own-row)', () => pm.expect(b.views.leads).to.eql('READ'));",
                   "pm.test('may add a lead', () => pm.expect(b.operations.add_lead).to.eql('FULL'));"
                 ]
               }

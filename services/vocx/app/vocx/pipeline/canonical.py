@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import difflib
 import re
-from typing import Iterable
 
 from .glossary import LENDER_GLOSSARY
 

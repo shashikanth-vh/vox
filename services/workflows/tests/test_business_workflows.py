@@ -95,6 +95,21 @@ async def _env():
         pytest.skip(f"Temporal test server unavailable: {exc}")
 
 
+async def _query_until(handle, query, ready, timeout_s: float = 10.0):  # noqa: ANN001, ANN201
+    """Query the run until ``ready(answer)`` holds, or the wait runs out (returning the last
+    answer, so the caller's assertion reports what the run actually showed). A workflow acts
+    on its start / a signal asynchronously — often only after an activity — so a single
+    query straight after ``start_workflow`` or ``signal`` races the run."""
+    import asyncio
+
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    while True:
+        answer = await handle.query(query)
+        if ready(answer) or asyncio.get_running_loop().time() >= deadline:
+            return answer
+        await asyncio.sleep(0.05)
+
+
 def _biz_activities():
     return [activities.attach_evidence, activities.advance_stage, activities.get_resource,
             activities.mark_lead_note, activities.verify_committee_decision,
@@ -346,9 +361,12 @@ async def test_return_for_information_then_resubmit_then_decide(mock_register):
                     "id": uuid.uuid4().hex, "workflow_id": ref, "decision": action,
                     "decided_by": "chair@evamfinance.com", "note": None}
                 await handle.signal(DealStructuringWorkflow.control, args=[action, ref])
-                state = await handle.query(DealStructuringWorkflow.state)
                 expected = ("ReturnedForInformation" if action == "ReturnedForInformation"
                             else "AwaitingDecision")
+                # The control is VERIFIED by an activity before it takes effect, so a query
+                # straight after the signal can land before that — wait for the run to act.
+                state = await _query_until(handle, DealStructuringWorkflow.state,
+                                           lambda st, e=expected: st["business_status"] == e)
                 assert state["business_status"] == expected
             # The loop ends the way it should: with a decision.
             _seed_committee(mock_register, wf_id, did, "Approved", lending_ids=[lid])
@@ -495,10 +513,12 @@ async def test_document_collection_completes_when_all_received(mock_register):
                                         requested_by="ops@evamfinance.com",
                                         required_documents=["kyc", "facility_agreement"]),
                 id=f"doc-{did}", task_queue=tq)
+            # A multi-argument signal takes ``args=[...]`` — temporalio's signal() accepts
+            # only ONE positional argument.
             await handle.signal(DocumentCollectionWorkflow.document_received,
-                                "kyc", "doc/kyc-1", "")
+                                args=["kyc", "doc/kyc-1", ""])
             await handle.signal(DocumentCollectionWorkflow.document_received,
-                                "facility_agreement", "doc/fa-1", "")
+                                args=["facility_agreement", "doc/fa-1", ""])
             result = await handle.result()
 
     assert result.status == "Complete"

@@ -95,6 +95,8 @@ services:
       chitti-semantic-index:
         condition: service_completed_successfully
     environment:
+      # Sarvam price overrides (JSON) for the cost meter; blank = the built-in list.
+      SARVAM_PRICES: "${SARVAM_PRICES:-}"
       <<: *chitti-retrieval
       CHITTI_ENVIRONMENT: production
       CHITTI_API_KEYS: "${CHITTI_GATEWAY_KEY:?Set CHITTI_GATEWAY_KEY}"
@@ -139,6 +141,17 @@ services:
       CHITTI_DOCRAG_URL: "http://docrag:8000"
       CHITTI_DOCRAG_API_KEY: "${DOCRAG_FRONT_KEY:?Set DOCRAG_FRONT_KEY}"
       CHITTI_MODEL_OFFLINE: "true"
+      # The agent: chat on Sarvam, reading the Register's assistant routes as the caller.
+      # Off until turned on in .env (CHITTI_AGENT_ENABLED=true); the Register must carry
+      # the /v1/assistant/* routes first (services host deploy).
+      CHITTI_AGENT_ENABLED: "${CHITTI_AGENT_ENABLED:-false}"
+      CHITTI_AGENT_API_KEY: "${CHITTI_AGENT_API_KEY:-${SARVAM_API_KEY:-}}"
+      CHITTI_AGENT_BASE_URL: "${CHITTI_AGENT_BASE_URL:-https://api.sarvam.ai/v1}"
+      CHITTI_AGENT_MODEL: "${CHITTI_AGENT_MODEL:-sarvam-105b}"
+      CHITTI_AGENT_REASONING_EFFORT: "${CHITTI_AGENT_REASONING_EFFORT:-}"
+      CHITTI_AGENT_HARD_REASONING_EFFORT: "${CHITTI_AGENT_HARD_REASONING_EFFORT:-}"
+      CHITTI_AGENT_AUTO_FOLLOW: "${CHITTI_AGENT_AUTO_FOLLOW:-true}"
+      CHITTI_AGENT_GROUNDING: "${CHITTI_AGENT_GROUNDING:-true}"
       HF_HUB_OFFLINE: "true"
     volumes:
       - chitti_model_cache:/models:ro
@@ -199,6 +212,8 @@ services:
       docrag-qdrant:
         condition: service_healthy
     environment:
+      # Sarvam price overrides (JSON) for the cost meter; blank = the built-in list.
+      SARVAM_PRICES: "${SARVAM_PRICES:-}"
       DOCRAG_QDRANT_URL: "http://docrag-qdrant:6333"
       DOCRAG_QDRANT_API_KEY: "${DOCRAG_QDRANT_API_KEY:?Set DOCRAG_QDRANT_API_KEY}"
       DOCRAG_API_KEYS: "${DOCRAG_FRONT_KEY:?Set DOCRAG_FRONT_KEY}"

@@ -142,6 +142,10 @@ spec:
               value: {{ .Values.api.cam.digestReasoningEffort | default "" | quote }}
             - name: WORKFLOWS_CAM_REPAIR_REASONING_EFFORT
               value: {{ .Values.api.cam.repairReasoningEffort | default "" | quote }}
+            - name: WORKFLOWS_CAM_SECTION_REASONING_EFFORT
+              value: {{ .Values.api.cam.sectionReasoningEffort | default "" | quote }}
+            - name: WORKFLOWS_CAM_ESCALATE_REASONING
+              value: {{ ternary "true" "false" (ne .Values.api.cam.escalateReasoning false) | quote }}
             - name: WORKFLOWS_CAM_HARNESS
               value: {{ .Values.api.cam.harness | default "v1" | quote }}
             - name: WORKFLOWS_CAM_WHOLE_REVIEW
@@ -184,6 +188,8 @@ spec:
             - name: WORKFLOWS_DOCRAG_URL
               value: {{ . | quote }}
             {{- end }}
+            - name: WORKFLOWS_CAM_KYC_FIELDS
+              value: {{ ternary "true" "false" (ne .Values.api.cam.kycFields false) | quote }}
             {{- if .Values.api.cam.docragApiKey }}
             - name: WORKFLOWS_DOCRAG_API_KEY
               valueFrom:

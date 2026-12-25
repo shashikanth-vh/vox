@@ -92,12 +92,14 @@ def _contact_index(firms: list[Firm]) -> dict[str, Firm]:
 
 
 # First words too common to stand for one company on their own.
-_COMMON_FIRST = set("""green solar power energy energies india indian shree shri sri sree global united national
+_COMMON_FIRST = set("""green solar power energy energies india indian shree shri sri sree global united
+national
 new bharat smart super prime royal star sun renewable renewables infra tech techno capital finance tata adani
 reliance jindal hindustan asian eastern western northern southern first future blue clean urban rural digital
 enviro agro steel steels metal metals auto motors electric electricals systems ventures holdings group the
 great golden silver diamond universal international modern standard premier supreme classic sai om maa jai
-shiva ganesh lakshmi balaji krishna sunrise vision mega micro unique perfect total power urja hydro wind""".split())
+shiva ganesh lakshmi balaji krishna sunrise vision mega micro unique perfect total power urja hydro
+wind""".split())
 
 
 def _first_words(firms: list[Firm]) -> dict[str, Firm]:
@@ -126,7 +128,8 @@ def _domain_lookalike(domain: str, firms: list[Firm]) -> Firm | None:
         return None
     hits: list[Firm] = []
     for f in firms:
-        names = [_compact(f.name), _compact(_CORP_RX.sub("", f.legal_name)), *(_compact(a) for a in f.aliases)]
+        names = [_compact(f.name), _compact(_CORP_RX.sub("", f.legal_name)),
+                 *(_compact(a) for a in f.aliases)]
         code = _compact(f.code)
         if (label == code or any(n and n.startswith(label) for n in names)
                 or (len(label) >= 8 and any(label in n for n in names))):
@@ -176,9 +179,9 @@ def _match(t: Thread, firms: list[Firm], outsiders: list, subject_text: str, *,
     for p in outsiders:
         d = p.domain
         if d and d not in PUBLIC_DOMAINS and d not in (skip_domains or set()):
-            f = _domain_lookalike(d, firms)
-            if f is not None:
-                return Match(f, 0.85, f"domain looks like the name: {d}")
+            look = _domain_lookalike(d, firms)
+            if look is not None:
+                return Match(look, 0.85, f"domain looks like the name: {d}")
     subject = _norm(subject_text)
     body = _norm(t.text(6000))
     best: Match | None = None
@@ -287,7 +290,8 @@ def hints(t: Thread, firms: list[Firm], internal_domains: set[str]) -> Hints:
     named = [n for n in written_names(subject) if not _own(n, internal_domains) and not _knows(n, firms)]
     in_text = _named_in_text(_norm(t.text(6000)), firms)
     in_subject = _named_in_text(_norm(subject), firms)
-    return Hints(named=named[:3], several=[f.name for f in in_text][:6] if len(in_text) > 1 and not in_subject else [])
+    return Hints(named=named[:3],
+                 several=[f.name for f in in_text][:6] if len(in_text) > 1 and not in_subject else [])
 
 
 def firm_from_row(row: dict[str, Any]) -> Firm | None:

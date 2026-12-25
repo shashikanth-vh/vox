@@ -18,7 +18,8 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from .structure import StructuringError, structure_transcript
 from .suspect import mark_suspect_segments, transcript_for_structuring
@@ -33,13 +34,13 @@ MAX_RETRIES = 5
 STAGE_TIMEOUTS = {"transcribe": 1800, "structure": 300}
 
 
-class StageTimeout(RuntimeError):
+class StageTimeout(RuntimeError):  # noqa: N818 - public name imported by other modules and tests
     def __init__(self, stage: str, seconds: float):
         self.stage = stage
         super().__init__(f"{stage} exceeded its {seconds:.0f}s budget")
 
 
-class RegisterGone(RuntimeError):
+class RegisterGone(RuntimeError):  # noqa: N818 - public name imported by other modules and tests
     """The register refused or vanished mid-run. The row keeps its last honest
     state; the next run resumes."""
 
@@ -254,13 +255,13 @@ class PipelineRunner:
         log.info("conversation %s structured by %s in %.1fs",
                  cid, out["model"], time.monotonic() - t0)
         report = out["report"]
-        fields: dict[str, Any] = dict(
-            structured_report=report,
-            entity_candidates=report.get("entity_candidates") or [],
-            prompt_version=out["prompt_version"],
-            registry_version=out["registry_version"],
-            processing_stage="structured",
-        )
+        fields: dict[str, Any] = {
+            "structured_report": report,
+            "entity_candidates": report.get("entity_candidates") or [],
+            "prompt_version": out["prompt_version"],
+            "registry_version": out["registry_version"],
+            "processing_stage": "structured",
+        }
         if alt_thread is not None:
             # Whatever budget the primary left is the second reading's; a
             # straggler is abandoned (daemon thread) and noted, never waited on.
@@ -287,8 +288,8 @@ class PipelineRunner:
                 log.info("conversation %s also read by %s (%s) in %.1fs",
                          cid, other, alt_box["out"]["model"], time.monotonic() - t0)
             else:
-                exc = alt_box.get("error")
-                detail = (f"{type(exc).__name__}: {exc}" if exc is not None
+                alt_exc = alt_box.get("error")
+                detail = (f"{type(alt_exc).__name__}: {alt_exc}" if alt_exc is not None
                           else f"{other} reading exceeded the structuring budget")
                 log.warning("conversation %s: second reading (%s) failed: %s", cid, other, detail)
                 fields["engine_alt"] = other

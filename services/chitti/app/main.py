@@ -17,6 +17,9 @@ from fastapi.responses import ORJSONResponse
 from openai import AsyncOpenAI
 
 from app import __version__
+from app.agent.llm import SarvamChat
+from app.agent.loop import Agent
+from app.agent.tools import RegisterTools
 from app.api import build_router
 from app.config import get_settings
 from app.model_stages import ModelStages
@@ -56,6 +59,13 @@ def create_app() -> FastAPI:
         app.state.readiness_error = None
         app.state.ontology_index = None
         app.state.retriever = None
+        app.state.agent = None
+        if settings.agent_enabled:
+            app.state.agent = Agent(settings, SarvamChat(
+                base_url=settings.agent_base_url, api_key=settings.agent_api_key,
+                model=settings.agent_model, reasoning_effort=settings.agent_reasoning_effort,
+                max_tokens=settings.agent_max_tokens, timeout_s=settings.agent_llm_timeout_seconds),
+                RegisterTools(settings))
         llm: AsyncOpenAI | None = None
         retriever: SemanticRetriever | None = None
         if settings.pipeline_enabled:
@@ -82,6 +92,7 @@ def create_app() -> FastAPI:
             extra={
                 "environment": settings.environment,
                 "public_model_id": settings.public_model_id,
+                "agent": settings.agent_model if settings.agent_enabled else None,
                 "pipeline_status": (
                     "CONNECTED_TO_REGISTER" if app.state.pipeline else "NOT_READY"
                 ) if settings.pipeline_enabled else "NOT_CONNECTED_TO_REGISTER",
@@ -90,6 +101,8 @@ def create_app() -> FastAPI:
         try:
             yield
         finally:
+            if app.state.agent is not None:
+                await app.state.agent.aclose()
             if retriever is not None:
                 await retriever.close()
             if llm is not None:
@@ -142,6 +155,8 @@ def create_app() -> FastAPI:
         return {
             "status": "ready",
             "service": settings.app_name,
+            "agent": ({"model": settings.agent_model, "base_url": settings.agent_base_url}
+                      if settings.agent_enabled else None),
             "pipeline_status": (
                 "CONNECTED_TO_REGISTER"
                 if settings.pipeline_enabled

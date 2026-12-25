@@ -35,6 +35,21 @@ async def _env():
         pytest.skip(f"Temporal test server unavailable: {exc}")
 
 
+async def _query_until(handle, query, ready, timeout_s: float = 10.0):  # noqa: ANN001, ANN201
+    """Query the run until ``ready(answer)`` holds, or the wait runs out (returning the last
+    answer, so the caller's assertion reports what the run actually showed). A workflow acts
+    on its start / a signal asynchronously — often only after an activity — so a single
+    query straight after ``start_workflow`` or ``signal`` races the run."""
+    import asyncio
+
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    while True:
+        answer = await handle.query(query)
+        if ready(answer) or asyncio.get_running_loop().time() >= deadline:
+            return answer
+        await asyncio.sleep(0.05)
+
+
 def _vox_activities():
     return [activities.resolve_entity_candidates, activities.create_entity,
             activities.find_active_leads, activities.create_lead,
@@ -119,8 +134,9 @@ async def test_ambiguous_company_parks_until_confirmed(mock_register):
                               performed_by="asha@evamfinance.com", summary="site visit",
                               require_company_confirmation=True),
                 id=f"vox-{uuid.uuid4().hex}", task_queue=tq)
-            # The run PARKS and shows its candidates.
-            pending = await handle.query(VoxTouchpointWorkflow.pending_confirmation)
+            # The run PARKS and shows its candidates (once it has resolved them — wait for it).
+            pending = await _query_until(handle, VoxTouchpointWorkflow.pending_confirmation,
+                                         lambda p: bool(p))
             assert pending["kind"] == "company"
             assert {c["id"] for c in pending["candidates"]} == {"e1", "e2"}
             # An id the run never proposed is IGNORED (whitelist, not trust)…

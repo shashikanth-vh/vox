@@ -17,6 +17,7 @@ from fastapi.responses import ORJSONResponse, StreamingResponse
 from starlette.responses import Response
 
 from app import __version__
+from app.agent.loop import complete_turn, stream_turn
 from app.auth import require_client_key
 from app.config import Settings
 from app.identity import resolve_caller
@@ -58,6 +59,34 @@ def build_router(settings: Settings) -> APIRouter:
         request_id = request_id_ctx.get() or uuid.uuid4().hex
         completion_id = f"chatcmpl-{uuid.uuid4().hex}"
         created = int(time.time())
+        agent = getattr(request.app.state, "agent", None)
+        if settings.agent_enabled and agent is not None:
+            # The agent's answers are written for the desk already (no ids, no field
+            # names, tables only as the widget's read-down lists), so the business
+            # presentation filter is not applied over them.
+            identity = resolve_caller(request, settings)
+            messages = [message.model_dump(mode="json") for message in payload.messages]
+            if payload.stream:
+                return StreamingResponse(
+                    stream_turn(agent, messages, identity, request_id=request_id,
+                                completion_id=completion_id, created=created,
+                                model=payload.model, timeout_s=settings.agent_timeout_seconds),
+                    media_type="text/event-stream",
+                    headers={"Cache-Control": "no-cache", "Connection": "keep-alive",
+                             "X-Accel-Buffering": "no"},
+                )
+            content, meta = await complete_turn(agent, messages, identity, request_id=request_id,
+                                                timeout_s=settings.agent_timeout_seconds)
+            usage = meta.get("usage") or {}
+            return ORJSONResponse(content={
+                "id": completion_id, "object": "chat.completion", "created": created,
+                "model": payload.model,
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": content},
+                             "finish_reason": "stop"}],
+                "usage": {k: usage.get(k, 0) for k in ("prompt_tokens", "completion_tokens",
+                                                       "total_tokens")},
+                "chitti": meta,
+            })
         if settings.pipeline_enabled:
             identity = resolve_caller(request, settings)
             pipeline = request.app.state.pipeline

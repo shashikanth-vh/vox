@@ -151,3 +151,43 @@ async def test_an_image_without_ocr_names_the_fix(monkeypatch):
     [skipped] = [d for d in gen.json()["skipped"] if d["doc_id"] == "photo-2"]
     assert skipped["reason"].startswith("image — OCR produced no text")
     assert gen.json()["usage"]["calls"] == 1
+
+
+async def test_a_sarvam_job_reports_rupees_reasoning_and_cache_and_an_unpriced_model_is_counted():
+    # sarvam-105b at 10 / 0.25 / 25 per 1M: 1000 fresh in + 1000 cached in + 2000 out.
+    usage = {"prompt_tokens": 2000, "completion_tokens": 2000,
+             "prompt_tokens_details": {"cached_tokens": 1000},
+             "completion_tokens_details": {"reasoning_tokens": 1500}}
+    with metered() as meter, stage("section"):
+        record_llm_call(engine="sarvam:sarvam-105b", ok=True, started=0.0, usage=usage)
+        record_llm_call(engine="sarvam:unknown-model", ok=True, started=0.0, usage=usage)
+        record_llm_call(engine="bedrock:zai.glm-5", ok=True, started=0.0, usage=usage)
+    s = meter.summary()
+    want = (1000 * 10 + 1000 * 0.25 + 2000 * 25) / 1e6
+    assert s["llm"]["inr"] == round(want, 2) and s["cost"]["llm_inr"] == round(want, 2)
+    # An unknown Sarvam model and a non-Sarvam engine are never priced as free.
+    assert s["llm"]["unpriced_calls"] == 2 and s["cost"]["unpriced_calls"] == 2
+    assert s["llm"]["reasoning_tokens"] == 4500
+    assert s["llm"]["by_stage"]["section"]["cache_hit_pct"] == 50.0
+
+
+async def test_ocr_pages_sarvam_processed_are_costed_and_a_cached_read_is_free():
+    from app.cam_telemetry import record_document
+    with metered() as meter:
+        row = record_document(doc_id="a", fmt="pdf", via="docrag", ok=True, telemetry={
+            "cached": False, "pages": 12, "ocr_pages": 12,
+            "sarvam": {"jobs": 1, "pages_submitted": 12, "pages_succeeded": 12}})
+        cached = record_document(doc_id="b", fmt="pdf", via="docrag", ok=True,
+                                 telemetry={"cached": True, "pages": 12})
+    assert row["ocr_inr"] == 6.0 and cached["ocr_inr"] == 0.0
+    s = meter.summary()
+    assert s["documents"]["ocr_inr"] == 6.0 and s["cost"]["ocr_inr"] == 6.0
+
+
+async def test_identity_fields_read_by_extract_are_in_the_jobs_cost():
+    from app.cam_telemetry import record_fields
+    with metered() as meter:
+        record_fields(doc_id="card", telemetry={"cached": False, "pages": 1, "inr": 1.0})
+        record_fields(doc_id="card", telemetry={"cached": True, "pages": 0, "inr": 0.0})
+    cost = meter.summary()["cost"]
+    assert (cost["fields_reads"], cost["fields_inr"], cost["inr"]) == (2, 1.0, 1.0)

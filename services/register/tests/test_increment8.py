@@ -391,3 +391,32 @@ async def test_deal_close_validates_open_items_then_closes(client):
     r = await client.post(f"/v1/deals/{did}/close",
                           json={"outcome": "lost", "note": "flip"})
     assert r.status_code == 422
+
+async def test_a_disbursed_line_closed_at_cpcs_completed_does_not_block_closure(client):
+    """'CP/CS Completed' after the money moved is the lending line's normal ending; the
+    same label before any disbursement is still open work."""
+    eid = await _entity(client)
+    did = await _deal(client, eid)
+    from sqlalchemy import update
+
+    from app.db.session import get_sessionmaker
+    from app.models.trackers import LendingTracker
+
+    line = (await client.post("/v1/lending", json={
+        "entity_id": eid, "deal_id": did, "stage": "Diligence"})).json()
+    lid = uuid.UUID(line["id"])
+
+    async def _set(**values):  # noqa: ANN003, ANN202
+        async with get_sessionmaker()() as s:
+            await s.execute(update(LendingTracker).where(LendingTracker.id == lid)
+                            .values(**values))
+            await s.commit()
+
+    # The CS chase finished before the money: not finished, still blocks.
+    await _set(stage="CP/CS Completed", disbursed_amount=None, disbursement_date=None)
+    items = (await client.get(f"/v1/deals/{did}/open-items")).json()
+    assert [x["id"] for x in items["lines"]] == [line["id"]]
+    # Disbursed and then every condition settled: finished, the deal may close.
+    await _set(disbursed_amount=45, disbursement_date=date(2026, 4, 30))
+    items = (await client.get(f"/v1/deals/{did}/open-items")).json()
+    assert items["lines"] == [] and items["blocked"] is False

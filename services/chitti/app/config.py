@@ -83,6 +83,39 @@ class Settings(BaseSettings):
     docrag_url: str = ""
     docrag_api_key: str = ""
 
+    # The agent (app.agent): one Sarvam model calling the Register's assistant reads as
+    # tools, as the caller. When on, /v1/chat/completions is served by the agent and the
+    # seven-stage pipeline above is not used for chat (risk grades are unaffected).
+    # sarvam-105b on /v1 picks tools in ~0.3 s; glm5.3 lives on /v2 and needs a
+    # reasoning effort (low | high | max).
+    agent_enabled: bool = False
+    agent_base_url: str = "https://api.sarvam.ai/v1"
+    agent_api_key: str = ""
+    agent_model: str = "sarvam-105b"
+    # Blank = the model's default (sarvam-105b reasons, billed as output); "none" turns
+    # reasoning off (sent as null).
+    agent_reasoning_effort: str = ""
+    # For a hard turn only (several matches, a name that is someone else's, a follow-up
+    # saying "those", a "why"): blank = same as above; "low" | "medium" | "high", or
+    # "default" for the model's own. Lets ordinary turns run with reasoning off.
+    agent_hard_reasoning_effort: str = ""
+    # The read a result plainly calls for next is run by code, not left to the model.
+    agent_auto_follow: bool = True
+    # Claims the tool results do not support are named under the answer.
+    agent_grounding: bool = True
+    agent_max_steps: int = Field(default=5, ge=1, le=10)
+    # sarvam-105b reasons before it writes and the reasoning counts against this cap;
+    # at 4096 a 30-row answer was cut off mid-list.
+    agent_max_tokens: int = Field(default=8192, ge=256, le=32768)
+    agent_timeout_seconds: float = Field(default=120.0, gt=0, le=300)
+    agent_llm_timeout_seconds: float = Field(default=60.0, gt=0, le=240)
+    agent_tool_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
+    # The most JSON one tool result may put in front of the model (it is tightened —
+    # shorter lists, shorter texts — before it is ever cut).
+    agent_tool_result_chars: int = Field(default=24000, ge=2000, le=200000)
+    agent_history_messages: int = Field(default=16, ge=1, le=60)
+    agent_cache_seconds: int = Field(default=60, ge=0, le=3600)
+
     qdrant_url: str = "http://qdrant:6333"
     qdrant_api_key: str = ""
     qdrant_collection_prefix: str = "chitti"
@@ -110,6 +143,16 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_identity_posture(self) -> Settings:
+        if self.agent_enabled:
+            missing = [name for name, value in {
+                "CHITTI_AGENT_API_KEY": self.agent_api_key,
+                "CHITTI_REGISTER_API_KEY": self.register_api_key,
+                "CHITTI_INTERNAL_SIGNING_SECRET": self.internal_signing_secret,
+            }.items() if not value]
+            if missing:
+                raise ValueError(f"The agent needs: {', '.join(missing)}")
+            if self.environment != "local" and (self.debug_user_email or not self.require_delegation):
+                raise ValueError("The agent outside local runs only on delegated callers.")
         if not self.pipeline_enabled:
             return self
         if not self.register_api_key:

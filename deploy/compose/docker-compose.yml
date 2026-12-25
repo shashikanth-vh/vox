@@ -86,6 +86,7 @@ services:
     # fresh machine can only pull from quay. Same image, same tag, same digest line.
     # MINIO_IMAGE overrides it for a machine that cannot pull from quay (MinIO stopped
     # serving anonymous pulls there too); prism-deploy.sh fresh checks this first.
+    # deploy/compose/minio/Dockerfile builds the same release for such a machine (CI does).
     image: "${MINIO_IMAGE:-quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z}"
     command: ["server", "/data", "--console-address", ":9001"]
     environment:
@@ -426,6 +427,8 @@ services:
     depends_on:
       - register
     environment:
+      # Sarvam price overrides (JSON) for the cost meter; blank = the built-in list.
+      SARVAM_PRICES: "${SARVAM_PRICES:-}"
       PULSE_REGISTER_BASE_URL: "http://register:8000"
       PULSE_REGISTER_API_KEY: "${SVC_PULSE_KEY:-compose-svc-pulse}"   # named svc_pulse principal
       PULSE_REGISTER_TENANT: "EVAM"
@@ -628,6 +631,8 @@ services:
       docrag-qdrant:
         condition: service_healthy
     environment:
+      # Sarvam price overrides (JSON) for the cost meter; blank = the built-in list.
+      SARVAM_PRICES: "${SARVAM_PRICES:-}"
       DOCRAG_QDRANT_URL: "http://docrag-qdrant:6333"
       DOCRAG_QDRANT_API_KEY: "${DOCRAG_QDRANT_API_KEY:-compose-docrag-qdrant-key}"
       # DocRAG's OWN front door: only the gateway's injected key is accepted.
@@ -799,6 +804,8 @@ services:
       - temporal
       - register
     environment:
+      # Sarvam price overrides (JSON) for the cost meter; blank = the built-in list.
+      SARVAM_PRICES: "${SARVAM_PRICES:-}"
       WORKFLOWS_TEMPORAL_ADDRESS: temporal:7233
       WORKFLOWS_TASK_QUEUE: prism-workflows
       WORKFLOWS_REGISTER_BASE_URL: http://register:8000
@@ -991,6 +998,10 @@ services:
       # same file does not read every document again.
       WORKFLOWS_CAM_DIGEST_REASONING_EFFORT: "${WORKFLOWS_CAM_DIGEST_REASONING_EFFORT-low}"
       WORKFLOWS_CAM_REPAIR_REASONING_EFFORT: "${WORKFLOWS_CAM_REPAIR_REASONING_EFFORT-low}"
+      # Sections below the summary at this effort (empty = the engine's); a fix the cheap
+      # effort did not make is tried once more at the engine's own (CAM and IRG).
+      WORKFLOWS_CAM_SECTION_REASONING_EFFORT: "${WORKFLOWS_CAM_SECTION_REASONING_EFFORT:-}"
+      WORKFLOWS_CAM_ESCALATE_REASONING: "${WORKFLOWS_CAM_ESCALATE_REASONING:-true}"
       # v1 | v2 — v2: PRISM reads known layouts into a fact ledger and renders their tables
       WORKFLOWS_CAM_HARNESS: "${WORKFLOWS_CAM_HARNESS:-v1}"
       # v2: the finished memo is read end to end; contradictions and unclear passages rewritten
@@ -1013,6 +1024,8 @@ services:
       # is down the workbench falls back to its basic text pass and says so per document.
       WORKFLOWS_DOCRAG_URL: "http://docrag:8000"
       WORKFLOWS_DOCRAG_API_KEY: "${DOCRAG_FRONT_KEY:-compose-docrag-front}"
+      # Identity documents also read by Sarvam Extract (fields + confidence, ~₹1 a page, cached).
+      WORKFLOWS_CAM_KYC_FIELDS: "${WORKFLOWS_CAM_KYC_FIELDS:-true}"
       # Company 360 risk grades ask PULSE for the firm's and its people's news server-side.
       WORKFLOWS_PULSE_URL: "http://pulse:8000"
       WORKFLOWS_PULSE_API_KEY: "${PULSE_API_KEYS:-compose-pulse-key}"

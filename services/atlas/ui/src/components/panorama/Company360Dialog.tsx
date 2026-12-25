@@ -11,7 +11,7 @@ import { tokens } from '../../theme';
 import { apiErr } from '../../api/http';
 import { panoramaService, type Panorama, type PanoramaLine, type TracxnFinancials,
   type TracxnSeries, type RiskGrade } from '../../services/panoramaService';
-import { BAND_COLOR, RiskGradeChip, RiskGradeDetails } from './RiskGrade';
+import { BAND_COLOR, RiskGradeChip, RiskGradeDetails, SinceLastIrg } from './RiskGrade';
 import CamFrom360 from '../workflow/CamFrom360';
 import { documentsService } from '../../services/documentsService';
 import { classify, fetchTerm, SEV_LABEL, type Article, type Severity }
@@ -1234,7 +1234,8 @@ export default function Company360Dialog({ open, entityId, company, onClose }: {
                   </Typography>
                   <Button size="small" variant="outlined" disabled={gradeBusy || (news === null && !newsErr)} onClick={() => runGrade(false)}>
                     {gradeBusy ? <CircularProgress size={15} /> : 'Grade risk'}</Button>
-                </Box>)}</Panel>
+                </Box>)}
+                <SinceLastIrg entityId={p.anchor.entity_id} company={p.anchor.name} refreshKey={grade?.generated_at} /></Panel>
 
             </Box>
           </Card>

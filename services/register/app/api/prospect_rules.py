@@ -90,10 +90,16 @@ async def prospect_pre_write(ctx: Any, body: dict, obj_id: Any = None) -> None:
 def _require_view(ctx: RequestContext) -> None:
     from app.authz import Access
     from app.authz.engine import view_access
+    from app.core.config import get_settings
+    from app.core.errors import ForbiddenError
 
+    # A key-only call carries no user: refused when RBAC is enforced (as the audit trail
+    # does), never a crash on the missing user.
+    if ctx.user is None:
+        if get_settings().enforce_rbac:
+            raise ForbiddenError("The prospects view requires a user context (X-User-Email).")
+        return
     if view_access(ctx.user, "prospects") is Access.NONE:
-        from app.core.errors import ForbiddenError
-
         raise ForbiddenError("You do not have access to the prospects view.")
 
 

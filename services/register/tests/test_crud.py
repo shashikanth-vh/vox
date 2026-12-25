@@ -353,7 +353,7 @@ async def test_every_grid_facet_param_is_register_filterable(client: AsyncClient
 
     # And the filter actually FILTERS: a lead touched inside the range is found,
     # one outside is not.
-    a = (await client.post("/v1/leads", json={
+    (await client.post("/v1/leads", json={
         "company": "InRange", "last_interaction_date": "2026-09-02"})).json()
     await client.post("/v1/leads", json={
         "company": "OutOfRange", "last_interaction_date": "2026-08-20"})

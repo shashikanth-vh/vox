@@ -104,7 +104,7 @@ def value_supported(value: Any, transcript: str) -> bool:
     tr = re.sub(r"\s+", " ", transcript).lower()
     if isinstance(value, bool):
         return False
-    if isinstance(value, (int, float)):
+    if isinstance(value, int | float):
         if value == int(value):
             n = int(value)
             if re.search(rf"(?<![\d.]){n}(?![\d])", tr):
@@ -133,10 +133,7 @@ def _absent(v: Any) -> bool:
 
 
 def _short(v: Any) -> str:
-    if isinstance(v, list):
-        s = "; ".join(str(x) for x in v[:3])
-    else:
-        s = str(v)
+    s = "; ".join(str(x) for x in v[:3]) if isinstance(v, list) else str(v)
     return s if len(s) <= 60 else s[:57] + "…"
 
 
@@ -155,7 +152,7 @@ def carries_evidence(report: dict) -> bool:
     """Did this reading quote at all? A report from an older prompt, or a
     model that skipped the contract, has no evidence keys anywhere — judging
     every fact as unquoted would flood the reviewer, so the guard stands down."""
-    for block, cells in report.items():
+    for _block, cells in report.items():
         if isinstance(cells, dict):
             for cell in cells.values():
                 if isinstance(cell, dict) and isinstance(cell.get("evidence"), str):
@@ -199,7 +196,8 @@ def evidence_guard(report: dict, transcript: str,
     return notes
 
 
-_SYN_WORDS = re.compile(r"syndicat|consortium|arrang|club|participat|co-?lend|lenders?\b|banks?\b", re.IGNORECASE)
+_SYN_WORDS = re.compile(r"syndicat|consortium|arrang|club|participat|co-?lend|lenders?\b|banks?\b",
+                        re.IGNORECASE)
 
 
 def amount_lane_guard(report: dict) -> list[str]:
@@ -213,7 +211,7 @@ def amount_lane_guard(report: dict) -> list[str]:
         return []
     q = (lend.get("requirement_quantum_cr") or {}).get("value")
     d = (syn.get("deal_size_cr") or {}).get("value")
-    if not isinstance(q, (int, float)) or not isinstance(d, (int, float)) or isinstance(q, bool):
+    if not isinstance(q, int | float) or not isinstance(d, int | float) or isinstance(q, bool):
         return []
     if abs(float(q) - float(d)) > 1e-9:
         return []

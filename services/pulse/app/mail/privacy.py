@@ -9,7 +9,7 @@ run of 9–10 digits is masked only when an account word stands just before it.
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, overload
 
 _ACCOUNT_WORDS = r"(?:a/?c|acct|account|ac)\s*(?:no\.?|number|num|#)?\s*[:.\-]?\s*"
 # 9–18 digits after an account word (spaces or dashes allowed inside)
@@ -27,6 +27,10 @@ def _keep_last4(digits: str) -> str:
     return "XXXX" + only[-4:] if len(only) > 4 else "XXXX"
 
 
+@overload
+def mask(text: str) -> str: ...
+@overload
+def mask(text: None) -> None: ...
 def mask(text: str | None) -> str | None:
     if not text:
         return text

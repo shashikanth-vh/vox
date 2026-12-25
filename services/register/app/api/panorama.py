@@ -24,10 +24,11 @@ Three rules keep it honest:
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from typing import Any
 
-from fastapi import Query
+from fastapi import Depends, Query
 from sqlalchemy import func, select
 
 from app.api.tracxn import real_cin
@@ -35,7 +36,6 @@ from app.core.clock import tenant_date
 from app.core.errors import NotFoundError, ValidationAppError
 from app.core.router import api_router
 from app.core.security import RequestContext, get_context
-from fastapi import Depends
 
 router = api_router(tags=["Company 360"])
 
@@ -51,7 +51,7 @@ AM_LADDER = ["Teaser Prepared", "Teaser Shared", "In Discussion", "NBO Received"
 
 
 def _iso(v: Any) -> str | None:
-    if isinstance(v, (datetime, date)):
+    if isinstance(v, datetime | date):
         return v.isoformat()
     return None
 
@@ -175,8 +175,10 @@ async def company_panorama(
     eid = ent.id if ent is not None else None
     scope = await build_scope(ctx, ctx.user)
 
+    user = ctx.user
+
     def access(view: str) -> Access:
-        return view_access(ctx.user, view)
+        return view_access(user, view)
 
     restricted: list[str] = []
 
@@ -204,9 +206,9 @@ async def company_panorama(
                   else [func.lower(Lead.company) == display.lower()])
     leads = await rows(Lead, "leads", "leads", *lead_conds,
                        order=Lead.last_interaction_date.desc().nulls_last())
-    open_leads = [l for l in leads if l.converted_deal_id is None
-                  and (l.status or "Active") == "Active"]
-    converted = [l for l in leads if l.converted_deal_id is not None]
+    open_leads = [lead for lead in leads if lead.converted_deal_id is None
+                  and (lead.status or "Active") == "Active"]
+    converted = [lead for lead in leads if lead.converted_deal_id is not None]
 
     # ---- deals and the three product trackers ---------------------------------
     by_entity = [] if eid is None else [Deal.entity_id == eid]
@@ -238,8 +240,8 @@ async def company_panorama(
         EwsCase, "deals", "ews", EwsCase.entity_id == eid,
         order=EwsCase.created_at.desc(), limit=20)
     lend_ids = [str(r.id) for r in lending]
-    terms: list[Any] = []
-    cpcs: list[Any] = []
+    terms: Sequence[Any] = []
+    cpcs: Sequence[Any] = []
     if lend_ids:
         terms = (await ctx.session.execute(select(SanctionTerms).where(
             SanctionTerms.tenant_id == ctx.tenant_id, SanctionTerms.deleted_at.is_(None),
@@ -267,7 +269,7 @@ async def company_panorama(
     # ---- promoter group: sister companies and what we carry on them -----------
     group: dict[str, Any] | None = None
     gcode = getattr(ent, "promoter_group_code", None) if ent is not None else None
-    if gcode and access("lending") is not Access.NONE:
+    if gcode and ent is not None and access("lending") is not Access.NONE:
         sibs = (await ctx.session.execute(select(Entity).where(
             Entity.tenant_id == ctx.tenant_id, Entity.deleted_at.is_(None),
             Entity.promoter_group_code == gcode, Entity.id != ent.id)
@@ -307,7 +309,7 @@ async def company_panorama(
     # not ten: the card shows the latest, the brief reads them all.
     from sqlalchemy import or_, tuple_
 
-    subjects = [("Lead", l.id) for l in leads] + [("Deal", d.id) for d in deals] + \
+    subjects = [("Lead", lead.id) for lead in leads] + [("Deal", d.id) for d in deals] + \
         [("Lending", r.id) for r in lending] + [("Syndication", r.id) for r in synd] + \
         [("AssetMonetisation", r.id) for r in am]
     inter_cond = [Interaction.entity_id == eid]
@@ -328,9 +330,8 @@ async def company_panorama(
     if access("prospects") is Access.NONE:
         restricted.append("prospects")
     else:
-        from sqlalchemy import or_
-
         from evam_backend_core.company_identity import canonical_name
+        from sqlalchemy import or_
 
         # By master link OR by canonical name: a prospect that never went through
         # promotion (no entity_id yet) is still this company's universe row.
@@ -344,11 +345,11 @@ async def company_panorama(
     # ---- contacts: the people we actually talk to ------------------------------
     contacts: list[dict[str, Any]] = []
     seen = set()
-    for l in leads:
-        if l.contact and l.contact.lower() not in seen:
-            seen.add(l.contact.lower())
-            contacts.append({"name": l.contact, "designation": l.designation,
-                             "phone": l.phone, "source": l.lead_no or "lead"})
+    for lead in leads:
+        if lead.contact and lead.contact.lower() not in seen:
+            seen.add(lead.contact.lower())
+            contacts.append({"name": lead.contact, "designation": lead.designation,
+                             "phone": lead.phone, "source": lead.lead_no or "lead"})
     for i in inters:
         nm = (i.contact_name or "").strip()
         if nm and nm.lower() not in seen:
@@ -380,7 +381,7 @@ async def company_panorama(
         last_touch = _iso(i.occurred_at)
         break
     if last_touch is None:
-        dts = [l.last_interaction_date for l in leads if l.last_interaction_date]
+        dts = [lead.last_interaction_date for lead in leads if lead.last_interaction_date]
         last_touch = _iso(max(dts)) if dts else None
 
     # ---- the brief: deterministic, from the same rows the sections show --------
@@ -397,12 +398,12 @@ async def company_panorama(
         if e.status != "Closed":
             bits.append(f"Early warning ({e.severity}): {e.title}.")
             break
-    _KIND = {"lending": "Lending", "syndication": "Platform deal",
+    kind_names = {"lending": "Lending", "syndication": "Platform deal",
              "am": "Asset monetisation"}
 
     def _ask(k: str, r: Any) -> str:
         amt = _amt(k, r)
-        return f"{_KIND[k]} ask of ₹{amt:g} Cr" if amt else _KIND[k]
+        return f"{kind_names[k]} ask of ₹{amt:g} Cr" if amt else kind_names[k]
     fl_lending = [r for k, r in in_flight if k == "lending"]
     if fl_lending:
         r = fl_lending[0]
@@ -412,11 +413,11 @@ async def company_panorama(
         bits.append(f"Live lending ask of {amount_txt}at {r.stage or 'unknown stage'}{pend}.")
     for k, r in done[:2]:
         amt = _amt(k, r, booked=True)
-        bits.append(f"{_KIND[k]} {'disbursed' if k != 'am' else 'closed'}"
+        bits.append(f"{kind_names[k]} {'disbursed' if k != 'am' else 'closed'}"
                     + (f" ₹{amt:g} Cr." if amt else "."))
     for k, r in on_hold[:2]:
         amt = _amt(k, r)
-        bits.append(f"{_KIND[k]} on hold" + (f" (₹{amt:g} Cr)." if amt else "."))
+        bits.append(f"{kind_names[k]} on hold" + (f" (₹{amt:g} Cr)." if amt else "."))
     for k, r, b in lines:
         if b == "dead":
             state = (r.stage if k == "lending" else r.status) or "closed"
@@ -440,14 +441,14 @@ async def company_panorama(
         bits_full.append(full)
 
     if open_leads:
-        l = open_leads[0]
-        who = ", ".join(x for x in (l.temperature, l.rm or "unassigned") if x)
-        head = f"Open lead {l.lead_no or ''} ({who})"
+        lead = open_leads[0]
+        who = ", ".join(x for x in (lead.temperature, lead.rm or "unassigned") if x)
+        head = f"Open lead {lead.lead_no or ''} ({who})"
         # The digest clips hard; the EXPANDED rendering is for the reader who
         # asked for everything, so its bound exists only to stop a pasted
         # essay — a real field note fits whole.
-        note_s = _clip(l.next_action or l.notes, 140)
-        note_f = _clip(l.next_action or l.notes, 4000)
+        note_s = _clip(lead.next_action or lead.notes, 140)
+        note_f = _clip(lead.next_action or lead.notes, 4000)
         _both(head + (f": {note_s}" if note_s else "."),
               head + (f": {note_f}" if note_f else "."))
     if converted:
@@ -502,13 +503,13 @@ async def company_panorama(
         return None
 
     stamps = [d for d in (
-        [_dt(l.created_at) for l in leads] + [_dt(l.last_interaction_date) for l in leads]
+        [_dt(lead.created_at) for lead in leads] + [_dt(lead.last_interaction_date) for lead in leads]
         + [_dt(r.created_at) for r in lending] + [_dt(r.stage_updated_at) for r in lending]
         + [_dt(r.sanction_date) for r in lending]
         + [_dt(r.created_at) for r in synd] + [_dt(r.created_at) for r in am]
         + [_dt(i.occurred_at) for i in inters]) if d]
     owners = sorted({x for x in (
-        [l.rm for l in leads] + [r.rm for r in lending] + [r.rm for r in synd]
+        [lead.rm for lead in leads] + [r.rm for r in lending] + [r.rm for r in synd]
         + [r.rm for r in am]) if x})
 
     return {
@@ -520,7 +521,7 @@ async def company_panorama(
             "matched_by": matched_by,
             "name": display,
             "cin": real_cin(ent)
-            or next((l.cin.strip() for l in leads if (l.cin or "").strip()), None)
+            or next((lead.cin.strip() for lead in leads if (lead.cin or "").strip()), None)
             or (prospect.cin if prospect else None),
             "sector": getattr(ent, "sector", None),
             "sub_sector": getattr(ent, "sub_sector", None),
@@ -582,14 +583,14 @@ async def company_panorama(
             "documents": len(docs),
         },
         "leads": [{
-            "lead_no": l.lead_no, "status": l.status, "temperature": l.temperature,
-            "rm": l.rm, "sector": l.sector, "source": l.source,
-            "last_interaction_date": _iso(l.last_interaction_date),
-            "next_action": l.next_action,
-            "next_action_date": _iso(l.next_action_date),
-            "notes": l.notes, "converted": l.converted_deal_id is not None,
-            "created_at": _iso(l.created_at),
-        } for l in leads],
+            "lead_no": lead.lead_no, "status": lead.status, "temperature": lead.temperature,
+            "rm": lead.rm, "sector": lead.sector, "source": lead.source,
+            "last_interaction_date": _iso(lead.last_interaction_date),
+            "next_action": lead.next_action,
+            "next_action_date": _iso(lead.next_action_date),
+            "notes": lead.notes, "converted": lead.converted_deal_id is not None,
+            "created_at": _iso(lead.created_at),
+        } for lead in leads],
         "deals": [{
             "deal_no": d.deal_no, "code": d.code, "stage": d.stage,
             "product_type": d.product_type, "rm": d.rm,

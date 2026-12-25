@@ -18,10 +18,13 @@ result so the operator can see it.
 
 from __future__ import annotations
 
-import xml.etree.ElementTree as ET  # noqa: S405 - parsing our own configured feeds
 from dataclasses import dataclass
 
 import httpx
+
+# Fetched XML is parsed with defusedxml: entity expansion and external references
+# in a feed are refused instead of expanded.
+from defusedxml.ElementTree import fromstring as parse_xml
 from evam_backend_core.logging import get_logger
 
 log = get_logger("pulse.providers")
@@ -86,7 +89,7 @@ class RSSProvider(Provider):
         async with httpx.AsyncClient(timeout=self.timeout_s, follow_redirects=True) as client:
             resp = await client.get(self.url)
             resp.raise_for_status()
-        root = ET.fromstring(resp.text)  # noqa: S314 - operator-configured feed
+        root = parse_xml(resp.text)
         items: list[NewsItem] = []
         ns_atom = "{http://www.w3.org/2005/Atom}"
         for el in root.iter():

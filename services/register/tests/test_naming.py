@@ -33,31 +33,43 @@ def test_which_names_say_nothing(name, nameless):
     # another company's paper filed under this one: the name says whose
     ("RUGMANI ASSOCIATES\nChartered Accountants\nNo. 16, 4th Floor, Narang Chambers, Bangalore\n"
      "INDEPENDENT AUDITORS\u2019 REPORT\nTo,\nThe Members of M/s. Inframat industries Private Limited\n"
-     "We have audited the standalone financial statements, which comprise the balance sheet as at March 31, 2025",
+     "We have audited the standalone financial statements, "
+     "which comprise the balance sheet as at March 31, 2025",
      "Independent Auditor's Report - Inframat Industries Private Limited - FY 2024-25"),
     # the company's own: no need to say whose
-    ("Inframat Alloys Private Limited\nBalance Sheet as at 31 March 2025\nParticulars Note As at 31 March 2025",
+    ("Inframat Alloys Private Limited\nBalance Sheet as at 31 March 2025\n"
+     "Particulars Note As at 31 March 2025",
      "Balance Sheet - FY 2024-25"),
-    ("INFRAMAT INDUSTRIES PRIVATE LIMITED\nStandalone Financial Statements for period 01/04/2024 to 31/03/2025\n[400100] Disclosure",
+    ("INFRAMAT INDUSTRIES PRIVATE LIMITED\n"
+     "Standalone Financial Statements for period 01/04/2024 to 31/03/2025\n[400100] Disclosure",
      "Financial Statements - Inframat Industries Private Limited - FY 2024-25"),
-    ("INDIAN INCOME TAX RETURN ACKNOWLEDGEMENT\nAssessment Year 2024-25\nPAN ABCDE1234F\nName NAMITA BANKA\nAddress 12 Road No 3",
+    ("INDIAN INCOME TAX RETURN ACKNOWLEDGEMENT\nAssessment Year 2024-25\nPAN ABCDE1234F\n"
+     "Name NAMITA BANKA\nAddress 12 Road No 3",
      "ITR-V Acknowledgement - Namita Banka - AY 2024-25"),
-    ("HDFC BANK LIMITED\nStatement of Account\nM/S INFRAMAT ALLOYS PRIVATE LIMITED\nAccount No: 50200012345678\n"
+    ("HDFC BANK LIMITED\nStatement of Account\nM/S INFRAMAT ALLOYS PRIVATE LIMITED\n"
+     "Account No: 50200012345678\n"
      "Statement From: 01/04/2025 To: 31/03/2026\nDate Narration Withdrawal Deposit Closing Balance",
      "Bank Statement - HDFC Bank - Apr 2025 to Mar 2026"),
-    ("Union Bank of India\nMid Corporate Branch\nRef: UBI/MCB/2025/112 Date: 12.03.2025\nTo, M/s Inframat Alloys Private Limited\n"
-     "Dear Sir, Sub: Sanction of Credit Facilities\nWe are pleased to inform", "Sanction Letter - Union Bank of India - 12 Mar 2025"),
-    ("Government of India\nForm GST REG-06\n[See Rule 10(1)]\nRegistration Certificate\nRegistration Number: 36AAACI1234A1Z5",
+    ("Union Bank of India\nMid Corporate Branch\nRef: UBI/MCB/2025/112 Date: 12.03.2025\n"
+     "To, M/s Inframat Alloys Private Limited\n"
+     "Dear Sir, Sub: Sanction of Credit Facilities\nWe are pleased to inform",
+     "Sanction Letter - Union Bank of India - 12 Mar 2025"),
+    ("Government of India\nForm GST REG-06\n[See Rule 10(1)]\nRegistration Certificate\n"
+     "Registration Number: 36AAACI1234A1Z5",
      "GST Registration Certificate"),
-    ("Form GSTR-3B\n[See rule 61(5)]\nYear 2024-25\nPeriod March\nGSTIN of the supplier 36AAACI1234A1Z5", "GSTR-3B - Mar 2025"),
-    ("Annexure 1\nFORM NO. AOC -2\n(Pursuant to clause (h) of sub-section (3) of section 134 of the Act)", "Form AOC-2"),
+    ("Form GSTR-3B\n[See rule 61(5)]\nYear 2024-25\nPeriod March\nGSTIN of the supplier 36AAACI1234A1Z5",
+     "GSTR-3B - Mar 2025"),
+    ("Annexure 1\nFORM NO. AOC -2\n(Pursuant to clause (h) of sub-section (3) of section 134 of the Act)",
+     "Form AOC-2"),
     # no kind fits: a letter's subject line, or an ALL-CAPITALS title
     ("Sunvik Steels Private Limited\nPlot 12, IDA Jeedimetla\nDate: 12 March 2025\nTo\nThe Manager\n"
      "Sub: Request for Enhancement of Working Capital Limits\nDear Sir, we request you to",
      "Request for Enhancement of Working Capital Limits"),
-    ("DEBT PROFILE OF THE GROUP AS ON 31.03.2026\nLender Facility Sanctioned Outstanding", "Debt Profile of the Group as on 31.03.2026"),
+    ("DEBT PROFILE OF THE GROUP AS ON 31.03.2026\nLender Facility Sanctioned Outstanding",
+     "Debt Profile of the Group as on 31.03.2026"),
     # the bank is read from the head of a statement, never from the transactions under it
-    ("Date Narration Chq./Ref.No. Value Dt Withdrawal Amt. Deposit Amt. Closing Balance\n01/12/25 NEFT CR-FEDERAL BANK-ACME 12,000.00\n"
+    ("Date Narration Chq./Ref.No. Value Dt Withdrawal Amt. Deposit Amt. Closing Balance\n"
+     "01/12/25 NEFT CR-FEDERAL BANK-ACME 12,000.00\n"
      "Statement From: 01/12/2025 To: 31/12/2025", "Bank Statement - Dec 2025"),
 ])
 def test_a_first_page_says_what_the_file_is(page, want):
@@ -66,14 +78,18 @@ def test_a_first_page_says_what_the_file_is(page, want):
 
 @pytest.mark.parametrize("page", [
     "sdfk jwq 123 ;;; ll\n\u2014 \u2014 44 xx\n",                                  # an OCR smear
-    "(Rs.in '000)\nPARTICULARS NOTE NO. CURRENT YEAR PREVIOUS YEAR\n1 Tooling (Cutter and Spacers) 8.5",   # a table
+    # a table
+    "(Rs.in '000)\nPARTICULARS NOTE NO. CURRENT YEAR PREVIOUS YEAR\n1 Tooling (Cutter and Spacers) 8.5",
     "to transact the following business\nSolutions-inframatim-esmfr520251201",     # a sentence, a reference
     # a letterhead and an address are not what the page is about
-    "Thiyagasanapalli Panchayat School Giri\nShoolagiri Post,\nTamil Nadu Border\nKind Attention Mrs. NAMRATA TALWAR",
+    "Thiyagasanapalli Panchayat School Giri\nShoolagiri Post,\nTamil Nadu Border\n"
+    "Kind Attention Mrs. NAMRATA TALWAR",
     # a letter that MENTIONS a sanction letter, a consent form that LISTS identity papers
-    "Inframat Alloys Private Limited\nTo The Manager, IndusInd Bank\nWe request renewal of the limits as per your sanction letter dated 12.03.2025 and "
+    "Inframat Alloys Private Limited\nTo The Manager, IndusInd Bank\n"
+    "We request renewal of the limits as per your sanction letter dated 12.03.2025 and "
     "enclose the papers asked for in the meeting held last week at your office.",
-    "CONSENT\n" + "I authorise the lender to verify my passport no, driving licence, voter id and Aadhaar with the issuing authorities. " * 12,
+    "CONSENT\n" + ("I authorise the lender to verify my passport no, driving licence, voter id and Aadhaar "
+                   "with the issuing authorities. ") * 12,
     "",
 ])
 def test_a_page_that_does_not_say_keeps_the_files_own_name(page):
@@ -81,15 +97,20 @@ def test_a_page_that_does_not_say_keeps_the_files_own_name(page):
 
 
 def test_identity_numbers_never_reach_a_name():
-    pan = naming.suggest("INCOME TAX DEPARTMENT GOVT. OF INDIA\nPermanent Account Number Card\nABCDE1234F\nName\nSANJAY BANKA", CO)
-    aad = naming.suggest("Government of India\nSanjay Banka\nDOB: 01/01/1970\nMALE\n1234 5678 9012\nAadhaar", CO)
+    pan = naming.suggest("INCOME TAX DEPARTMENT GOVT. OF INDIA\nPermanent Account Number Card\nABCDE1234F\n"
+                         "Name\nSANJAY BANKA", CO)
+    aad = naming.suggest("Government of India\nSanjay Banka\nDOB: 01/01/1970\nMALE\n1234 5678 9012\nAadhaar",
+                         CO)
     assert pan["name"] == "PAN Card - Sanjay Banka" and aad["name"] == "Aadhaar Card"
-    assert naming.unique("Balance Sheet - FY 2024-25", ".pdf", {"balance sheet - fy 2024-25.pdf"}) == "Balance Sheet - FY 2024-25 (2).pdf"
+    assert naming.unique("Balance Sheet - FY 2024-25", ".pdf",
+                         {"balance sheet - fy 2024-25.pdf"}) == "Balance Sheet - FY 2024-25 (2).pdf"
 
 
-BS = ["INFRAMAT INDUSTRIES PRIVATE LIMITED", "Balance Sheet as at 31st March 2024", "Particulars Note No. As at 31.03.2024",
+BS = ["INFRAMAT INDUSTRIES PRIVATE LIMITED", "Balance Sheet as at 31st March 2024",
+      "Particulars Note No. As at 31.03.2024",
       "Equity and liabilities shareholders funds share capital 1,00,000 reserves and surplus 23,45,678",
-      "Non current liabilities long term borrowings 45,67,890 deferred tax liabilities 1,23,456 total 71,37,024"]
+      "Non current liabilities long term borrowings 45,67,890 deferred tax liabilities 1,23,456 "
+      "total 71,37,024"]
 
 
 async def test_a_nameless_file_is_named_as_it_is_filed_and_the_name_can_be_put_back(client: AsyncClient):
@@ -101,7 +122,8 @@ async def test_a_nameless_file_is_named_as_it_is_filed_and_the_name_can_be_put_b
     assert d["meta"]["original_name"] == "document (8).pdf" and d["meta"]["named"]["by"] == "PRISM"
     # a second, different file that reads the same way gets a number, not the same name
     other = [*BS[:4], "Non current liabilities long term borrowings 99,99,999 total 1,11,11,111"]
-    b = await _ingest(client, eid, _text_pdf(other), "document (9).pdf", kind="drive", ref="d-2", section="fin")
+    b = await _ingest(client, eid, _text_pdf(other), "document (9).pdf", kind="drive", ref="d-2",
+                      section="fin")
     assert (await _docs(client, eid))[b["document"]["id"]]["original_filename"].endswith("FY 2023-24 (2).pdf")
     # found by the name it came with, too
     r = await client.get("/v1/documents/explorer/search", params={"q": "document (8)"}, headers=ADMIN)
@@ -112,29 +134,39 @@ async def test_a_nameless_file_is_named_as_it_is_filed_and_the_name_can_be_put_b
     d = (await _docs(client, eid))[a["document"]["id"]]
     assert d["original_filename"] == "document (8).pdf" and d["title"] == "document (8).pdf"
     assert "original_name" not in d["meta"] and d["meta"]["name_kept"] is True
-    assert (await client.post(f"/v1/documents/{a['document']['id']}/restore-name", headers=ADMIN)).status_code == 404
+    assert (await client.post(f"/v1/documents/{a['document']['id']}/restore-name",
+                              headers=ADMIN)).status_code == 404
     r = await client.post("/v1/documents/duplicates/check", params={"entity_id": eid}, headers=ADMIN)
     assert (await _docs(client, eid))[a["document"]["id"]]["original_filename"] == "document (8).pdf"
 
 
 async def test_a_real_name_and_an_unreadable_page_are_left_alone(client: AsyncClient):
     eid = await _entity(client)
-    a = await _ingest(client, eid, _text_pdf(BS), "IAPL audited BS FY24.pdf", kind="drive", ref="n-1", section="fin")
-    b = await _ingest(client, eid, _text_pdf(["x1 y2 z3 " * 40]), "scan0007.pdf", kind="drive", ref="n-2", section="fin")
+    a = await _ingest(client, eid, _text_pdf(BS), "IAPL audited BS FY24.pdf", kind="drive", ref="n-1",
+                      section="fin")
+    b = await _ingest(client, eid, _text_pdf(["x1 y2 z3 " * 40]), "scan0007.pdf", kind="drive", ref="n-2",
+                      section="fin")
     docs = await _docs(client, eid)
     assert docs[a["document"]["id"]]["original_filename"] == "IAPL audited BS FY24.pdf"
     assert "name_v" not in docs[a["document"]["id"]]["meta"]
     assert docs[b["document"]["id"]]["original_filename"] == "scan0007.pdf"
-    assert docs[b["document"]["id"]]["meta"]["name_v"] == naming.NAME_VERSION and "original_name" not in docs[b["document"]["id"]]["meta"]
+    assert (docs[b["document"]["id"]]["meta"]["name_v"] == naming.NAME_VERSION
+            and "original_name" not in docs[b["document"]["id"]]["meta"])
 
 
 async def test_files_already_on_record_are_named_by_the_background_pass(client: AsyncClient):
     eid = await _entity(client)
-    old = await _legacy(client, eid, _text_pdf(BS), "document (3).pdf", section="fin", slot="x_n1", ctype="application/pdf")
+    old = await _legacy(client, eid, _text_pdf(BS), "document (3).pdf", section="fin", slot="x_n1",
+                        ctype="application/pdf")
     # read before this release: fingerprinted, but never looked at for a name
-    kept = await _legacy(client, eid, _text_pdf([*BS, "another page of notes"]), "Notes FY24.pdf", section="fin", slot="x_n2",
+    kept = await _legacy(client, eid, _text_pdf([*BS, "another page of notes"]), "Notes FY24.pdf",
+                         section="fin", slot="x_n2",
                          ctype="application/pdf", meta={"fp_v": fingerprint.FINGERPRINT_VERSION})
-    read = await _legacy(client, eid, _text_pdf([*BS[:3], "Schedule of fixed assets 12,34,567 depreciation 1,23,456"]),
+    read = await _legacy(client, eid,
+                         _text_pdf([*BS[:3], "Schedule of fixed assets 12,34,567 depreciation 1,23,456",
+                                    # over MIN_PDF_TEXT, so it is read as text, not sent to OCR
+                                    "Plant and machinery 8,76,543 furniture and fixtures 54,321",
+                                    "Vehicles 3,21,098 office equipment 87,654"]),
                          "scan (2).pdf", section="fin", slot="x_n3", ctype="application/pdf",
                          meta={"fp_v": fingerprint.FINGERPRINT_VERSION})
     r = await client.get(f"/v1/documents/duplicates/company/{eid}", headers=ADMIN)
@@ -142,8 +174,10 @@ async def test_files_already_on_record_are_named_by_the_background_pass(client: 
     r = await client.post("/v1/documents/duplicates/check", params={"entity_id": eid}, headers=ADMIN)
     assert r.json()["read"] == 2 and r.json()["still_reading"] == 0
     docs = await _docs(client, eid)
-    assert docs[old]["original_filename"].startswith("Balance Sheet - Inframat Industries Private Limited - FY 2023-24")
-    assert docs[read]["original_filename"].startswith("Balance Sheet - Inframat Industries Private Limited - FY 2023-24")
+    assert docs[old]["original_filename"].startswith(
+        "Balance Sheet - Inframat Industries Private Limited - FY 2023-24")
+    assert docs[read]["original_filename"].startswith(
+        "Balance Sheet - Inframat Industries Private Limited - FY 2023-24")
     assert docs[old]["original_filename"] != docs[read]["original_filename"]
     assert docs[kept]["original_filename"] == "Notes FY24.pdf"
 
@@ -164,11 +198,13 @@ def test_a_scans_first_page_is_read_by_ocr():
     im.convert("RGB").save(buf, "PDF", resolution=150)
     a = fingerprint.analyse(buf.getvalue(), "document (5).pdf", nameless=True)
     assert a["scan"] and "REPORT" in (a["head"] or "").upper()
-    assert naming.suggest(a["head"], CO)["name"] == "Directors' Report - Inframat Industries Private Limited - FY 2024-25"
+    assert naming.suggest(a["head"], CO)["name"] == \
+        "Directors' Report - Inframat Industries Private Limited - FY 2024-25"
     # a photo of a paper is read only when its name says nothing
     png = io.BytesIO()
     im.save(png, "PNG")
-    assert "REPORT" in (fingerprint.analyse(png.getvalue(), "IMG-20250402-WA0007.png", nameless=True)["head"] or "").upper()
+    assert "REPORT" in (fingerprint.analyse(png.getvalue(), "IMG-20250402-WA0007.png",
+                                            nameless=True)["head"] or "").upper()
     assert fingerprint.analyse(png.getvalue(), "Directors report.png")["head"] is None
 
 

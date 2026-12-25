@@ -77,8 +77,8 @@ def _apply_sarvam_to_difficult_pages(
 ) -> tuple[list[StructuredElement], list[str]]:
     """Send the document to Sarvam Doc AI when pages came back near-empty.
 
-    A page with no extractable text is a scan; Doc AI digitises the whole
-    file in one job and its per-page Markdown replaces those pages only.
+    A page with no extractable text is a scan; only those pages go to Doc AI
+    (in parts of at most 20) and its per-page Markdown replaces them.
     Any failure degrades to the local result with a warning attached --
     never a silent empty page.
     """
@@ -98,22 +98,37 @@ def _apply_sarvam_to_difficult_pages(
             warnings.append(f"page {page}: {reasons[page]}; DOCRAG_SARVAM_API_KEY is not set")
         return elements, warnings
 
-    stats["jobs"] += 1
-    try:
-        result = digitise_document(str(path))
-    except SarvamError as exc:
-        stats["failed_jobs"] += 1
-        stats["pages_submitted"] += page_count
-        for page in difficult:
-            warnings.append(f"page {page}: {reasons[page]}; Sarvam Doc AI failed ({exc})")
-        return elements, warnings
+    recovered: dict[int, str] = {}
+    blank: set[int] = set()
+    failed: dict[int, str] = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        for part, numbers in _ocr_parts(path, difficult, page_count, tmp):
+            stats["jobs"] += 1
+            try:
+                result = digitise_document(str(part))
+            except SarvamError as exc:
+                stats["failed_jobs"] += 1
+                stats["pages_submitted"] += len(numbers)
+                failed.update({p: str(exc) for p in numbers})
+                continue
+            stats["job_ids"].append(result.job_id)
+            stats["seconds"] = round(stats["seconds"] + result.seconds, 1)
+            stats["pages_submitted"] += result.usage.get("pages_total") or len(numbers)
+            stats["pages_succeeded"] += result.usage.get("pages_succeeded", 0)
+            stats["pages_failed"] += result.usage.get("pages_failed", 0)
+            for got in result.pages:
+                # Page numbers in a part count from 1; map them back to the document's.
+                if not 1 <= got.page_number <= len(numbers):
+                    continue
+                original = numbers[got.page_number - 1]
+                if got.markdown:
+                    recovered[original] = got.markdown
+                elif result.status == "completed":
+                    # Sarvam processed the page and found nothing on it: a blank page
+                    # (the last page of a bureau report). An answer, not a failure — so
+                    # the result is cached and the page is not paid for again on every read.
+                    blank.add(original)
 
-    stats["job_ids"].append(result.job_id)
-    stats["seconds"] = round(stats["seconds"] + result.seconds, 1)
-    stats["pages_submitted"] += result.usage.get("pages_total") or page_count
-    stats["pages_succeeded"] += result.usage.get("pages_succeeded", 0)
-    stats["pages_failed"] += result.usage.get("pages_failed", 0)
-    recovered = {p.page_number: p.markdown for p in result.pages if p.markdown}
     kept = [e for e in elements if e.page not in difficult or e.page not in recovered]
     for page in difficult:
         if page in recovered:
@@ -121,12 +136,43 @@ def _apply_sarvam_to_difficult_pages(
                 StructuredElement(type="paragraph", text=recovered[page], page=page,
                                   engine="sarvam_docai")
             )
+        elif page in failed:
+            warnings.append(f"page {page}: {reasons[page]}; Sarvam Doc AI failed ({failed[page]})")
+        elif page in blank:
+            warnings.append(f"page {page}: {reasons[page]}; Sarvam read it as a blank page")
         else:
             warnings.append(f"page {page}: {reasons[page]}; Sarvam returned no content")
 
     stats["ocr_pages"] = stats.get("ocr_pages", 0) + sum(1 for p in difficult if p in recovered)
     kept.sort(key=lambda e: e.page)
     return kept, warnings
+
+
+def _ocr_parts(path: Path, pages: list[int], page_count: int,
+               out_dir: str) -> list[tuple[Path, list[int]]]:
+    """The PDFs to send to Sarvam, each with the document page numbers it holds.
+
+    Only the pages that need OCR are sent: Sarvam bills every page it processes, and a
+    40-page ITR with two scanned pages used to be billed for all 40. A run longer than a
+    parse job takes (20 pages) is cut into parts. When every page needs OCR and fits in
+    one job, the file goes as it is."""
+    size = max(1, get_settings().sarvam_docai_max_pages)
+    if pages == list(range(1, page_count + 1)) and page_count <= size:
+        return [(path, pages)]
+    import fitz
+
+    parts: list[tuple[Path, list[int]]] = []
+    for i in range(0, len(pages), size):
+        numbers = pages[i:i + size]
+        out = Path(out_dir) / f"ocr-part-{i // size + 1}.pdf"
+        try:
+            with fitz.open(path) as doc:
+                doc.select([p - 1 for p in numbers])
+                doc.save(out)
+        except Exception:  # noqa: BLE001 — a PDF PyMuPDF cannot cut (encrypted) goes whole
+            return [(path, list(range(1, page_count + 1)))]
+        parts.append((out, numbers))
+    return parts
 
 
 def _image_as_pdf(path: Path, out_dir: str) -> tuple[Path, int]:

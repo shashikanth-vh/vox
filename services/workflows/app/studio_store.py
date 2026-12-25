@@ -136,8 +136,9 @@ class ChatStore:
             versions = self._versions(who, cid)
             if not versions:
                 return None
-            pick = (versions[-1] if version is None else
-                    next((v for v in versions if int(v.stem[1:]) == version), None))
+            pick: Path | None = versions[-1]
+            if version is not None:
+                pick = next((v for v in versions if int(v.stem[1:]) == version), None)
             return self._read(pick) if pick is not None else None
         return await asyncio.to_thread(go)
 

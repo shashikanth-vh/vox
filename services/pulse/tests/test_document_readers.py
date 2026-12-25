@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from evam_register_client.errors import ConflictError as RegisterConflict
 
 from app.docs.classify import keep_reason, section_for
 from app.drive import reader as driver
@@ -107,12 +108,16 @@ class FakeIngest:
         self.refs: dict[str, str] = {}
         self.bytes: dict[tuple[str, bytes], str] = {}
         self.fail_next = 0
+        self.conflict_next = 0
 
     async def __call__(self, tenant: str, entity_id: str, content: bytes, filename: str,
                        mime: str, fields: dict[str, Any]) -> dict[str, Any]:
         if self.fail_next:
             self.fail_next -= 1
             raise RuntimeError("register unavailable")
+        if self.conflict_next:
+            self.conflict_next -= 1
+            raise RegisterConflict("This source item is already filed for another company.")
         self.calls.append({"entity_id": entity_id, "filename": filename, "mime": mime,
                            "size": len(content), **fields})
         ref = fields["source_ref"]
@@ -181,6 +186,21 @@ async def test_an_attachment_the_register_refused_is_retried_next_pass(tmp_path)
     assert s2["documents"].get("new") == 1 and s2["errors"] == 0
     assert len(reg.filed) == 1, "the conversation is not filed twice"
     assert "ta" not in rec["retry"]
+
+
+@pytest.mark.asyncio
+async def test_an_attachment_filed_for_another_company_is_counted_not_retried(tmp_path):
+    raw = {"id": "ta", "messages": [_att_msg("ma", "<elsewhere@acmesolar.in>", D0)]}
+    google = AttGoogle("madhu@evamfinance.com", {"ta": raw})
+    google.added = ["ta"]
+    reg, ingest = FakeRegister([ACME]), FakeIngest()
+    ingest.conflict_next = 1
+    reader = _reader(tmp_path, google, reg, ingest)
+    _connected(reader, "madhu@evamfinance.com")
+    s1 = await reader.run_mailbox("EVAM", "madhu@evamfinance.com")
+    assert s1["errors"] == 0 and s1["documents"].get("on another company") == 1, s1
+    rec = reader.store.mailbox("EVAM", "madhu@evamfinance.com")
+    assert "ta" not in rec.get("retry", {}), "a 409 is an answer, not a fault to retry"
 
 
 @pytest.mark.asyncio
@@ -320,7 +340,8 @@ async def test_drive_files_each_customer_folder_and_queues_the_unknown_one(tmp_p
     assert by_name["Call notes.pdf"]["source_ref"] == "drive:x-note:v1"
     assert "x-loose" not in drive.downloads, "a loose file naming no company is not filed"
     waiting = {e["name"]: e for e in dr.queue("EVAM")}
-    assert waiting["Gamma Steel"]["kind"] == "folder" and waiting["Gamma Steel"]["owner"] == "ravi@evamfinance.com"
+    assert waiting["Gamma Steel"]["kind"] == "folder"
+    assert waiting["Gamma Steel"]["owner"] == "ravi@evamfinance.com"
     assert waiting["loose.pdf"]["kind"] == "file", "it waits for a person to say which company"
 
     # The next pass downloads nothing: every file is at the version it was filed at.

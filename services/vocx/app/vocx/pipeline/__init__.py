@@ -9,8 +9,8 @@ schema-contract validator before a single byte reaches the database.
 """
 
 from .runner import PipelineRunner, RegisterGone, StageTimeout
-from .suspect import mark_suspect_segments
 from .structure import StructuringError, build_prompt, structure_transcript
+from .suspect import mark_suspect_segments
 
 __all__ = [
     "PipelineRunner",

@@ -1986,6 +1986,20 @@ def create_app() -> FastAPI:
             return "", _problem(401, "Unauthorized", f"Invalid token: {exc}")
         return ident.email, None
 
+    async def _reader_email(request: Request) -> tuple[str, ORJSONResponse | None]:
+        """Who is READING (a list or a run, never a decision). The OIDC token when there
+        is a verifier, exactly as ``_verified_email``. Without one, the gateway's SIGNED,
+        route-bound context also identifies the caller: it is the proof the start routes
+        already accept, and without it a stack running the signed channel but no OIDC
+        (the dev Compose posture) could start a run yet never list or read it. Refusals
+        stand: ``require_auth`` with no verifier is still a 401, and an unsigned request
+        still has no identity."""
+        who, err = await _verified_email(request, "")
+        if err is not None or who or request.app.state.oidc is not None:
+            return who, err
+        caller, verified = _caller_context(request)
+        return (caller.email if verified else ""), None
+
     def _mint_approval(workflow_id: str, decision: str, decided_by: str,
                        approver: CallerContext | None) -> str:
         """A SIGNED, workflow-AND-decision-BOUND approval record. This is the anti-bypass
@@ -3374,7 +3388,8 @@ def create_app() -> FastAPI:
         # be closed out keeps its sanction; the CAM just stays open for the analyst.
         for line in lines:
             lid = str(line)
-            if line_outcome.get(lid) != "Approved":
+            if line_outcome.get(lid) != "Approved" or approver is None:
+                # No resolved approver (Access not configured): nobody to read the CAM as.
                 continue
             try:
                 cams, cerr = await _register_get_as(
@@ -3916,7 +3931,7 @@ def create_app() -> FastAPI:
         """
         if (resp := denied(x_api_key)) is not None:
             return resp
-        who, err = await _verified_email(request, "")
+        who, err = await _reader_email(request)
         if err is not None:
             return err
         if _auth_enforced() and not who:
@@ -4323,7 +4338,7 @@ def create_app() -> FastAPI:
         Optional ``kind`` narrows to one workflow kind. Oldest waiting first."""
         if (resp := denied(x_api_key)) is not None:
             return resp
-        _who, err = await _verified_email(request, "")
+        _who, err = await _reader_email(request)
         if err is not None:
             return err
         if _auth_enforced() and not _who:
@@ -4594,7 +4609,7 @@ def create_app() -> FastAPI:
         attempt (the only one a decision can still land on when RUNNING)."""
         if (resp := denied(x_api_key)) is not None:
             return resp
-        _who, err = await _verified_email(request, "")
+        _who, err = await _reader_email(request)
         if err is not None:
             return err
         if _auth_enforced() and not _who:
@@ -4660,7 +4675,7 @@ def create_app() -> FastAPI:
         # A run's status/result requires a VERIFIED identity (not just the shared
         # orchestrator key) and is readable ONLY within its own tenant. (Subject/assignment
         # level scoping is a further refinement tracked separately.)
-        _who, err = await _verified_email(request, "")
+        _who, err = await _reader_email(request)
         if err is not None:
             return err
         if _auth_enforced() and not _who:

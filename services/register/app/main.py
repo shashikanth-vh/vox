@@ -13,20 +13,16 @@ from fastapi import FastAPI
 from app.api.activity import router as activity_router
 from app.api.advaya import router as advaya_router
 from app.api.advaya_manual import router as advaya_manual_router
+from app.api.assistant import router as assistant_router
 from app.api.calendar import router as calendar_router
 from app.api.chitti import router as chitti_router
-from app.api.panorama import router as panorama_router
-from app.api.tracxn import router as tracxn_router
-from app.api.prospect_rules import router as prospects_router
 from app.api.closure import router as closure_router
 from app.api.covenants import router as covenants_router
 from app.api.cpcs import router as cpcs_router
 from app.api.custom import router as custom_router
-from app.api.duplicates import router as duplicates_router
-from app.api.lead_lookup import router as lead_lookup_router
-from app.api.intake import router as intake_router
 from app.api.decisions import router as decisions_router
 from app.api.documents_lifecycle import router as documents_lifecycle_router
+from app.api.duplicates import router as duplicates_router
 from app.api.evidence import router as evidence_router
 from app.api.ews import router as ews_router
 from app.api.export import router as export_router
@@ -34,17 +30,23 @@ from app.api.export_ledger import router as export_ledger_router
 from app.api.followups import router as followups_router
 from app.api.handover import router as handover_router
 from app.api.imports import router as import_router
-from app.api.notifications import router as notifications_router
-from app.api.people_sync import router as people_sync_router
+from app.api.intake import router as intake_router
+from app.api.irg import router as irg_router
+from app.api.lead_lookup import router as lead_lookup_router
 from app.api.lms import router as lms_router
+from app.api.notifications import router as notifications_router
+from app.api.panorama import router as panorama_router
+from app.api.people_sync import router as people_sync_router
+from app.api.prospect_rules import router as prospects_router
 from app.api.rbac import router as rbac_router
 from app.api.reconciliation import router as reconciliation_router
 from app.api.resources import build_resource_router
 from app.api.sanction import router as sanction_router
 from app.api.series import router as series_router
-from app.api.vox import router as vox_router
 from app.api.tenants import router as tenants_router
+from app.api.tracxn import router as tracxn_router
 from app.api.tranches import router as tranches_router
+from app.api.vox import router as vox_router
 from app.core.config import get_settings
 from app.core.logging import get_logger
 
@@ -78,7 +80,8 @@ async def _intake_chase_loop(interval_s: int) -> None:
                     out = await sweep_intake(ctx)   # type: ignore[arg-type]
                     await session.commit()
                     if out["reminded"] or out["escalated"] or out["stranded"]:
-                        log.info("intake_chase", extra={"tenant": code, **{k: len(v) for k, v in out.items()}})
+                        log.info("intake_chase",
+                                 extra={"tenant": code, **{k: len(v) for k, v in out.items()}})
         except Exception as exc:  # noqa: BLE001 - one bad sweep never kills the service
             log.warning("intake_chase_failed", extra={"error": str(exc)})
         await asyncio.sleep(max(60, interval_s))
@@ -126,15 +129,17 @@ async def _dedupe_loop(interval_s: int) -> None:
                     for did in ids:
                         try:
                             async with sm() as session:
-                                await session.execute(text("SELECT set_config('app.current_tenant', :tid, true)"),
-                                                      {"tid": str(tid)})
+                                await session.execute(
+                                    text("SELECT set_config('app.current_tenant', :tid, true)"),
+                                    {"tid": str(tid)})
                                 d = await session.get(Document, did)
                                 if d is not None and dedupe._owed(d):
                                     await dedupe.read_one(session, tid, d)
                                     await session.commit()
                             read += 1
                         except Exception as exc:  # noqa: BLE001 - this file is retried later
-                            log.warning("dedupe_read_failed", extra={"document": str(did), "error": str(exc)[:300]})
+                            log.warning("dedupe_read_failed",
+                                        extra={"document": str(did), "error": str(exc)[:300]})
                     if read and read % 200 < len(ids):
                         log.info("dedupe_progress", extra={"tenant": code, "read": read})
                     await asyncio.sleep(0.2)
@@ -172,6 +177,7 @@ def create_app() -> FastAPI:
         lead_lookup_router,
         intake_router,
         activity_router,
+        assistant_router,
         decisions_router,
         cpcs_router,
         sanction_router,
@@ -201,6 +207,8 @@ def create_app() -> FastAPI:
         prospects_router,
         # Company 360 — one company's whole story, RBAC'd per section.
         panorama_router,
+        # IRG versions — each finished grade with what it was built from.
+        irg_router,
         tracxn_router,
         build_resource_router(),
     ]

@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from collections.abc import Sequence
+from typing import cast
 
 from sqlalchemy import select
 
@@ -41,7 +43,7 @@ async def run(apply: bool) -> None:
     init_engine()
     sm = get_sessionmaker()
     deals = CRUDRepository(Deal)
-    specs = [
+    specs: list[tuple[str, type[LendingTracker | SyndicationTracker | AssetMonetisation], str, str]] = [
         ("lending", LendingTracker, "stage", "is_lending"),
         ("syndication", SyndicationTracker, "status", "is_syndication"),
         ("asset_mon", AssetMonetisation, "status", "is_asset_mon"),
@@ -49,14 +51,17 @@ async def run(apply: bool) -> None:
     healed = skipped = 0
     async with sm() as session:
         for label, model, state_field, flag in specs:
-            rows = (await session.execute(
-                select(model).where(model.deal_id.is_(None),
-                                    model.deleted_at.is_(None)))).scalars().all()
+            # select() over a union of model classes types its rows as the shared base.
+            rows = cast("Sequence[LendingTracker | SyndicationTracker | AssetMonetisation]",
+                        (await session.execute(
+                            select(model).where(model.deal_id.is_(None),
+                                                model.deleted_at.is_(None)))).scalars().all())
             for t in rows:
                 state = getattr(t, state_field) or ""
                 ent = (await session.execute(
                     select(Entity).where(Entity.id == t.entity_id))).scalar_one_or_none()
-                who = f"{label} {t.tracker_no or t.id} · {(ent.legal_name if ent else '?')!s:.48} · {state or '—'}"
+                who = (f"{label} {t.tracker_no or t.id} · "
+                       f"{(ent.legal_name if ent else '?')!s:.48} · {state or '—'}")
                 if state in DEAD:
                     print(f"  skip (dead)   {who}")
                     skipped += 1

@@ -31,16 +31,18 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
+from evam_register_client.errors import ConflictError as RegisterConflict
+
 from app.docs.archive import filed_as, ingest_file
 from app.docs.classify import keep_reason, section_for
 from app.drive.google import EXPORTS, FOLDER, SCOPE, SHORTCUT, GoogleDrive, folder_id_from, version_of
 from app.google_workspace import Workspace, WorkspaceDeniedError, access_for
 from app.google_workspace import due as _due
-from app.reading_schedule import describe as describe_schedule
-from app.reading_schedule import next_run
 from app.mail.google import GoogleError, GoogleMail, TokenDeadError
 from app.mail.match import _CORP_RX, Firm, Match, _norm, _short_names
 from app.mail.store import MailStore
+from app.reading_schedule import describe as describe_schedule
+from app.reading_schedule import next_run
 
 log = logging.getLogger("pulse.drive")
 
@@ -75,7 +77,8 @@ TYPE_RX = re.compile(r"\b(nda'?s?|non.?disclosure|mandates?|credit|cam|mom|minut
                      r"term sheets?|kyc|financials?|legal|progressed|syndication|"
                      r"lending|leasing|assets?|deals?|pipeline|closed|live|active|disbursed|"
                      r"rejected|dropped|onboarding|proposals?|teasers?|information memorandum|"
-                     r"due diligence|valuations?|monitoring|own ?book|our book|book|portfolio|progressed deals?|"
+                     r"due diligence|valuations?|monitoring|own ?book|our book|book|portfolio|"
+                     r"progressed deals?|"
                      r"pipeline deals?|sanctioned|live deals?|closed deals?)\b", re.I)
 # Progressed Deals holds the deals by BOOK: "Own Book" — Evam lends itself (a lending
 # deal); "Syndication" — a platform deal, arranged with other lenders. Every company
@@ -178,7 +181,8 @@ def _close_match(name: str, firms: list[Firm]) -> Match | None:
             if k == c:
                 best, how = 1.0, raw
                 break
-            if (c in k or k in c) and min(len(c), len(k)) >= 5 and min(len(c), len(k)) / max(len(c), len(k)) >= 0.3:
+            if ((c in k or k in c) and min(len(c), len(k)) >= 5
+                    and min(len(c), len(k)) / max(len(c), len(k)) >= 0.3):
                 if best < 0.9:
                     best, how = 0.9, raw
                 continue
@@ -199,7 +203,8 @@ def _close_match(name: str, firms: list[Firm]) -> Match | None:
     if top >= 0.92:
         return Match(firm, 0.85, f"folder name is close to {how}")
     if top >= 0.9:
-        return Match(firm, 0.80, f"folder name contains {how}" if len(c) < len(_compact(how)) else f"{how} is in the folder name")
+        return Match(firm, 0.80, f"folder name contains {how}" if len(c) < len(_compact(how))
+                     else f"{how} is in the folder name")
     return Match(firm, 0.6, f"folder name is like {how}")
 
 
@@ -549,7 +554,8 @@ class DriveReader:
             # Polymers"): unless the name IS a company's, a folder holding company
             # folders is read as a group, not filed as one company.
             matched = m is not None and m.confidence >= self.config.min_confidence
-            looks_like_holder = bool(CONTAINER_RX.search(name)) or (not matched and bool(TYPE_RX.search(name)))
+            looks_like_holder = (bool(CONTAINER_RX.search(name))
+                                 or (not matched and bool(TYPE_RX.search(name))))
             # What the folder holds decides what it is: KYC, Financials, ITR, PPA… inside
             # = ONE company's folder (it waits as one item, never opened as a group);
             # a known company's folder inside = a group.
@@ -751,6 +757,13 @@ class DriveReader:
                                  "at": time.time()}
         except TokenDeadError:
             raise
+        except RegisterConflict:
+            # Already filed for another company in the Register: counted and remembered,
+            # never retried against this one.
+            files[item["id"]] = {"v": version, "entity_id": mapping["entity_id"],
+                                 "outcome": "on another company", "at": time.time()}
+            stats["documents"]["on another company"] = (
+                stats["documents"].get("on another company", 0) + 1)
         except Exception as exc:  # noqa: BLE001 - one file never sinks the pass; retried next time
             stats["errors"] += 1
             stats["documents"]["failed"] = stats["documents"].get("failed", 0) + 1
@@ -792,7 +805,8 @@ class DriveReader:
             for tenant in self.tenants:
                 now = time.time()
                 due = [e for e, r in list(self.drives(tenant).items())
-                       if _due(r, now, self.config.interval_s, self.store.tenant(tenant).get("reading_schedule"))]
+                       if _due(r, now, self.config.interval_s,
+                               self.store.tenant(tenant).get("reading_schedule"))]
                 for email in due:
                     with contextlib.suppress(Exception):
                         await self.run_drive(tenant, email)

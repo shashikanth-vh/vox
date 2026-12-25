@@ -314,12 +314,12 @@ async def test_the_lane_the_ui_drives_end_to_end(client):
     """
     eid = await _entity(client)
     lid = await _ready_lending(client, eid)
-    MAKER = {"X-User-Email": "maker@evamfinance.com", "X-User-Roles": "Credit Head"}
+    maker = {"X-User-Email": "maker@evamfinance.com", "X-User-Roles": "Credit Head"}
 
     # 4a. PREPARE — the shape the dialog now builds: the mandatory executed-agreement ref
     #     (handed to it by the plane) plus whatever else the maker picked.
     prep = await client.post("/v1/internal/handover-packages",
-                             json=_prepare_body(lid), headers=MAKER)
+                             json=_prepare_body(lid), headers=maker)
     assert prep.status_code in (200, 201), prep.text
     assert prep.json()["status"] == "Prepared"
 
@@ -330,13 +330,13 @@ async def test_the_lane_the_ui_drives_end_to_end(client):
         "/v1/internal/handover-packages",
         json=_prepare_body(lid2, executed_document_refs=[{"reference": "misc/1",
                                                           "sha256": "b" * 64}]),
-        headers=MAKER)
+        headers=maker)
     assert other.status_code == 422, other.text
     assert "executed_agreement digest" in other.text
 
     # 4b. APPROVE — four eyes. The preparer cannot approve their own package.
     same = await client.post(f"/v1/internal/handover-packages/{lid}/approve",
-                             json={"note": "ok"}, headers=MAKER)
+                             json={"note": "ok"}, headers=maker)
     assert same.status_code in (403, 409, 422), same.text
 
     appr = await client.post(f"/v1/internal/handover-packages/{lid}/approve",

@@ -130,6 +130,10 @@ api:
     # Documents read at this effort (the analysis keeps the engine's), N calls at a time.
     digestReasoningEffort: "low"
     repairReasoningEffort: "low"
+    # Sections below the summary ("" = the engine's effort); a failed cheap fix retried
+    # once at the engine's own effort (CAM and IRG).
+    sectionReasoningEffort: ""
+    escalateReasoning: true
     # v1 | v2 (PRISM reads known layouts into a fact ledger and renders their tables)
     harness: "v1"
     # v2: read the finished memo end to end and correct what contradicts itself
@@ -155,6 +159,7 @@ api:
         existingSecretKey: sarvam-api-key
     docragUrl: ""           # e.g. http://prism-docrag ; empty = basic in-process extraction
     docragApiKey: ""        # must be one of DocRAG's config.apiKeys
+    kycFields: true         # identity documents also read by Sarvam Extract (fields + confidence)
   # Studio: the Admin-only chat bench over Sarvam's APIs (uses cam.sarvam.apiKey).
   studio:
     enabled: false

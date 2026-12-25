@@ -147,14 +147,14 @@ def _money_of(row: dict) -> tuple[float | None, str | None]:
     data = row.get("data")
     if isinstance(data, dict):
         amt = data.get("amount")
-        if isinstance(amt, dict) and isinstance(amt.get("value"), (int, float)):
+        if isinstance(amt, dict) and isinstance(amt.get("value"), int | float):
             cur = data.get("currency") or amt.get("currency")
             v = float(amt["value"])
             if cur == "INR":
                 return v / _INR_PER_CRORE, "₹ Cr"
             return v, str(cur) if cur else None
         for k in ("value", "count", "employeeCount", "total"):
-            if isinstance(data.get(k), (int, float)):
+            if isinstance(data.get(k), int | float):
                 return float(data[k]), data.get("unit")
     return _value_of(row), None
 
@@ -162,12 +162,12 @@ def _money_of(row: dict) -> tuple[float | None, str | None]:
 def _value_of(row: dict) -> float | None:
     for k in _VALUE_KEYS:
         v = row.get(k)
-        if isinstance(v, (int, float)):
+        if isinstance(v, int | float):
             return float(v)
         if isinstance(v, dict):
             for kk in _VALUE_KEYS:
                 vv = v.get(kk)
-                if isinstance(vv, (int, float)):
+                if isinstance(vv, int | float):
                     return float(vv)
     return None
 
@@ -224,7 +224,7 @@ def normalize(kind: str, payload: dict | None) -> dict:
         for row in rows:
             if not isinstance(row, dict):
                 continue
-            person = row.get("people") if isinstance(row.get("people"), dict) else row
+            person = row["people"] if isinstance(row.get("people"), dict) else row
             name = _pick(person, _NAME_KEYS) or _pick(row, _NAME_KEYS)
             if not name:
                 continue
@@ -239,14 +239,13 @@ def normalize(kind: str, payload: dict | None) -> dict:
         for row in rows:
             if not isinstance(row, dict):
                 continue
-            holders = row.get("shareholders") if isinstance(
-                row.get("shareholders"), list) else [row]
+            holders = row["shareholders"] if isinstance(row.get("shareholders"), list) else [row]
             for h in holders:
                 if not isinstance(h, dict):
                     continue
                 name = _pick(h, _NAME_KEYS)
                 pct = _pick(h, _PCT_KEYS)
-                if name is not None and isinstance(pct, (int, float)):
+                if name is not None and isinstance(pct, int | float):
                     out.append({"name": str(name), "pct": float(pct)})
         out.sort(key=lambda x: -x["pct"])
         return {"holders": out[:10], "rows": len(rows)}
@@ -254,10 +253,9 @@ def normalize(kind: str, payload: dict | None) -> dict:
     # resolve
     for row in rows:
         if isinstance(row, dict) and row.get("id"):
-            cur = row.get("currentName") if isinstance(row.get("currentName"), dict) else {}
-            inc = row.get("incorporationDate") if isinstance(
-                row.get("incorporationDate"), dict) else {}
-            loc = row.get("location") if isinstance(row.get("location"), dict) else {}
+            cur = row["currentName"] if isinstance(row.get("currentName"), dict) else {}
+            inc = row["incorporationDate"] if isinstance(row.get("incorporationDate"), dict) else {}
+            loc = row["location"] if isinstance(row.get("location"), dict) else {}
             country = (loc.get("country") or {}).get("name") if isinstance(
                 loc.get("country"), dict) else None
             incorporated = None
@@ -306,8 +304,8 @@ async def _resolve_cin(ctx: RequestContext, entity_id: str | None,
     ent = (await ctx.session.execute(select(Entity).where(
         Entity.tenant_id == ctx.tenant_id, Entity.id == entity_id,
         Entity.deleted_at.is_(None)))).scalar_one_or_none()
-    if ent is not None and real_cin(ent):
-        return real_cin(ent)
+    if ent is not None and (ent_cin := real_cin(ent)):
+        return ent_cin
     # A CIN the desk typed on a lead AFTER the master existed never reaches the
     # master (birth-only copy) — but it is still this company's CIN.
     lc = (await ctx.session.execute(select(Lead.cin).where(
@@ -462,19 +460,20 @@ async def panorama_financials(
     # The entity resolved (or was cached) but the filings did not come: say
     # WHY once at the top — an out-of-credits wall is a billing remedy, and
     # fourteen "unavailable (HTTP 403)" chips would not tell anyone that.
-    note = None
+    filings_note = None
     if errors and len(errors) == len(keys):
         first = errors[0]
         if "credit" in first.lower():
-            note = ("Tracxn's API credits are used up — Tracxn answered "
-                    f"“{first.split(':', 1)[-1].strip()}”. The filings were not "
-                    "fetched; top up the Tracxn plan and Refresh.")
+            filings_note = ("Tracxn's API credits are used up — Tracxn answered "
+                            f"“{first.split(':', 1)[-1].strip()}”. The filings were not "
+                            "fetched; top up the Tracxn plan and Refresh.")
         elif first.startswith("unreachable"):
-            note = "Tracxn could not be reached for the filings; Refresh to try again."
+            filings_note = "Tracxn could not be reached for the filings; Refresh to try again."
         else:
-            note = f"Tracxn answered the filing calls with an error ({first}); Refresh to try again."
+            filings_note = (f"Tracxn answered the filing calls with an error ({first}); "
+                            "Refresh to try again.")
     return {
-        "cin": the_cin, "configured": True, "resolved": True, "note": note,
+        "cin": the_cin, "configured": True, "resolved": True, "note": filings_note,
         "legal_entity": {"id": lei, "name": resolved.get("name"),
                          "incorporated": resolved.get("incorporated"),
                          "status": resolved.get("status"),

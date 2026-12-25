@@ -41,7 +41,10 @@ async def _book_summary(session, tenant_id) -> dict[str, Any]:
     from app.models.deals import Deal, Lead
     from app.models.registry import Counterparty, Entity
     from app.models.trackers import (
-        AssetMonetisation, LendingTracker, SyndicationLender, SyndicationTracker,
+        AssetMonetisation,
+        LendingTracker,
+        SyndicationLender,
+        SyndicationTracker,
     )
 
     def _f(v) -> float:

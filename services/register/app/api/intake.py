@@ -52,7 +52,7 @@ import re
 import secrets
 import time
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from evam_backend_core.company_identity import canonical_name
@@ -245,7 +245,7 @@ def _verify(secret: str, ts: str | None, sig: str | None, body: bytes, skew: int
     if not secret:
         from app.core.errors import AppError
 
-        class _Off(AppError):
+        class _Off(AppError):  # noqa: N818 - local 503 marker, never caught by name
             status_code = 503
         raise _Off("Intake is not configured on this register (REGISTER_INTAKE_WEBHOOK_SECRET).")
     if not ts or not sig:
@@ -256,7 +256,7 @@ def _verify(secret: str, ts: str | None, sig: str | None, body: bytes, skew: int
         raise ForbiddenError("X-Intake-Timestamp must be unix seconds.") from None
     if age > skew:
         raise ForbiddenError("Intake delivery is too old or from the future; re-send.")
-    want = hmac.new(secret.encode("utf-8"), f"{ts}.".encode("utf-8") + body,
+    want = hmac.new(secret.encode("utf-8"), f"{ts}.".encode() + body,
                     hashlib.sha256).hexdigest()
     got = sig.split("=", 1)[1] if sig.startswith("sha256=") else sig
     if not hmac.compare_digest(want, got.strip().lower()):
@@ -298,10 +298,12 @@ async def _active_lead(session: Any, tenant_id: Any, name: str, entity_id: Any) 
     wanted = canonical_name(name)
     conds = [Lead.tenant_id == tenant_id, Lead.deleted_at.is_(None),
              Lead.status == "Active", Lead.converted_deal_id.is_(None)]
-    rows = (await session.execute(select(Lead).where(*conds).order_by(Lead.created_at.desc()))).scalars().all()
-    for l in rows:
-        if (entity_id is not None and l.entity_id == entity_id) or (wanted and canonical_name(l.company or "") == wanted):
-            return l
+    rows = (await session.execute(
+        select(Lead).where(*conds).order_by(Lead.created_at.desc()))).scalars().all()
+    for lead in rows:
+        if ((entity_id is not None and lead.entity_id == entity_id)
+                or (wanted and canonical_name(lead.company or "") == wanted)):
+            return lead
     return None
 
 
@@ -316,19 +318,19 @@ async def _same_contact(session: Any, tenant_id: Any, mobile: str | None, email:
     rows = (await session.execute(select(Lead).where(
         Lead.tenant_id == tenant_id, Lead.deleted_at.is_(None), Lead.status == "Active",
         or_(Lead.phone.isnot(None), Lead.notes.isnot(None))))).scalars().all()
-    for l in rows:
-        if canonical_name(l.company or "") == wanted:
+    for lead in rows:
+        if canonical_name(lead.company or "") == wanted:
             continue
-        if digits and re.sub(r"\D", "", l.phone or "")[-10:] == digits:
-            return l
-        if em and em in (l.notes or "").lower():
-            return l
+        if digits and re.sub(r"\D", "", lead.phone or "")[-10:] == digits:
+            return lead
+        if em and em in (lead.notes or "").lower():
+            return lead
     return None
 
 
 def _result(row: LeadEnquiry, *, replayed: bool, lead_no: str | None = None,
             links: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    out = {"enquiry_no": row.enquiry_no, "status": row.status, "outcome": row.outcome,
+    out: dict[str, Any] = {"enquiry_no": row.enquiry_no, "status": row.status, "outcome": row.outcome,
            "lead_id": str(row.lead_id) if row.lead_id else None, "lead_no": lead_no,
            "deal_id": str(row.deal_id) if row.deal_id else None,
            "interaction_id": str(row.interaction_id) if row.interaction_id else None,
@@ -406,7 +408,8 @@ async def _approve(ctx: RequestContext, e: EnquiryIn, row: LeadEnquiry, *, chann
             "performed_by": rm, "next_action": f"Call back on {channel} enquiry {e.enquiry_no}",
             "next_action_date": tenant_today() + timedelta(days=1),
             **({"occurred_at": occurred} if occurred else {})})
-        row.outcome, row.lead_id, row.interaction_id, row.rm = "interaction_on_lead", active.id, inter.id, active.rm or rm
+        row.outcome, row.lead_id, row.interaction_id, row.rm = (
+            "interaction_on_lead", active.id, inter.id, active.rm or rm)
         row.note = f"Active lead {active.lead_no} already exists for {company}; logged on it, no duplicate."
         d.lead_no = active.lead_no
         d.title = f"Lead {active.lead_no} ({company}) got a new {channel} enquiry"
@@ -419,9 +422,11 @@ async def _approve(ctx: RequestContext, e: EnquiryIn, row: LeadEnquiry, *, chann
         flags.append(f"same contact as lead {twin.lead_no} ({twin.company}) — possible duplicate")
     hints = []
     if e.capital:
-        hints += [str(x) for x in (e.capital.get("sub_sectors") or [])] + [str(e.capital.get("requirement") or "")]
+        hints += ([str(x) for x in (e.capital.get("sub_sectors") or [])]
+                  + [str(e.capital.get("requirement") or "")])
     if e.assets:
-        hints += [str(x) for x in (e.assets.get("offerings") or [])] + [str(x) for x in (e.assets.get("buyer_criteria") or e.assets.get("criteria") or [])]
+        hints += ([str(x) for x in (e.assets.get("offerings") or [])]
+                  + [str(x) for x in (e.assets.get("buyer_criteria") or e.assets.get("criteria") or [])])
     if e.business and e.business.get("need"):
         hints.append(str(e.business["need"]))
     sector = _sector_of((e.capital or {}).get("sector"), hints)
@@ -448,7 +453,8 @@ async def _approve(ctx: RequestContext, e: EnquiryIn, row: LeadEnquiry, *, chann
     from app.api.lead_rules import link_prospects_to_company
     await link_prospects_to_company(ctx.session, ctx.tenant_id, company, lead.entity_id, lead.id)
     row.outcome, row.lead_id, row.rm = "lead_created", lead.id, rm
-    row.note = ("New lead" + (" linked to existing client" if entity is not None else " and client master row")
+    row.note = ("New lead"
+                + (" linked to existing client" if entity is not None else " and client master row")
                 + (("; " + "; ".join(flags)) if flags else "") + ".")
     d.lead_no = lead.lead_no
     d.title = f"New {channel} enquiry: {company}"
@@ -474,7 +480,8 @@ async def _record(ctx: RequestContext, row: LeadEnquiry, *, actor: str, channel:
         await notify_maker(ctx, recipient=d.recipient, event="intake.enquiry", title=d.title,
                            body=d.body, severity="info",
                            subject_type="Lead" if row.lead_id else ("Deal" if row.deal_id else None),
-                           subject_id=str(row.lead_id or row.deal_id) if (row.lead_id or row.deal_id) else None,
+                           subject_id=(str(row.lead_id or row.deal_id)
+                                       if (row.lead_id or row.deal_id) else None),
                            dedupe_key=f"intake:{row.enquiry_no}")
 
 
@@ -507,7 +514,7 @@ async def _mint_links(ctx: RequestContext, row: LeadEnquiry, approvers: list[str
     occasion for the mail: approval (first issue), reminder, escalation, resend."""
     settings = get_settings()
     ttl = timedelta(days=max(1, int(settings.intake_token_ttl_days)))
-    expires = datetime.now(timezone.utc) + ttl
+    expires = datetime.now(UTC) + ttl
     seen: set[str] = set()
     who: list[str | None] = []
     # Who decides: the sender's list, else the register's configured approvers,
@@ -603,7 +610,8 @@ def _detail_rows(row: LeadEnquiry, e: EnquiryIn | None) -> list[tuple[str, str |
                                                   (c.email if c else None)) if x) or None))
     rows.append(("Looking for", intent + (f" — {_need(e)}" if e else "")))
     if e:
-        for title, block in (("Capital ask", e.capital), ("Asset monetisation", e.assets), ("Business", e.business)):
+        for title, block in (("Capital ask", e.capital), ("Asset monetisation", e.assets),
+                             ("Business", e.business)):
             for k, v in (block or {}).items():
                 val = _val(v)
                 if val:
@@ -620,26 +628,40 @@ def _mail_html(row: LeadEnquiry, e: EnquiryIn | None, approve_url: str, reject_u
     else."""
     rows = _detail_rows(row, e)
     trs = "".join(
-        f"<tr><td style='padding:6px 10px 6px 0;color:#5b6b7a;vertical-align:top;white-space:nowrap'>{_h(k)}</td>"
+        "<tr><td style='padding:6px 10px 6px 0;color:#5b6b7a;vertical-align:top;"
+        f"white-space:nowrap'>{_h(k)}</td>"
         f"<td style='padding:6px 0;color:#1d2733'>{_h(v)}</td></tr>" for k, v in rows)
     btn = ("display:inline-block;padding:12px 22px;border-radius:8px;font-weight:600;"
            "text-decoration:none;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif")
     return (
-        "<!doctype html><html><body style='margin:0;background:#f4f6f8;font-family:-apple-system,Segoe UI,Roboto,"
+        "<!doctype html><html><body style='margin:0;background:#f4f6f8;"
+        "font-family:-apple-system,Segoe UI,Roboto,"
         "Helvetica,Arial,sans-serif;font-size:15px;line-height:1.5;color:#1d2733'>"
-        "<table role='presentation' width='100%' cellpadding='0' cellspacing='0' style='background:#f4f6f8'><tr><td align='center' style='padding:24px 12px'>"
-        "<table role='presentation' width='100%' cellpadding='0' cellspacing='0' style='max-width:560px;background:#ffffff;border:1px solid #dfe5ea;border-radius:12px'>"
-        "<tr><td style='padding:22px 22px 6px'><div style='font-size:12px;font-weight:700;letter-spacing:.08em;color:#0b5d4b'>PRISM · EVAM FINANCE</div>"
-        f"<h1 style='font-size:20px;margin:10px 0 4px'>New {_h(row.channel)} enquiry: {_h(row.company_name)}</h1>"
+        "<table role='presentation' width='100%' cellpadding='0' cellspacing='0' style='background:#f4f6f8'>"
+        "<tr><td align='center' style='padding:24px 12px'>"
+        "<table role='presentation' width='100%' cellpadding='0' cellspacing='0' "
+        "style='max-width:560px;background:#ffffff;border:1px solid #dfe5ea;border-radius:12px'>"
+        "<tr><td style='padding:22px 22px 6px'>"
+        "<div style='font-size:12px;font-weight:700;letter-spacing:.08em;color:#0b5d4b'>"
+        "PRISM · EVAM FINANCE</div>"
+        "<h1 style='font-size:20px;margin:10px 0 4px'>"
+        f"New {_h(row.channel)} enquiry: {_h(row.company_name)}</h1>"
         "<p style='margin:0 0 14px;color:#5b6b7a'>Approve to create the lead in PRISM, or reject it.</p>"
-        + (f"<div style='background:#fff7e6;border:1px solid #f3dcae;color:#6b4e00;border-radius:8px;padding:10px 12px;margin:0 0 14px;font-size:14px'>{_h(banner)}</div>" if banner else "")
+        + ("<div style='background:#fff7e6;border:1px solid #f3dcae;color:#6b4e00;border-radius:8px;"
+           f"padding:10px 12px;margin:0 0 14px;font-size:14px'>{_h(banner)}</div>" if banner else "")
         + "</td></tr>"
-        f"<tr><td style='padding:0 22px'><table role='presentation' cellpadding='0' cellspacing='0' width='100%' style='border-top:1px solid #eef1f4;border-bottom:1px solid #eef1f4'>{trs}</table></td></tr>"
-        "<tr><td style='padding:18px 22px 6px'><table role='presentation' cellpadding='0' cellspacing='0'><tr>"
-        f"<td style='padding-right:12px'><a href='{html.escape(approve_url, quote=True)}' style='{btn};background:#0b5d4b;color:#ffffff'>Approve</a></td>"
-        f"<td><a href='{html.escape(reject_url, quote=True)}' style='{btn};background:#b42318;color:#ffffff'>Reject</a></td>"
+        "<tr><td style='padding:0 22px'>"
+        "<table role='presentation' cellpadding='0' cellspacing='0' width='100%' "
+        f"style='border-top:1px solid #eef1f4;border-bottom:1px solid #eef1f4'>{trs}</table></td></tr>"
+        "<tr><td style='padding:18px 22px 6px'>"
+        "<table role='presentation' cellpadding='0' cellspacing='0'><tr>"
+        f"<td style='padding-right:12px'><a href='{html.escape(approve_url, quote=True)}' "
+        f"style='{btn};background:#0b5d4b;color:#ffffff'>Approve</a></td>"
+        f"<td><a href='{html.escape(reject_url, quote=True)}' "
+        f"style='{btn};background:#b42318;color:#ffffff'>Reject</a></td>"
         "</tr></table></td></tr>"
-        f"<tr><td style='padding:8px 22px 22px;color:#7a8794;font-size:12px'>These links are for you only and work until {expires.strftime('%d %b %Y')}. "
+        "<tr><td style='padding:8px 22px 22px;color:#7a8794;font-size:12px'>"
+        f"These links are for you only and work until {expires.strftime('%d %b %Y')}. "
         "If the buttons do not show, copy the link below into your browser.<br>"
         f"Approve: {_h(approve_url)}<br>Reject: {_h(reject_url)}</td></tr>"
         "</table></td></tr></table></body></html>")
@@ -650,9 +672,11 @@ _MAIL_KINDS = {
     "reminder": ("Reminder — approve {channel} enquiry {no}: {company}",
                  "Reminder: this enquiry is still waiting for your decision."),
     "escalation": ("Escalated — approve {channel} enquiry {no}: {company}",
-                   "Escalated to you: the approvers it was sent to did not decide before their links expired."),
+                   "Escalated to you: the approvers it was sent to did not decide "
+                   "before their links expired."),
     "resend": ("Approve {channel} enquiry {no}: {company} (link re-sent)",
-               "Fresh links, re-sent from PRISM. Any earlier links for this enquiry still work until they expire."),
+               "Fresh links, re-sent from PRISM. Any earlier links for this enquiry "
+               "still work until they expire."),
 }
 
 
@@ -668,7 +692,8 @@ async def _mail_approver(ctx: RequestContext, row: LeadEnquiry, link: dict[str, 
     need = _need(e) if e else (row.intent or "enquiry")
     subject, banner = _MAIL_KINDS.get(kind, _MAIL_KINDS["approval"])
     title = subject.format(channel=row.channel, no=row.enquiry_no, company=row.company_name)[:300]
-    body = ((banner + "\n\n") if banner else "") + (f"{row.company_name} — {need}\nContact: {row.contact_name or '—'}\n\n"
+    body = ((banner + "\n\n") if banner else "") + (
+            f"{row.company_name} — {need}\nContact: {row.contact_name or '—'}\n\n"
             f"Approve (creates the lead in PRISM): {link['approve_url']}\n"
             f"Reject: {link['reject_url']}\n\n"
             f"The links are for you only and work until {expires.strftime('%d %b %Y')}. "
@@ -742,9 +767,9 @@ async def sweep_intake(ctx: RequestContext, now: datetime | None = None) -> dict
       "expired" on the Enquiries screen for the desk to re-send by hand.
     """
     settings = get_settings()
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     base = _base_url(None)
-    out = {"reminded": [], "escalated": [], "stranded": []}
+    out: dict[str, list[str]] = {"reminded": [], "escalated": [], "stranded": []}
     rows = (await ctx.session.execute(
         select(LeadEnquiry).where(LeadEnquiry.tenant_id == ctx.tenant_id, LeadEnquiry.status == "submitted")
         .order_by(LeadEnquiry.received_at))).scalars().all()
@@ -755,12 +780,14 @@ async def sweep_intake(ctx: RequestContext, now: datetime | None = None) -> dict
             heads = [h for h in heads if h]
             row.escalated_at = now
             if not heads:
-                row.note = (row.note or "") + f" Links expired {now.date().isoformat()}; nobody to escalate to."
+                row.note = ((row.note or "")
+                            + f" Links expired {now.date().isoformat()}; nobody to escalate to.")
                 out["stranded"].append(row.enquiry_no)
                 continue
             await _mint_links(ctx, row, heads, base, kind="escalation")
             row.note = (f"Escalated to {', '.join(heads)} on {now.date().isoformat()}: "
-                        f"{', '.join(who) or 'the original link holder'} did not decide before the links expired.")
+                        f"{', '.join(who) or 'the original link holder'} "
+                        "did not decide before the links expired.")
             out["escalated"].append(row.enquiry_no)
             continue
         if (row.reminded_at is None and row.escalated_at is None and who
@@ -800,15 +827,15 @@ async def run_intake_sweep(ctx: RequestContext = Depends(get_context)) -> dict[s
 @router.get("/v1/enquiries", tags=["Intake"], summary="Every website / WhatsApp enquiry and where it stands")
 async def list_enquiries(ctx: RequestContext = Depends(get_context)) -> dict[str, Any]:
     _desk(ctx)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     rows = (await ctx.session.execute(
         select(LeadEnquiry).where(LeadEnquiry.tenant_id == ctx.tenant_id)
         .order_by(LeadEnquiry.received_at.desc()).limit(1000))).scalars().all()
     lead_ids = [r.lead_id for r in rows if r.lead_id]
-    lead_no = {}
+    lead_no: dict[uuid.UUID | None, str | None] = {}     # looked up by an enquiry's optional lead_id
     if lead_ids:
         lead_no = dict((await ctx.session.execute(
-            select(Lead.id, Lead.lead_no).where(Lead.id.in_(lead_ids)))).all())
+            select(Lead.id, Lead.lead_no).where(Lead.id.in_(lead_ids)))).tuples().all())
     items = []
     ticked = await _ticked_approvers(ctx)
     for r in rows:
@@ -879,7 +906,8 @@ async def resend_enquiry(enquiry_id: uuid.UUID, payload: ResendIn | None = None,
     ctx.session.add(AuditLog(
         tenant_id=ctx.tenant_id, actor=actor, action="intake.resend",
         resource_type="lead_enquiries", resource_id=str(row.id),
-        changes={"enquiry_no": row.enquiry_no, "approvers": [l["recipient"] for l in links if l["recipient"]],
+        changes={"enquiry_no": row.enquiry_no,
+                 "approvers": [link["recipient"] for link in links if link["recipient"]],
                  "label": row.enquiry_no}))
     return {"enquiry_no": row.enquiry_no, "links": links}
 
@@ -961,7 +989,7 @@ async def receive_enquiry(
             resource_type="lead_enquiries", resource_id=str(row.id),
             changes={"enquiry_no": e.enquiry_no, "channel": channel, "status": "submitted",
                      "outcome": "pending", "company": row.company_name,
-                     "approvers": [l["recipient"] for l in links if l["recipient"]],
+                     "approvers": [link["recipient"] for link in links if link["recipient"]],
                      "label": e.enquiry_no}))
         return _result(row, replayed=False, links=links)
 
@@ -999,14 +1027,15 @@ button{appearance:none;border:0;border-radius:8px;padding:12px 18px;font:inherit
 textarea{width:100%;box-sizing:border-box;border:1px solid #cfd7de;border-radius:8px;padding:10px;font:inherit;min-height:84px;margin:0 0 12px}
 .foot{color:#7a8794;font-size:13px;margin-top:16px}
 a{color:#0b5d4b}
-"""
+"""  # noqa: E501 - CSS literal; wrapping its rules would change the bytes served
 
 
 def _page(title: str, inner: str, status: int = 200, *, pending: bool = False) -> HTMLResponse:
     doc = (f"<!doctype html><html lang='en'><head><meta charset='utf-8'>"
            f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
            f"<meta name='robots' content='noindex'><title>{html.escape(title)} · PRISM</title>"
-           f"<style>{_CSS}</style></head><body><div class='wrap'><div class='brand'>PRISM · EVAM FINANCE</div>"
+           f"<style>{_CSS}</style></head><body><div class='wrap'>"
+           f"<div class='brand'>PRISM · EVAM FINANCE</div>"
            f"<div class='card'>{inner}</div>"
            + ("<div class='foot'>This page was opened from the link in your e-mail. "
               "Nothing happens until you press the button.</div>" if pending else "")
@@ -1053,7 +1082,7 @@ async def _load(ctx: RequestContext, token: str, kind: str, *, lock: bool = Fals
     row = (await ctx.session.execute(q)).scalar_one_or_none()
     if row is None:
         return None, None, _page("Link not recognised", "<h1>This link is not recognised</h1>", 404)
-    if row.status == "submitted" and tok.expires_at < datetime.now(timezone.utc):
+    if row.status == "submitted" and tok.expires_at < datetime.now(UTC):
         return tok, row, _page("Link expired",
                                f"<h1>This link has expired</h1><p class='sub'>Enquiry {_h(row.enquiry_no)} "
                                f"({_h(row.company_name)}) is still waiting. Ask for it to be re-sent, "
@@ -1065,15 +1094,19 @@ def _already(row: LeadEnquiry) -> HTMLResponse:
     who = row.approved_by or "someone"
     when = row.approved_at.strftime("%d %b %Y, %H:%M") if row.approved_at else ""
     if row.status == "approved":
-        what = {"lead_created": "a lead was created", "interaction_on_deal": "it was logged on the company's live deal",
-                "interaction_on_lead": "it was logged on the company's open lead"}.get(row.outcome, "it was handled")
+        what = {"lead_created": "a lead was created",
+                "interaction_on_deal": "it was logged on the company's live deal",
+                "interaction_on_lead": "it was logged on the company's open lead"}.get(
+                    row.outcome, "it was handled")
         return _page("Already approved",
-                     f"<h1>Already approved</h1><p class='sub'>Enquiry {_h(row.enquiry_no)} ({_h(row.company_name)}) "
+                     f"<h1>Already approved</h1><p class='sub'>Enquiry {_h(row.enquiry_no)} "
+                     f"({_h(row.company_name)}) "
                      f"was approved by {_h(who)}{' on ' + when if when else ''}, and {what}.</p>"
                      f"<div class='ok'>{_h(row.note)}</div><p class='sub'>Nothing more to do here. "
                      f"<a href='/ui/leads'>Open Leads in PRISM</a> (sign-in needed) to work on it.</p>")
     return _page("Already rejected",
-                 f"<h1>Already rejected</h1><p class='sub'>Enquiry {_h(row.enquiry_no)} ({_h(row.company_name)}) "
+                 f"<h1>Already rejected</h1><p class='sub'>Enquiry {_h(row.enquiry_no)} "
+                 f"({_h(row.company_name)}) "
                  f"was rejected by {_h(who)}{' on ' + when if when else ''}.</p>"
                  f"<div class='no'>{_h(row.note)}</div>")
 
@@ -1109,10 +1142,12 @@ async def decision_page(token: str, kind: str, request: Request,
           "<div class='warn'>This link was not issued to a named RM: the lead will go to the BD Head.</div>"
     if kind == "approve":
         inner = (f"<h1>Approve this enquiry?</h1>{who}{_summary(row, e)}"
-                 f"<form method='post'><button class='approve' type='submit'>Approve — create the lead in PRISM</button></form>")
+                 "<form method='post'><button class='approve' type='submit'>"
+                 "Approve — create the lead in PRISM</button></form>")
     else:
         inner = (f"<h1>Reject this enquiry?</h1>{who}{_summary(row, e)}"
-                 f"<form method='post'><textarea name='reason' placeholder='Why (optional, kept with the enquiry)'></textarea>"
+                 "<form method='post'>"
+                 "<textarea name='reason' placeholder='Why (optional, kept with the enquiry)'></textarea>"
                  f"<button class='reject' type='submit'>Reject — nothing will be created</button></form>")
     return _page("Approve enquiry" if kind == "approve" else "Reject enquiry", inner, pending=True)
 
@@ -1133,7 +1168,7 @@ async def decide(token: str, kind: str, request: Request,
         return _page("Enquiry unreadable",
                      "<h1>This enquiry cannot be read</h1><p class='sub'>Its stored payload is not valid; "
                      "add the lead in PRISM and tell the website team.</p>", 500)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     channel = row.channel or "website"
     approver = tok.recipient
     actor = approver or f"intake:{channel}"
@@ -1147,10 +1182,12 @@ async def decide(token: str, kind: str, request: Request,
         headline = {"lead_created": f"Lead {d.lead_no} created",
                     "interaction_on_deal": "Logged on the company's live deal",
                     "interaction_on_lead": f"Logged on open lead {d.lead_no}"}.get(row.outcome, "Approved")
-        inner = (f"<h1>{_h(headline)}</h1><p class='sub'>Enquiry {_h(row.enquiry_no)} · {_h(row.company_name)}</p>"
+        inner = (f"<h1>{_h(headline)}</h1>"
+                 f"<p class='sub'>Enquiry {_h(row.enquiry_no)} · {_h(row.company_name)}</p>"
                  f"<div class='ok'>{_h(d.body)} It is in the Leads grid with a call-back for tomorrow. "
                  f"Nothing more to do here; you can close this page.</div>{_summary(row, e)}"
-                 f"<p class='sub'>To work on it now: <a href='/ui/leads'>open Leads in PRISM</a> (sign-in needed).</p>")
+                 "<p class='sub'>To work on it now: <a href='/ui/leads'>open Leads in PRISM</a> "
+                 "(sign-in needed).</p>")
         return _page("Approved", inner)
     reason = ""
     try:
@@ -1164,6 +1201,7 @@ async def decide(token: str, kind: str, request: Request,
                                                        "at": now.isoformat(), "reason": reason or None}}
     await _record(ctx, row, actor=actor, channel=channel, d=None)
     inner = (f"<h1>Rejected</h1><p class='sub'>Enquiry {_h(row.enquiry_no)} · {_h(row.company_name)}</p>"
-             f"<div class='no'>Nothing was created in PRISM." + (f" Reason kept: {_h(reason)}" if reason else "") + "</div>"
+             f"<div class='no'>Nothing was created in PRISM."
+             + (f" Reason kept: {_h(reason)}" if reason else "") + "</div>"
              f"{_summary(row, e)}")
     return _page("Rejected", inner)

@@ -107,6 +107,28 @@ def pan_faults(text: str, sources: str) -> list[str]:
         out.append(f"'{p}' is not a valid PAN ({len(p)} characters; a PAN has 10)"
                    + (f" — the documents print {near[0]}" if len(near) == 1 else
                       " — say the number on file is incomplete and must be verified"))
+    return out + pan_conflicts(text, sources)
+
+
+def pan_conflicts(text: str, sources: str) -> list[str]:
+    """A PAN the documents disagree on, written in the minority's form. Pulze's CAM gave
+    Siddhaarth's PAN as KWOPS2099A — the text layer of one PAN-card scan — while the
+    CIBIL report, the net-worth form, the ITRs and Sarvam's own read of the card all
+    print KWDPS2099A. The PAN was "in a document", so nothing caught it. A PAN one
+    character from another that the documents print more often is named, with both counts."""
+    found = re.findall(r"\b[A-Z]{5}\d{4}[A-Z]\b", sources or "")
+    counts: dict[str, int] = {}
+    for p in found:
+        counts[p] = counts.get(p, 0) + 1
+    out = []
+    for p in sorted(set(re.findall(r"\b[A-Z]{5}\d{4}[A-Z]\b", text or "")) & set(counts)):
+        twins = [r for r in counts if r != p and sum(a != b for a, b in zip(r, p)) == 1
+                 and counts[r] > counts[p]]
+        if twins:
+            best = max(twins, key=lambda r: counts[r])
+            out.append(f"PAN {p} is printed {counts[p]} time(s) in the documents, but {best} — one "
+                       f"character different — {counts[best]} times: use {best} and note that "
+                       f"one document reads {p}")
     return out
 
 

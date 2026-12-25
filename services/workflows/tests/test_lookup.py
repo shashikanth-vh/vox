@@ -406,6 +406,94 @@ async def test_pending_refuses_rather_than_faking_an_empty_queue(monkeypatch):
     get_settings.cache_clear()
 
 
+# --------------------------------------------------------------------------- #
+# Signed channel on, no OIDC (the dev Compose posture): the gateway's signed,
+# route-bound context is the reader's identity — and nothing weaker is.
+# --------------------------------------------------------------------------- #
+_SIGN = "s" * 32
+
+
+def _signed_app(monkeypatch, temporal, http, require_auth=False):  # noqa: ANN001
+    monkeypatch.setenv("WORKFLOWS_INTERNAL_SIGNING_SECRET", _SIGN)
+    monkeypatch.setenv("WORKFLOWS_ACCESS_URL", "http://access:8000")
+    monkeypatch.setenv("WORKFLOWS_REGISTER_TENANT", "EVAM")
+    monkeypatch.delenv("WORKFLOWS_OIDC_ISSUER", raising=False)
+    if require_auth:
+        monkeypatch.setenv("WORKFLOWS_REQUIRE_AUTH", "true")
+    else:
+        monkeypatch.delenv("WORKFLOWS_REQUIRE_AUTH", raising=False)
+    get_settings.cache_clear()
+    from app.api import create_app
+
+    app = create_app()
+    app.state.oidc = None
+    app.state.temporal = temporal
+    app.state.http = http
+    return app
+
+
+def _ctx(path="/v1/workflows/pending", method="GET", tenant="EVAM",
+         key=_SIGN):  # noqa: ANN001
+    from evam_backend_core.internal_token import mint_internal_context
+    return mint_internal_context(signing_key=key, tenant=tenant,
+                                 email="head@evamfinance.com", user_id="u-head",
+                                 roles=["BD Head"], method=method, path=path)
+
+
+async def _get_pending_signed(app, ctx=None):  # noqa: ANN001
+    headers = {"X-Tenant": "EVAM"}
+    if ctx is not None:
+        headers["X-Internal-Context"] = ctx
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://orch"
+    ) as c:
+        return await c.get("/v1/workflows/pending", headers=headers)
+
+
+def _one_conversion():  # noqa: ANN202
+    conv = f"leadconv-{_slug()}-LEAD1"
+    return _FakeTemporal(
+        known={conv: _Desc(WorkflowExecutionStatus.RUNNING, stage="Pending")},
+        types={"LeadConversionWorkflow": [conv]})
+
+
+async def test_pending_reads_the_gateways_signed_identity_without_oidc(monkeypatch):
+    """The start route accepts the gateway's signed context; the approver's list must
+    too, or a run can be started in this posture and never seen by who must decide."""
+    app = _signed_app(monkeypatch, _one_conversion(), _FakeHttp({}, roles=["BD Head"]))
+    r = await _get_pending_signed(app, _ctx())
+    assert r.status_code == 200, r.text
+    assert r.json()["count"] == 1
+    assert "lead-conversion" in r.json()["scoped_to"]["approver_for"]
+    get_settings.cache_clear()
+
+
+@pytest.mark.parametrize("ctx", [
+    None,                                         # unsigned: no identity at all
+    "not-a-token",                                # garbage
+    "WRONG_KEY",                                  # signed with another key
+    "OTHER_PATH",                                 # minted for another route
+    "OTHER_TENANT",                               # minted for another tenant
+])
+async def test_pending_still_refuses_without_a_valid_bound_context(monkeypatch, ctx):
+    app = _signed_app(monkeypatch, _one_conversion(), _FakeHttp({}, roles=["BD Head"]))
+    token = {"WRONG_KEY": lambda: _ctx(key="k" * 32),
+             "OTHER_PATH": lambda: _ctx(path="/v1/workflows"),
+             "OTHER_TENANT": lambda: _ctx(tenant="OTHER")}.get(ctx, lambda: ctx)()
+    r = await _get_pending_signed(app, token)
+    assert r.status_code == 401, r.text
+    get_settings.cache_clear()
+
+
+async def test_require_auth_without_oidc_still_refuses_a_signed_context(monkeypatch):
+    """require_auth means an OIDC token: the signed context does not stand in for it."""
+    app = _signed_app(monkeypatch, _one_conversion(), _FakeHttp({}, roles=["BD Head"]),
+                      require_auth=True)
+    r = await _get_pending_signed(app, _ctx())
+    assert r.status_code == 401, r.text
+    get_settings.cache_clear()
+
+
 # --------------------------------------------------------------------------------- #
 # The CP/CS checklist waiting on its checker — the one approval with no clock of its own
 # --------------------------------------------------------------------------------- #

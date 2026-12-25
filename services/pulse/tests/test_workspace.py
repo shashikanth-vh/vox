@@ -50,20 +50,25 @@ class GoogleTokenEndpoint:
         form = dict(x.split("=", 1) for x in req.content.decode().split("&"))
         assert form["grant_type"] == "urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer"
         head, claims, sig = form["assertion"].split(".")
-        _KEY.public_key().verify(_unb64(sig), f"{head}.{claims}".encode(), padding.PKCS1v15(), hashes.SHA256())
+        _KEY.public_key().verify(_unb64(sig), f"{head}.{claims}".encode(), padding.PKCS1v15(),
+                                 hashes.SHA256())
         c = json.loads(_unb64(claims))
         self.claims.append(c)
         if c["sub"] not in self.allowed:
-            return httpx.Response(400, json={"error": "invalid_grant", "error_description": "Invalid email or User ID"})
+            return httpx.Response(400, json={"error": "invalid_grant",
+                                             "error_description": "Invalid email or User ID"})
         if c["scope"] not in self.allowed[c["sub"]]:
             return httpx.Response(401, json={"error": "unauthorized_client",
-                                             "error_description": "Client is unauthorized to retrieve access tokens"})
-        return httpx.Response(200, json={"access_token": f"ws-{c['sub']}-{c['scope'][-8:]}", "expires_in": 3600})
+                                             "error_description":
+                                                 "Client is unauthorized to retrieve access tokens"})
+        return httpx.Response(200, json={"access_token": f"ws-{c['sub']}-{c['scope'][-8:]}",
+                                         "expires_in": 3600})
 
 
 def _ws(allowed: dict[str, set[str]]) -> tuple[Workspace, GoogleTokenEndpoint]:
     endpoint = GoogleTokenEndpoint(allowed)
-    ws = Workspace("", INTERNAL, key_info=KEY_INFO, http=httpx.AsyncClient(transport=httpx.MockTransport(endpoint)))
+    ws = Workspace("", INTERNAL, key_info=KEY_INFO,
+                   http=httpx.AsyncClient(transport=httpx.MockTransport(endpoint)))
     return ws, endpoint
 
 

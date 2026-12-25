@@ -78,9 +78,15 @@ class Settings(BaseSettings):
     # /v1/chat/completions accepts only a plain-string `content` (no image parts).
     sarvam_chat_path: str = "/v1/chat/completions"
     sarvam_chat_model: str = "sarvam-105b"
-    # Doc AI: async job API — submit, poll status, fetch per-page Markdown.
-    sarvam_docai_digitise_path: str = "/doc-ai/v1/job/digitise"
+    # Doc AI: async job API — submit, poll status, fetch per-page Markdown. Sarvam renamed
+    # digitise to parse (same job, same price); the old path still answers. Kept under the
+    # old setting name so an env override written for it still applies.
+    sarvam_docai_digitise_path: str = "/doc-ai/v1/job/parse"
+    # Parse takes at most 20 pages a job; a longer run of scanned pages goes in parts.
+    sarvam_docai_max_pages: int = 20
     sarvam_docai_job_path: str = "/doc-ai/v1/job"
+    # Extract: named fields with a confidence each (KYC: PAN, name, date of birth).
+    sarvam_docai_extract_path: str = "/doc-ai/v1/job/extract"
     sarvam_docai_max_wait_seconds: float = 600.0
 
     # --- OpenDataLoader (primary structural PDF extractor; needs Java) --------

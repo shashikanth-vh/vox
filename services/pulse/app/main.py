@@ -1938,7 +1938,8 @@ def create_app() -> FastAPI:
         if not email:
             return ORJSONResponse(status_code=401, content={"ok": False, "message": "Sign in first."})
         try:
-            n = request.app.state.mail_reader.ignore_domain(tenant, str(payload.get("domain") or ""), by=email)
+            n = request.app.state.mail_reader.ignore_domain(tenant, str(payload.get("domain") or ""),
+                                                            by=email)
         except mailr.MailError as exc:
             return _mail_refused(exc)
         return {"ok": True, "dequeued": n}
@@ -1954,7 +1955,8 @@ def create_app() -> FastAPI:
         return {"ok": True, "built_in": sorted(reader.config.service_domains),
                 "chosen": [{"domain": d, **v} for d, v in sorted(chosen.items())],
                 "lenders_built_in": sorted(reader.config.lender_domains),
-                "lenders_chosen": [{"domain": d, **v} for d, v in sorted(reader.store.lender_domains(tenant).items())]}
+                "lenders_chosen": [{"domain": d, **v}
+                                   for d, v in sorted(reader.store.lender_domains(tenant).items())]}
 
     @app.post("/v1/mail/ignored-domains/remove", tags=["Mailbox"],
               summary="Stop leaving out a domain someone chose to ignore")
@@ -1996,7 +1998,8 @@ def create_app() -> FastAPI:
         email, roles = _caller(request)
         if not email:
             return ORJSONResponse(status_code=401, content={"ok": False, "message": "Sign in first."})
-        rows = request.app.state.mail_reader.left_out_list(tenant, mailbox=None if _oversees(roles) else email)
+        rows = request.app.state.mail_reader.left_out_list(tenant,
+                                                           mailbox=None if _oversees(roles) else email)
         by: dict[str, int] = {}
         for r in rows:
             by[r["reason"]] = by.get(r["reason"], 0) + 1
@@ -2015,7 +2018,8 @@ def create_app() -> FastAPI:
         key = str(payload.get("key") or "")
         entry = reader.store.left_out(tenant).get(key)
         if entry is not None and email not in (entry.get("mailboxes") or []) and not _oversees(roles):
-            return ORJSONResponse(status_code=403, content={"ok": False, "message": "Not your mailbox's conversation."})
+            return ORJSONResponse(status_code=403,
+                                  content={"ok": False, "message": "Not your mailbox's conversation."})
         try:
             q = await reader.rescue(tenant, key, by=email)
         except (GoogleError, mailr.MailError) as exc:
@@ -2082,7 +2086,8 @@ def create_app() -> FastAPI:
         if entry is None:
             return ORJSONResponse(status_code=404, content={"ok": False, "message": "Not on the list."})
         if entry.get("mailbox") != email and not _oversees(roles):
-            return ORJSONResponse(status_code=403, content={"ok": False, "message": "Not your mailbox's item."})
+            return ORJSONResponse(status_code=403,
+                                  content={"ok": False, "message": "Not your mailbox's item."})
         gone = reader.store.drop_fetch(tenant, key)
         reader.store.save()
         return {"ok": True, "dismissed": gone}
@@ -2156,7 +2161,8 @@ def create_app() -> FastAPI:
             t["reading_schedule"] = {**sched, "by": by, "at": time.time()}
         app.state.mail_store.save()
         log.info("pulse_reading_schedule_set", extra={"tenant": tenant, "by": by, "schedule": sched})
-        return {"ok": True, "schedule": sched, "schedule_text": rsched.describe(sched, settings.mail_interval_s)}
+        return {"ok": True, "schedule": sched,
+                "schedule_text": rsched.describe(sched, settings.mail_interval_s)}
 
     @app.post("/v1/workspace/check", tags=["Workspace"],
               summary="Admin: does Google Admin allow PRISM to read this person's Gmail and Drive?")
@@ -2535,7 +2541,8 @@ def create_app() -> FastAPI:
         if sec not in {*ROWS, "corr", "meet"}:
             return ORJSONResponse(status_code=422, content={"ok": False, "message": "Choose a folder."})
         if row and row not in {r for r, _ in ROWS.get(sec, [])}:
-            return ORJSONResponse(status_code=422, content={"ok": False, "message": "That row is not in that folder."})
+            return ORJSONResponse(status_code=422,
+                                  content={"ok": False, "message": "That row is not in that folder."})
         try:
             ans = await _tenant_client(app, tenant).resection_documents([{
                 "id": str(payload.get("id") or ""), "section": sec, "row": row,

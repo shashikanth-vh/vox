@@ -52,10 +52,12 @@ SERVICE_SUBJECT_RX = re.compile(r"\btrial\b.{0,20}\b(expir|end)|\byour trial\b|v
                                 # notices, portal passwords, support tickets and their surveys (release 409)
                                 r"privacy policy|terms of (service|use)|\b(temporary|new) password\b|"
                                 r"customer satisfaction|\bcsat\b|^\s*\[#\d{6,}\]|"
-                                r"\berror while log(ging)?\s?in\b|\b(log-?in|sign-?in) (error|issue|problem)\b|"
+                                r"\berror while log(ging)?\s?in\b|"
+                                r"\b(log-?in|sign-?in) (error|issue|problem)\b|"
                                 # data-vendor feeds and report-ready notices (PrivateCircle, Probe42, …)
                                 r"daily highlights|weekly recap|\bweekly digest\b|"
-                                r"information update you requested|your report is ready|\breport (is )?ready\b", re.I)
+                                r"information update you requested|your report is ready|"
+                                r"\breport (is )?ready\b", re.I)
 # Google Meet's AI notes ("Notes by Gemini"): machine-sent, but the record of a meeting.
 # They are read as MEETINGS, not skipped as automated mail.
 MEETING_NOTES_SENDERS = {"gemini-notes@google.com", "meet-notes-noreply@google.com"}

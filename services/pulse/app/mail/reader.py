@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from evam_register_client.errors import ConflictError as RegisterConflict
+
 from app.docs.archive import filed_as, ingest_file
 from app.docs.classify import evam_own_reason, keep_reason, section_for
 from app.docs.fetch import DriveLinkFetcher, FetchError
@@ -487,7 +489,8 @@ class MailReader:
             else:
                 self._skip(stats, "already filed")
             return
-        match = match_thread(t, firms, self.config.internal_domains, skip_domains=self._not_company_domains(tenant))
+        match = match_thread(t, firms, self.config.internal_domains,
+                             skip_domains=self._not_company_domains(tenant))
         if known and known.get("entity_id"):
             # a conversation that grew: keep the company it was filed under
             firm = next((f for f in firms if f.id == known["entity_id"]), None)
@@ -518,6 +521,7 @@ class MailReader:
                 return
             self._to_queue(tenant, key, self._queue_entry(t, mailbox, match, tenant=tenant, hint=hint), stats)
             return
+        assert match is not None                # not weak: a match was found
         await self.file_conversation(tenant, mailbox, t, match, known)
         stats["filed"] += 1
         await self._learn_domain(tenant, match)
@@ -588,7 +592,8 @@ class MailReader:
     def mark_lender(self, tenant: str, domain: str, *, by: str = "") -> int:
         """A lender's domain: its mail naming no client moves to Probably not needed."""
         domain = domain.strip().lower().lstrip("@")
-        if not domain or "." not in domain or domain in PUBLIC_DOMAINS or domain in self.config.internal_domains:
+        if (not domain or "." not in domain or domain in PUBLIC_DOMAINS
+                or domain in self.config.internal_domains):
             raise MailError("Give a lender's own domain, such as orixindia.com.")
         self.store.lender_domains(tenant)[domain] = {"by": by, "at": time.time()}
         moved = 0
@@ -625,7 +630,8 @@ class MailReader:
             raise MailError("The conversation could not be read again from Gmail.")
         t.key_override = key          # placed under the identity it was left out under
         firms = await self._firms(tenant)
-        match = match_thread(t, firms, self.config.internal_domains, skip_domains=self._not_company_domains(tenant))
+        match = match_thread(t, firms, self.config.internal_domains,
+                             skip_domains=self._not_company_domains(tenant))
         q = self._queue_entry(t, entry["mailbox"], match, tenant=tenant,
                               hint=hints(t, firms, self.config.internal_domains))
         q.update({"priority": "normal", "why_low": None, "rescued_by": by})
@@ -685,7 +691,8 @@ class MailReader:
         svc = self._service_domains(tenant)
         q = self.store.queue(tenant)
         gone = [k for k, e in q.items()
-                if (doms := {str(p.get("email") or "").rsplit("@", 1)[-1].lower() for p in e.get("parties") or []})
+                if (doms := {str(p.get("email") or "").rsplit("@", 1)[-1].lower()
+                             for p in e.get("parties") or []})
                 and domain in doms and doms <= (svc | PUBLIC_DOMAINS)]
         for k in gone:
             self.store.dequeue(tenant, k)
@@ -708,7 +715,8 @@ class MailReader:
             h.update("|".join([f.id, f.name, f.legal_name, *sorted(f.aliases), *sorted(f.domains)]).encode())
         return h.hexdigest()[:16]
 
-    def _sweep_queue(self, tenant: str, email: str, rec: dict[str, Any], firms: list[Firm] | None = None) -> None:
+    def _sweep_queue(self, tenant: str, email: str, rec: dict[str, Any],
+                     firms: list[Firm] | None = None) -> None:
         """This mailbox's queued conversations are read again (owed, first in the next
         passes) whenever they could now be placed: once per new set of matching rules,
         and whenever the book changed — a company added under Clients or from the queue,
@@ -736,7 +744,8 @@ class MailReader:
         if known is not None or attachments_only:
             self._skip(stats, "meeting already filed" if known else "not filed")
             return
-        match = match_thread(t, firms, self.config.internal_domains, skip_domains=self._not_company_domains(tenant))
+        match = match_thread(t, firms, self.config.internal_domains,
+                             skip_domains=self._not_company_domains(tenant))
         weak = match is None or match.confidence < self.config.min_confidence
         if weak and not meeting_outsiders(t, self.config.internal_domains):
             # No outside invitee and no company in the title: an internal meeting.
@@ -835,6 +844,12 @@ class MailReader:
                         "entity_id": firm.id, "at": time.time()})
                 except (TokenDeadError, RateLimitedError):
                     raise
+                except RegisterConflict:
+                    # Already filed for another company in the Register: counted and remembered,
+                    # never retried against this one.
+                    self.store.mark_attachment(tenant, ref, {
+                        "outcome": "on another company", "entity_id": firm.id, "at": time.time()})
+                    docs["on another company"] = docs.get("on another company", 0) + 1
                 except Exception as exc:  # noqa: BLE001 - one file never sinks the others
                     docs["failed"] = docs.get("failed", 0) + 1
                     failures.append(f"{a.filename}: {type(exc).__name__}: {exc}"[:200])
@@ -966,7 +981,7 @@ class MailReader:
                 continue
             except TokenDeadError:
                 raise
-            except Exception:  # noqa: BLE001 - stays on the list
+            except Exception:  # noqa: BLE001, S112 - stays on the list
                 continue
             if not failed:
                 self.store.drop_fetch(tenant, e["url"])
@@ -1033,7 +1048,8 @@ class MailReader:
             "several": list(hint.several) if hint else [],
             "files": sum(1 for m in t.messages for a in m.attachments if not a.inline)
             + sum(len(m.links) for m in t.messages),
-            **dict(zip(("priority", "why_low"), self._priority(tenant, t, match, hint) if tenant else ("normal", None),
+            **dict(zip(("priority", "why_low"),
+                       self._priority(tenant, t, match, hint) if tenant else ("normal", None),
                        strict=True)),
             "queued_at": time.time(),
         }
@@ -1112,7 +1128,8 @@ class MailReader:
             "entity_id": firm.id, "entity_name": firm.name, "subject_type": subject_type,
             "subject_id": subject_id, "last_message_id": last.id,
             "last_message_rfc": last.message_id or "", "messages": len(t.messages),
-            "interaction_ids": list(dict.fromkeys([*(known or {}).get("interaction_ids", []), row.get("id")])),
+            "interaction_ids": list(dict.fromkeys([*(known or {}).get("interaction_ids", []),
+                                                   row.get("id")])),
             # every message filed, from every mailbox (hashed): "nothing new" is decided on these
             "rfcs": list(dict.fromkeys([*((known or {}).get("rfcs") or []),
                                         *(_rfc(m) for m in t.messages)]))[-RFC_MEMORY:],
@@ -1199,7 +1216,8 @@ class MailReader:
             for tenant in self.tenants:
                 now = time.time()
                 due = [e for e, r in self.store.mailboxes(tenant).items()
-                       if _due(r, now, self.config.interval_s, self.store.tenant(tenant).get("reading_schedule"))]
+                       if _due(r, now, self.config.interval_s,
+                               self.store.tenant(tenant).get("reading_schedule"))]
                 for email in due:
                     with contextlib.suppress(Exception):
                         await self.run_mailbox(tenant, email)

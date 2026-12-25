@@ -1,8 +1,8 @@
 """Default Data Register checklist template (Evam's standard document requirements).
 
 Seeded per-tenant into ``document_checklist`` so a fresh Register renders the same
-checklist ATLAS shows: Kannan's 13 folders (Dec 2026; 11 with checklist rows), 44 slots, 17 required. Configurable afterwards
-via ``/v1/document-checklist``. Idempotent: upserts on (tenant, applies_to, slot_key).
+checklist ATLAS shows: Kannan's 13 folders (Dec 2026; 11 with checklist rows), 44 slots, 17 required.
+Configurable afterwards via ``/v1/document-checklist``. Idempotent: upserts on (tenant, applies_to, slot_key).
 """
 
 from __future__ import annotations
@@ -63,7 +63,8 @@ DOCUMENT_CHECKLIST: list[tuple[str, int, str, str, bool]] = [
     ("Credit Appraisal & Approvals", 9, "credit_queries", "Credit queries and responses", False),
     ("Credit Appraisal & Approvals", 9, "credit_approvals", "Credit approvals", False),
     # 10 — Sanctions, Agreements & Disbursements
-    ("Sanctions, Agreements & Disbursements", 10, "facility_sanction_letter", "Sanction letter (this facility)", False),
+    ("Sanctions, Agreements & Disbursements", 10, "facility_sanction_letter",
+     "Sanction letter (this facility)", False),
     ("Sanctions, Agreements & Disbursements", 10, "facility_agreements", "Signed facility agreements", False),
     ("Sanctions, Agreements & Disbursements", 10, "cp_cs_compliance", "CP / CS compliance", False),
     ("Sanctions, Agreements & Disbursements", 10, "disbursement_proofs", "Disbursement proofs", False),

@@ -18,7 +18,6 @@ from httpx import ASGITransport, AsyncClient
 
 from app.main import create_app
 from app.vocx.speech import stt as vocx_stt
-
 from tests.test_vocx_pipeline import stub_register  # noqa: F401 - fixture
 
 

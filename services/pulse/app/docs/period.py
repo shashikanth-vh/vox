@@ -99,16 +99,16 @@ def period_of(text: str, *, row: str | None = None) -> dict[str, str] | None:
             y, mo = ym
             return _valid(_fy(y - 1) if mo == 3 else {"from": _ym(y - 1, mo % 12 + 1), "to": _ym(y, mo)})
     elif m and row in YEARLY_ROWS:
-        y = _year(m.group(1))
-        if y:
-            return _valid(_fy(y - 1))
+        end_y = _year(m.group(1))
+        if end_y:
+            return _valid(_fy(end_y - 1))
     # a range of dates
     m = re.search(_DMY + _SEP + _DMY, t)
     if m:
-        a = _dmy(m.group(1), m.group(2), m.group(4))
-        b = _dmy(m.group(5), m.group(6), m.group(8))
-        if a and b:
-            return _valid({"from": _ym(*a), "to": _ym(*b)})
+        d1 = _dmy(m.group(1), m.group(2), m.group(4))
+        d2 = _dmy(m.group(5), m.group(6), m.group(8))
+        if d1 and d2:
+            return _valid({"from": _ym(*d1), "to": _ym(*d2)})
     # a range of months: "apr-sep 2025", "apr 25 - sep 25", "april 2025 to september 2025"
     m = re.search(r"\b" + _MON + r"\.?\s*" + _YEAR + r"?" + _SEP + _MON + r"\.?\s*" + _YEAR + r"\b", t)
     if m:
@@ -127,18 +127,18 @@ def period_of(text: str, *, row: str | None = None) -> dict[str, str] | None:
     # one month
     m = re.search(r"\b" + _MON + r"\.?[\s\-']*" + _YEAR + r"\b", t)
     if m:
-        mo, y = _mon(m.group(1)), _year(m.group(2))
-        if mo and y:
-            return _valid({"from": _ym(y, mo), "to": _ym(y, mo)})
+        one_mo, one_y = _mon(m.group(1)), _year(m.group(2))
+        if one_mo and one_y:
+            return _valid({"from": _ym(one_y, one_mo), "to": _ym(one_y, one_mo)})
     m = re.search(r"\b((?:19|20)\d{2})[-/\s]?(0[1-9]|1[0-2])(?:[-/\s]?(0[1-9]|[12]\d|3[01]))?\b", t)
     if m:
         y, mo = int(m.group(1)), int(m.group(2))
         return _valid({"from": _ym(y, mo), "to": _ym(y, mo)})
     m = re.search(r"\b" + _DMY, t)
     if m:
-        a = _dmy(m.group(1), m.group(2), m.group(4))
-        if a:
-            return _valid({"from": _ym(*a), "to": _ym(*a)})
+        d1 = _dmy(m.group(1), m.group(2), m.group(4))
+        if d1:
+            return _valid({"from": _ym(*d1), "to": _ym(*d1)})
     return None
 
 

@@ -8,6 +8,7 @@ calendar ops reported as skipped.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import uuid
 
@@ -306,8 +307,10 @@ def test_finished_streams_archive_to_the_bucket(tmp_path):
     skips the archive (the capture must never fail on it)."""
     fake = _FakeS3()
     store = _s3_store(tmp_path, fake)
-    seg1 = tmp_path / "seg001.webm"; seg1.write_bytes(b"\x1aE\xdf\xa3one")
-    seg2 = tmp_path / "seg002.webm"; seg2.write_bytes(b"two")
+    seg1 = tmp_path / "seg001.webm"
+    seg1.write_bytes(b"\x1aE\xdf\xa3one")
+    seg2 = tmp_path / "seg002.webm"
+    seg2.write_bytes(b"two")
     ref = store.archive_stream("vox-abc123", [str(seg1), str(seg2)])
     assert ref == "s3://caps/streams/vox-abc123.webm"
     assert fake.objects["streams/vox-abc123.webm"] == b"\x1aE\xdf\xa3one" + b"two"
@@ -1388,13 +1391,11 @@ def test_the_recorders_format_reaches_the_transcriber_without_breaking_older_one
             return {"text": "t", "language": "en", "duration": 1, "segments": []}
 
     for tr in (Older(), Newer()):
-        try:
+        # transcription already ran; the rest of the pipeline needs a store
+        with contextlib.suppress(Exception):
             vocx_pipeline.process_audio_capture(
                 b"\x00" * 99, rm="SD", transcriber=tr, offline=True,
                 content_type="audio/mp4;codecs=mp4a.40.2")
-        except Exception:                          # noqa: BLE001
-            pass                                   # transcription already ran; the rest
-            #                                        of the pipeline needs a store
     assert seen == [("older", None), ("newer", "audio/mp4;codecs=mp4a.40.2")]
 
 
@@ -1433,13 +1434,13 @@ def test_a_known_companys_capture_logs_on_its_active_lead():
     the ENTITY (it exists now) — and used to log on the company timeline, so the RM
     watching the lead's log saw nothing appended. One live lead → the note goes there;
     several (ambiguous) or none (converted) → the company timeline."""
-    RegisterWriter = register_writer.RegisterWriter
+    writer_cls = register_writer.RegisterWriter
 
     class _Store:
         clients = {"ACME": {"_register_entity_id": "e-1"}}
         leads = [{"id": "lead-1", "_register_entity_id": "e-1", "status": "Active"}]
 
-    w = RegisterWriter.__new__(RegisterWriter)
+    w = writer_cls.__new__(writer_cls)
     w.store = _Store()
     w._minted = {}
     assert w._subject_of({"refId": "ACME", "refType": "Deal"}) == ("Lead", "lead-1")

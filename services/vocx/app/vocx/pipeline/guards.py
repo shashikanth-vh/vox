@@ -198,7 +198,9 @@ def lender_log_flags(report: dict, transcript: str) -> list[str]:
     if not isinstance(synd, dict):
         return []
     cell = synd.get("lender_updates")
-    value = cell.get("value") if isinstance(cell, dict) else None
+    if not isinstance(cell, dict):
+        return []
+    value = cell.get("value")
     if not isinstance(value, list) or not value:
         return []
     sents = [s for s in re.split(r"(?<=[.!?;])\s+", transcript or "") if s.strip()]

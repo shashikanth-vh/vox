@@ -16,14 +16,14 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import Depends, File, Form, Header, Query, Response, UploadFile
-from pydantic import BaseModel, Field
 from fastapi.responses import RedirectResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 
 from app import authz
 from app import storage as storage_mod
-from app.core.config import get_settings
 from app.core.clock import tenant_date
+from app.core.config import get_settings
 from app.core.errors import ForbiddenError, NotFoundError, ValidationAppError
 from app.core.router import api_router
 from app.core.security import RequestContext, get_context
@@ -327,8 +327,8 @@ def _canon_lender_status(value: str | None) -> str:
 
 async def _notify_syn_outcome(ctx: RequestContext, syn: Any, lender: Any,
                               outcome: str) -> None:
-    """A bank's outcome (Sanctioned/Disbursed/Declined/Dropped) is news the desk should not discover by staring at
-    the matrix: notify the mandate's RM and analyst (resolved to their register
+    """A bank's outcome (Sanctioned/Disbursed/Declined/Dropped) is news the desk should
+    not discover by staring at the matrix: notify the mandate's RM and analyst (resolved to their register
     e-mails; names without one are skipped silently)."""
     from app.api.notify import notify_maker
 
@@ -404,9 +404,9 @@ async def update_syndication_lender(
         if new_status in ("Declined", "Dropped") \
                 and not (data.get("note") or row.note or "").strip():
             raise ValidationAppError(
-                ("A decline must say why — the note reaches the RM and the record."
+                "A decline must say why — the note reaches the RM and the record."
                  if new_status == "Declined" else
-                 "Dropping a bank must say why — the note reaches the RM and the record."))
+                 "Dropping a bank must say why — the note reaches the RM and the record.")
         if new_status == "Sanctioned" and data.get("amount_cr") is None \
                 and row.amount_cr is None:
             raise ValidationAppError(
@@ -732,7 +732,8 @@ async def read_audit(
     limit: int = Query(default=100, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
     with_total: bool = Query(default=False, description="Answer {items, total} instead of a bare list"),
-    resource_ids: str | None = Query(default=None, description="Comma list: the trail of several records at once"),
+    resource_ids: str | None = Query(default=None,
+                                     description="Comma list: the trail of several records at once"),
 ) -> Any:
     # RBAC guardrail: the audit view is Admin-only (immutable even in the live matrix).
     if ctx.user is not None:
@@ -773,8 +774,14 @@ async def read_audit(
     # resolved company and plain-English sentence the Activity log renders — so an
     # auditor reading "delete · interactions · <uuid>" is also told whose interaction
     # it was and what it held. One shared renderer; the two screens can never disagree.
-    from app.api.activity import (_companies_for, _interaction_bits, _lender_bits,
-                                  _row_detail, _sentence, _vox_bits)
+    from app.api.activity import (
+        _companies_for,
+        _interaction_bits,
+        _lender_bits,
+        _row_detail,
+        _sentence,
+        _vox_bits,
+    )
     companies = await _companies_for(ctx.session, ctx.tenant_id, list(rows))
     interaction_bits = await _interaction_bits(ctx.session, ctx.tenant_id, list(rows))
     lender_bits = await _lender_bits(ctx.session, ctx.tenant_id, list(rows))
@@ -1257,11 +1264,11 @@ async def found_documents(ctx: RequestContext = Depends(get_context),
     ids = [d.id for d, *_ in rows]
     srcs: dict[uuid.UUID, Any] = {}
     if ids:
-        for src in (await ctx.session.execute(
+        for seen in (await ctx.session.execute(
                 select(DocumentSource).where(DocumentSource.tenant_id == ctx.tenant_id,
                                              DocumentSource.document_id.in_(ids))
                 .order_by(DocumentSource.seen_at.asc()))).scalars():
-            srcs.setdefault(src.document_id, src)
+            srcs.setdefault(seen.document_id, seen)
     items = []
     for d, dn, ln in rows:
         src = srcs.get(d.id)
@@ -1323,7 +1330,8 @@ async def resection_documents(payload: _ResectionIn, ctx: RequestContext = Depen
         slot = reader_slot(d.slot_key or "", to, m.row)
         meta = dict(d.meta or {})
         # placed now, or placed again (a person moved what PRISM placed): on file
-        mark = bool(m.placed) and d.status in ("On File", "Pending") and meta.get("review") in (None, "placed")
+        mark = (bool(m.placed) and d.status in ("On File", "Pending")
+                and meta.get("review") in (None, "placed"))
         if mark:
             meta.update({"review": "placed", "placed_by": m.placed})
         period = m.period if m.period and _PERIOD_RX.match(str(m.period.get("from") or "")) \
@@ -1385,7 +1393,9 @@ def _needs_review() -> Any:
 @router.get("/v1/documents/explorer/companies", tags=["Documents"],
             summary="Documents explorer: every company with documents on file, with counts per folder")
 async def explorer_companies(ctx: RequestContext = Depends(get_context),
-                             all: bool = Query(default=True, description="Every company, also those with no documents")) -> Any:  # noqa: A002
+                             all: bool = Query(  # noqa: A002
+                                 default=True,
+                                 description="Every company, also those with no documents")) -> Any:
     """One row per company the caller may see: how many live documents, how many wait for
     review, per folder, and when the latest arrived. Newest first; with ``all`` (the
     default) companies with nothing on file follow, with zero counts."""
@@ -1412,7 +1422,7 @@ async def explorer_companies(ctx: RequestContext = Depends(get_context),
     ids = [r[0] for r in rows]
     ents = {e.id: e for e in (await ctx.session.execute(select(Entity).where(
         Entity.tenant_id == ctx.tenant_id, Entity.id.in_(ids)))).scalars()} if ids else {}
-    items = []
+    items: list[dict[str, Any]] = []
     for eid, n, review, last in rows:
         e = ents.get(eid)
         if e is None or e.deleted_at is not None:
@@ -1459,7 +1469,8 @@ async def explorer_search(ctx: RequestContext = Depends(get_context),
         pat = "%" + w.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         conds.append(or_(Document.original_filename.ilike(pat), Document.title.ilike(pat),
                          Document.meta["original_name"].astext.ilike(pat),   # the name it came with
-                         Entity.display_name.ilike(pat), Entity.legal_name.ilike(pat), Entity.code.ilike(pat)))
+                         Entity.display_name.ilike(pat), Entity.legal_name.ilike(pat),
+                         Entity.code.ilike(pat)))
     when = func.coalesce(Document.uploaded_at, Document.created_at)
     rows = (await ctx.session.execute(
         select(Document, Entity.code, Entity.display_name, Entity.legal_name)
@@ -1492,11 +1503,11 @@ async def placed_documents(ctx: RequestContext = Depends(get_context),
     srcs: dict[uuid.UUID, Any] = {}
     ids = [d.id for d, *_ in rows]
     if ids:
-        for src in (await ctx.session.execute(
+        for seen in (await ctx.session.execute(
                 select(DocumentSource).where(DocumentSource.tenant_id == ctx.tenant_id,
                                              DocumentSource.document_id.in_(ids))
                 .order_by(DocumentSource.seen_at.asc()))).scalars():
-            srcs.setdefault(src.document_id, src)
+            srcs.setdefault(seen.document_id, seen)
     items = []
     for d, dn, ln in rows:
         src = srcs.get(d.id)

@@ -124,10 +124,11 @@ def _delete_everywhere(app: Any, query: dict[str, Any], body: bytes,
                        keys: list[str]) -> Response:
     """Delete under every key this person's captures may sit under — otherwise a draft
     deleted from the list reappears on the next refresh, filed under the older key."""
-    last = None
+    last: tuple[int, str, bytes] | None = None
     for key in keys:
         last = app.handle("POST", "/v1/reports/delete", {**query, "rm": [key]},
                           _rebind_body(body, key))
+    assert last is not None                     # called only with two or more keys
     status, ctype, payload = last
     return Response(content=payload, status_code=status, media_type=ctype)
 
@@ -175,7 +176,7 @@ def build_vocx_router(settings: Any) -> APIRouter:
     # Routes whose subject is a PERSON's own captures. On these the RM is not a parameter
     # the caller chooses: it is the verified caller. `/v1/auth/callback` is absent on
     # purpose — Google calls it back with no ATLAS identity, carrying the rm in `state`.
-    _OWNED = {
+    _owned = {
         "/v1/capture", "/v1/capture_audio", "/v1/commit",
         "/v1/reports", "/v1/reports/get", "/v1/reports/print", "/v1/reports/pdf",
         "/v1/reports/save", "/v1/reports/delete",
@@ -255,10 +256,10 @@ def build_vocx_router(settings: Any) -> APIRouter:
             # resolves the RM from the ticket and refuses a bad or replayed one.
             # Without a ticket the route stays identity-bound exactly as before.
             ticket_auth = (route_path == "/v1/auth/start"
-                           and bool((query.get("ticket") or [None])[0]))
+                           and bool((query.get("ticket") or [""])[0]))
             if ticket_auth:
                 query.pop("rm", None)       # the ticket, not the caller, names the RM
-            if route_path in _OWNED and not ticket_auth:
+            if route_path in _owned and not ticket_auth:
                 # BIND the RM to the verified caller. Previously this came from `?rm=`,
                 # so any signed-in user could list, open, edit, delete and play back
                 # anyone else's captures by changing one parameter. A draft belongs to

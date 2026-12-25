@@ -18,8 +18,18 @@ jobs:
   compose-e2e:
     name: docker compose up · smoke
     runs-on: ubuntu-latest
+    env:
+      # MinIO no longer serves its images anonymously; the compose files pick this up.
+      MINIO_IMAGE: prism-minio:RELEASE.2025-04-22T22-12-26Z
+      # The runner already listens on 443; the smoke enters through the 8080/8443
+      # mappings, so the edge's standard ports move out of the way here.
+      EDGE_HTTP_PORT: "10080"
+      EDGE_HTTPS_PORT: "10443"
     steps:
       - uses: actions/checkout@v4
+
+      - name: Build the MinIO image (same release, from Bitnami's frozen copy)
+        run: docker build -t "$MINIO_IMAGE" deploy/compose/minio
 
       - name: Generate the dev TLS certs (nginx refuses to start without them)
         run: |
@@ -86,6 +96,11 @@ jobs:
           docker compose -f docker-compose.yml -f docker-compose.prod-posture.yml \
             --profile sso up -d --build postgres minio register access gateway nginx dex \
             temporal workflows orchestrator
+          # The overlay RECREATES the gateway (new container, new IP) but leaves nginx
+          # running, and nginx resolved `gateway` once at start: without a restart every
+          # request 502s against the old address.
+          docker compose -f docker-compose.yml -f docker-compose.prod-posture.yml \
+            --profile sso restart nginx
           for i in $(seq 1 60); do
             curl -fsS http://localhost:8080/healthz >/dev/null 2>&1 && break || sleep 10
           done

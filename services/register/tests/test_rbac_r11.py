@@ -41,3 +41,13 @@ async def test_generic_key_still_reads_without_rbac(client: AsyncClient):
     # Compatibility mode (enforce_rbac off, the default fixture state): the generic key
     # still reads, so dev/local flows are unaffected.
     assert (await client.get("/v1/leads")).status_code == 200
+
+
+async def test_prospects_with_no_user_are_refused_or_read_never_a_crash(
+        client: AsyncClient, _enforced):
+    # A key-only call reached view_access with no user and answered 500.
+    assert (await client.get("/v1/prospects/facets")).status_code == 403
+
+
+async def test_prospects_with_no_user_still_read_without_rbac(client: AsyncClient):
+    assert (await client.get("/v1/prospects/facets")).status_code == 200

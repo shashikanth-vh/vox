@@ -373,7 +373,7 @@ async def set_account_terms(lending_id: str, payload: AccountTermsIn,
         raise ValidationAppError("Nothing to fill — send the missing term(s).")
     if (acct.emi_amount is None and acct.rate_pct and acct.tenor_months
             and "term" in str(acct.facility_type or "").lower()):
-        acct.emi_amount = computed_emi(float(acct.amount), float(acct.rate_pct),
+        acct.emi_amount = computed_emi(float(acct.amount or 0.0), float(acct.rate_pct),
                                        int(acct.tenor_months)) or None
         if acct.emi_amount is not None:
             filled["emi_amount"] = float(acct.emi_amount)

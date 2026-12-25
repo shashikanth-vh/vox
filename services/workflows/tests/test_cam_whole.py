@@ -46,6 +46,18 @@ def test_a_pan_of_nine_characters_is_named_with_the_one_on_file():
     assert cw.pan_faults("PAN ABCDE1234F", "ABCDE1234F") == []
 
 
+def test_a_pan_in_one_document_against_its_twin_in_most_is_named():
+    # One card scan's text layer reads O for D; the bureau report, the form and the
+    # ITRs print the D. The CAM took the O. Made-up numbers.
+    sources = ("card text layer: ABOPK1234Q\n" + "bureau: ABDPK1234Q\n" * 3
+               + "another person: ZZZPK9999Z")
+    said = cw.pan_faults("Promoter PAN ABOPK1234Q.", sources)
+    assert len(said) == 1 and "use ABDPK1234Q" in said[0] and "1 time(s)" in said[0]
+    # The majority's form is fine, and an unrelated PAN is never a twin.
+    assert cw.pan_faults("Promoter PAN ABDPK1234Q.", sources) == []
+    assert cw.pan_faults("PAN ZZZPK9999Z", sources) == []
+
+
 def test_a_certificate_cannot_say_nothing_is_open_while_checks_are():
     text = "I certify that no conclusion above rests on a check still outstanding."
     assert len(cw.open_check_faults(text, True)) == 1
@@ -524,3 +536,32 @@ async def test_a_checks_log_or_a_review_that_was_not_had_is_said():
     reasons = {n.get("section"): n.get("reason", "") for n in res.notes}
     assert "HTTP 503" in reasons["public information checks"]
     assert any(k.endswith("— review") and "not readable" in v for k, v in reasons.items())
+
+
+async def test_the_second_try_at_a_sub_section_fix_runs_at_the_engine_s_effort():
+    class _Fake(_HarnessFake):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fix_efforts: list[str | None] = []
+
+        async def __call__(self, system, turns, **kw):  # noqa: ANN001, ANN003
+            user = turns[0]["content"]
+            if "Your sub-section below was reviewed" in user and "sub-section '### Leverage'" in user:
+                self.fix_efforts.append(kw.get("effort"))
+                return "### Leverage\n\nUnder the A3.6 stress and Rule 12, leverage holds."
+            return await super().__call__(system, turns, **kw)
+
+    async def critic(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+        return '{"issues": [{"subsection": "Leverage", "problem": "p", "fix": "f"}]}'
+
+    note = SourceDoc("cn", "Leverage note.pdf", "Leverage debt. " * 50, "other", 1)
+    for escalate, second in ((True, None), (False, "low")):
+        fake = _Fake()
+        await draft_staged(generate=fake, system="S", prompt=parse_master_prompt(MASTER),
+                           docs=[*_docs(), note], analyst_notes="", cache=DigestCache(),
+                           model_id="m", progress=lambda *a: None, harness="v2", critic=critic,
+                           repair_effort="low", escalate=escalate)
+        # Each time the sub-section is sent back: first at "low", the retry at ``second``.
+        assert fake.fix_efforts and len(fake.fix_efforts) % 2 == 0
+        assert fake.fix_efforts[0::2] == ["low"] * (len(fake.fix_efforts) // 2)
+        assert fake.fix_efforts[1::2] == [second] * (len(fake.fix_efforts) // 2)

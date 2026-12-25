@@ -20,7 +20,8 @@ from app.mail.store import MailStore
 from tests.test_document_readers import ACME, FakeIngest, _tree
 from tests.test_mailbox import D0, INTERNAL, LABELS, FakeGoogle, FakeRegister, _connected, _msg, _thread
 
-INFRAMAT = Firm(id="e-inf", name="Inframat Alloys Private Limited", legal_name="Inframat Alloys Private Limited")
+INFRAMAT = Firm(id="e-inf", name="Inframat Alloys Private Limited",
+                legal_name="Inframat Alloys Private Limited")
 
 
 def _reader(tmp_path, threads: dict[str, Any], *, store=None, mailbox="prateek@evamfinance.com"):
@@ -70,7 +71,8 @@ async def test_only_genuine_mail_is_needs_you_and_the_rest_is_listed(tmp_path):
     lo = {e["subject"]: e for e in reader.left_out_list("EVAM")}
     assert lo["Tea Wednesdays"]["reason"] == "service provider"
     assert lo["Your One Time Password"]["reason"] == "service or marketing mail"
-    assert "text" not in lo["Tea Wednesdays"] and lo["Tea Wednesdays"]["mailboxes"] == ["prateek@evamfinance.com"]
+    assert "text" not in lo["Tea Wednesdays"]
+    assert lo["Tea Wednesdays"]["mailboxes"] == ["prateek@evamfinance.com"]
     # filed by PRISM: listed for a spot-check, with why
     [f] = reader.filed_list("EVAM")
     assert f["entity_name"].startswith("Inframat") and f["subject"] == "Stock Statement"
@@ -114,7 +116,8 @@ async def test_nothing_is_doubled_when_a_second_person_connects(tmp_path):
     await r1.run_mailbox("EVAM", "prateek@evamfinance.com")
     before_q, before_lo = len(r1.queue("EVAM")), len(r1.left_out_list("EVAM"))
     # Divya's copies: other Gmail ids, the same Message-IDs
-    copies = {f"d-{k}": {**t, "id": f"d-{k}", "messages": [{**m, "id": "d-" + m["id"]} for m in t["messages"]]}
+    copies = {f"d-{k}": {**t, "id": f"d-{k}",
+                         "messages": [{**m, "id": "d-" + m["id"]} for m in t["messages"]]}
               for k, t in THREADS.items()}
     r2, reg2 = _reader(tmp_path, copies, store=store, mailbox="divya@evamfinance.com")
     r2.google.added = list(copies)
@@ -185,7 +188,8 @@ def test_a_mailbox_still_catching_up_is_read_hourly_whatever_the_schedule():
     last = _at(2026, 12, 4, 9, 5)
     rec = {"backfill": {"done": False}, "last_run": last}
     assert rs.is_due(rec, last + 3600, daily, 3600)
-    assert rs.is_due({"backfill": {"done": True}, "retry": {"t": 0}, "last_run": last}, last + 3600, daily, 3600)
+    assert rs.is_due({"backfill": {"done": True}, "retry": {"t": 0}, "last_run": last},
+                     last + 3600, daily, 3600)
 
 
 @pytest.mark.asyncio

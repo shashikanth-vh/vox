@@ -34,7 +34,8 @@ def clean(raw: dict[str, Any]) -> dict[str, Any]:
     mode = str(raw.get("mode") or "").strip().lower()
     if mode == "every":
         try:
-            hours = int(raw.get("hours"))
+            asked: Any = raw.get("hours")       # None is a TypeError, reported below
+            hours = int(asked)
         except (TypeError, ValueError):
             raise ScheduleError("Choose how many hours between reads.") from None
         if hours not in EVERY_HOURS:
@@ -89,7 +90,8 @@ def is_due(rec: dict[str, Any], now: float, sched: dict[str, Any] | None, defaul
     last = float(rec.get("last_run") or 0)
     since = now - last
     catching_up = (not (rec.get("backfill") or {"done": True}).get("done", True)
-                   or bool(rec.get("retry")) or not (rec.get("att_backfill") or {"done": True}).get("done", True))
+                   or bool(rec.get("retry"))
+                   or not (rec.get("att_backfill") or {"done": True}).get("done", True))
     if catching_up and since >= CATCH_UP_S:
         return True
     if not sched:
@@ -99,7 +101,8 @@ def is_due(rec: dict[str, Any], now: float, sched: dict[str, Any] | None, defaul
     return last < _last_slot(now, sched)
 
 
-def next_run(rec: dict[str, Any], now: float, sched: dict[str, Any] | None, default_interval_s: int) -> float | None:
+def next_run(rec: dict[str, Any], now: float, sched: dict[str, Any] | None,
+             default_interval_s: int) -> float | None:
     """When the next read is expected (epoch seconds), for the screens."""
     last = float(rec.get("last_run") or 0)
     if not sched:

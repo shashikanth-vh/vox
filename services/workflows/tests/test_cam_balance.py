@@ -457,3 +457,29 @@ async def test_a_section_with_tool_talk_is_sent_back_and_named_if_it_stays():
     check = next(c for c in res.qa["checks"]
                  if c["check"] == "Plain language (no rule codes or tool talk)")
     assert check["status"] == "warn" and "A3.6" in check["detail"]
+
+
+async def test_a_fix_the_cheap_effort_did_not_make_is_tried_once_at_the_engine_s_own():
+    """Chitti's lesson (Dec 2026), for the CAM: reasoning is paid for where the cheap pass
+    failed a check. A misread that survives the low-effort repair goes back once more at
+    the engine's own effort (None); without escalation it is left for Machine QA."""
+    class _Watch(_StatementFake):
+        def __init__(self) -> None:
+            super().__init__(stubborn=True)
+            self.fix_efforts: list[str | None] = []
+
+        async def __call__(self, system, turns, **kw):  # noqa: ANN001, ANN003
+            user = turns[0]["content"]
+            if "statement misread" in user and "YOUR DRAFT" in user:
+                self.fix_efforts.append(kw.get("effort"))
+            return await super().__call__(system, turns, **kw)
+
+    docs = [SourceDoc("bs", "FY 26 - BSheet - Provisional.pdf", BSHEET, "financial_report", 1)]
+    for escalate, expected in ((True, ["low", None]), (False, ["low"])):
+        fake = _Watch()
+        res = await draft_staged(generate=fake, system="S", prompt=parse_master_prompt(MASTER),
+                                 docs=docs, analyst_notes="", cache=DigestCache(), model_id="m",
+                                 progress=lambda *a: None, repair_effort="low", escalate=escalate)
+        assert fake.fix_efforts == expected
+        # Still wrong after both: named in Machine QA, never passed off.
+        assert res.qa["passed"] is False

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, tzinfo
 from functools import lru_cache
+from typing import overload
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.core.config import get_settings
@@ -44,6 +45,12 @@ def tenant_today() -> date:
     return tenant_now().date()
 
 
+@overload
+def tenant_date(moment: datetime | date) -> date: ...
+@overload
+def tenant_date(moment: None) -> None: ...
+@overload
+def tenant_date(moment: datetime | date | None) -> date | None: ...
 def tenant_date(moment: datetime | date | None) -> date | None:
     """The desk's calendar day of ``moment``.
 

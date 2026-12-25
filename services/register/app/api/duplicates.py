@@ -73,7 +73,8 @@ async def _docs(ctx: RequestContext, ids: list[uuid.UUID], *, live: bool = True)
     conds = [Document.tenant_id == ctx.tenant_id, Document.id.in_(ids), Document.deleted_at.is_(None)]
     if live:
         conds.append(Document.status.notin_(DEAD))
-    rows = (await ctx.session.execute(select(Document).options(dedupe._light()).where(*conds))).scalars().all()
+    rows = (await ctx.session.execute(
+        select(Document).options(dedupe._light()).where(*conds))).scalars().all()
     if len(rows) != len(set(ids)):
         raise NotFoundError("Some of these documents are no longer on file — reload and try again.")
     companies = {d.entity_id for d in rows}

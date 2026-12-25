@@ -23,6 +23,7 @@ the blob is cached for a short TTL so a burst of captures doesn't hammer the Reg
 
 from __future__ import annotations
 
+import contextlib
 import threading
 import time
 from typing import Any
@@ -155,12 +156,10 @@ class RegisterStoreLoader:
             # names mandates actually use — structuring needs them in its
             # glossary to repair STT manglings. Best-effort, never fatal.
             fi_names: list[str] = []
-            try:
-                fi_names = [c.get("name") for c in
+            with contextlib.suppress(httpx.HTTPError, RuntimeError):
+                fi_names = [name for c in
                             self._list_all(client, "counterparties")
-                            if c.get("name") and c.get("counterparty_type")]
-            except (httpx.HTTPError, RuntimeError):
-                pass
+                            if (name := c.get("name")) and c.get("counterparty_type")]
             interactions = (self._interactions(client, leads, deals)
                             if with_interactions else [])
 

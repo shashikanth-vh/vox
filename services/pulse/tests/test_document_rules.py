@@ -21,10 +21,17 @@ from app.mail.match import Firm
 from app.mail.privacy import mask
 from app.mail.store import MailStore
 from app.mail.threads import parse_thread, skip_reason
-from tests.test_document_readers import (ACME, D0, DriveGoogle, FakeDrive, FakeIngest, _att_msg,
-                                         _connected_drive, _tree)
-from tests.test_mailbox import (INTERNAL, LABELS, FakeGoogle, FakeRegister, _b64, _connected, _msg,
-                                _thread)
+from tests.test_document_readers import (
+    ACME,
+    D0,
+    DriveGoogle,
+    FakeDrive,
+    FakeIngest,
+    _att_msg,
+    _connected_drive,
+    _tree,
+)
+from tests.test_mailbox import INTERNAL, LABELS, FakeGoogle, FakeRegister, _b64, _connected, _msg, _thread
 
 
 # --------------------------------------------------------------------------- #
@@ -54,7 +61,8 @@ def test_a_thread_of_chasers_says_nothing_new_but_one_real_message_keeps_it():
     chasers = parse_thread(_thread(
         "c", _msg("a", "Madhu <madhu@evamfinance.com>", "ravi@acmesolar.in", D0, "Financials",
                   "Gentle reminder on the above."),
-        _msg("b", "Ravi <ravi@acmesolar.in>", "madhu@evamfinance.com", D0, "Re: Financials", "Noted, thanks.")))
+        _msg("b", "Ravi <ravi@acmesolar.in>", "madhu@evamfinance.com", D0, "Re: Financials",
+             "Noted, thanks.")))
     assert skip_reason(chasers, INTERNAL, LABELS) == "no new information"
     real = parse_thread(_thread(
         "c2", _msg("a", "Madhu <madhu@evamfinance.com>", "ravi@acmesolar.in", D0, "Financials",
@@ -280,7 +288,8 @@ async def test_a_register_laid_out_as_groups_and_containers_is_read_company_by_c
     assert by_name["scan_0001.pdf"]["entity_id"] == "e-sri"
     assert by_name["scan_0001.pdf"]["section"] == "fin"
     assert by_name["scan_0001.pdf"]["meta"]["path"] == (
-        "PRISM REGISTER - KANNAN/01 Customer Groups/Srichakra/Srichakra Polymers/04 Financial Statements & Tax")
+        "PRISM REGISTER - KANNAN/01 Customer Groups/Srichakra/Srichakra Polymers/"
+        "04 Financial Statements & Tax")
     assert by_name["Sanction letter.pdf"]["section"] == "sanc_disb"
     [waiting] = dr.queue("EVAM")
     assert waiting["name"] == "00 Group-Level Documents"
@@ -327,7 +336,8 @@ async def test_drive_connects_first_and_folders_are_chosen_after_several_at_once
     assert "No folder chosen" in idle["note"] and ingest.calls == []
     assert await dr.picker_token("EVAM", "ravi@evamfinance.com") == "acc"
 
-    st = await dr.add_folders("EVAM", "ravi@evamfinance.com", ["ROOT1234567", "SECONDROOT0001", "ROOT1234567"])
+    st = await dr.add_folders("EVAM", "ravi@evamfinance.com",
+                              ["ROOT1234567", "SECONDROOT0001", "ROOT1234567"])
     assert st["added"] == 2 and [r["id"] for r in st["roots"]] == ["ROOT1234567", "SECONDROOT0001"]
     again = await dr.add_folders("EVAM", "ravi@evamfinance.com", ["SECONDROOT0001"])
     assert again["added"] == 0, "a folder already read is passed over, not refused"
@@ -423,7 +433,8 @@ async def test_gmail_slow_down_is_retried_then_becomes_a_pause_not_a_failure(tmp
         calls["n"] += 1
         if calls["n"] <= 2:
             return httpx.Response(403, text='{"error":{"code":403,"message":"Quota exceeded for quota '
-                                           "metric 'Total Query Cost' and limit 'Units per minute per user'\"}}")
+                                           "metric 'Total Query Cost' and limit "
+                                           "'Units per minute per user'\"}}")
         return httpx.Response(200, json={"emailAddress": "madhu@evamfinance.com", "historyId": "9"})
 
     g = GoogleMail("id", "secret", http=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
@@ -583,7 +594,8 @@ async def test_the_standard_layout_files_everything_with_no_queue(tmp_path):
 # Not a customer conversation: kept out of the review queue
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("sender,subject,text,why", [
-    ("Shashi <shashivh@gmail.com>", "(no subject)", "Can we meet on Monday to look at the flat in Whitefield?",
+    ("Shashi <shashivh@gmail.com>", "(no subject)",
+     "Can we meet on Monday to look at the flat in Whitefield?",
      "personal address, no company named"),
     ("Termius <team@termius.com>", "Your Termius Trial Expires Soon",
      "Check this guide on how to avoid disruptions at the trial's end.", "automated sender"),
@@ -612,7 +624,8 @@ async def test_personal_and_service_mail_naming_no_company_stays_out_of_the_queu
 @pytest.mark.asyncio
 async def test_a_promoter_writing_from_gmail_who_names_the_company_is_still_filed(tmp_path):
     raw = _thread("tg", _msg("mg", "Ravi Shah <ravishah1972@gmail.com>", "madhu@evamfinance.com", D0,
-                             "Acme Solar - term loan papers", "Sending the Acme Solar audited accounts tomorrow.",
+                             "Acme Solar - term loan papers",
+                             "Sending the Acme Solar audited accounts tomorrow.",
                              rfc="<promoter@gmail.com>"))
     google = FakeGoogle("madhu@evamfinance.com", {"tg": raw})
     google.added = ["tg"]

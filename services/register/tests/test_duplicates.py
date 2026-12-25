@@ -13,9 +13,9 @@ import base64
 import io
 import json
 import os
-import shutil
 import random
 import re
+import shutil
 import uuid
 import zipfile
 
@@ -92,7 +92,8 @@ def _scan_pdf(seed: int, *, quality: int = 85, pages: int = 3, numbers: int | No
 
     font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 22) \
         if os.path.exists("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf") else ImageFont.load_default()
-    rnd, nrnd = random.Random(seed), random.Random(seed if numbers is None else numbers)
+    # seeded, reproducible page noise for a test fixture — not cryptographic
+    rnd, nrnd = random.Random(seed), random.Random(seed if numbers is None else numbers)  # noqa: S311
     imgs = []
     for _ in range(pages):
         im = Image.new("L", (1200, 1680), 255)
@@ -104,7 +105,8 @@ def _scan_pdf(seed: int, *, quality: int = 85, pages: int = 3, numbers: int | No
             d.rectangle([80, y, 80 + rnd.randrange(150, 400), y + 14], fill=rnd.randrange(0, 90))
             if numbers != 0:
                 d.text((620, y - 8), f"{nrnd.randrange(10_000, 99_999_999):,}", font=font, fill=0)
-                d.text((930, y - 8), f"{nrnd.randrange(10, 99)}-{nrnd.randrange(10, 99)}-2025", font=font, fill=0)
+                d.text((930, y - 8), f"{nrnd.randrange(10, 99)}-{nrnd.randrange(10, 99)}-2025",
+                       font=font, fill=0)
         imgs.append(im.convert("RGB"))
     buf = io.BytesIO()
     imgs[0].save(buf, "PDF", save_all=True, append_images=imgs[1:], quality=quality, resolution=150)
@@ -251,7 +253,8 @@ async def test_clean_up_folds_copies_into_the_best_one_and_a_person_can_put_one_
                            section="bank", slot="soa")
     from_mail = await _legacy(client, eid, _xlsx(DEBT, author="2"), "Debt Profile (2).xlsx",
                               section="From email", slot="x_abc123",
-                              meta={"sources": [{"kind": "email", "account": "ravi", "label": "E-mail: debt"}]})
+                              meta={"sources": [{"kind": "email", "account": "ravi",
+                                                 "label": "E-mail: debt"}]})
     from_drive = await _legacy(client, eid, _xlsx(DEBT, author="3"), "Debt Profile (3).xlsx",
                                section="From Drive", slot="x_def456",
                                meta={"sources": [{"kind": "drive", "label": "Drive: Clients/Dup"}]})
@@ -310,18 +313,22 @@ async def test_scans_are_copies_only_when_their_numbers_match(client: AsyncClien
     eid = await _entity(client)
     pdf = "application/pdf"
     # one statement saved twice (re-compressed for e-mail): pages and numbers match
-    big = await _legacy(client, eid, _scan_pdf(3, quality=95), "UBI Apr-25.pdf", section="bank", slot="x_s1", ctype=pdf)
-    small = await _legacy(client, eid, _scan_pdf(3, quality=60), "UBI Apr-25_compressed.pdf", section="From Drive",
-                          slot="x_s2", ctype=pdf, meta={"sources": [{"kind": "drive", "label": "Drive: x"}]})
+    big = await _legacy(client, eid, _scan_pdf(3, quality=95), "UBI Apr-25.pdf",
+                        section="bank", slot="x_s1", ctype=pdf)
+    small = await _legacy(client, eid, _scan_pdf(3, quality=60), "UBI Apr-25_compressed.pdf",
+                          section="From Drive", slot="x_s2", ctype=pdf,
+                          meta={"sources": [{"kind": "drive", "label": "Drive: x"}]})
     # the next month: same bank, same layout, other figures — a different document
-    may = await _legacy(client, eid, _scan_pdf(3, numbers=77), "UBI May-25.pdf", section="bank", slot="x_s3", ctype=pdf)
+    may = await _legacy(client, eid, _scan_pdf(3, numbers=77), "UBI May-25.pdf",
+                        section="bank", slot="x_s3", ctype=pdf)
     # two people's ITR-Vs: one form with a big emblem, other figures — different documents
     r1 = await _legacy(client, eid, _scan_pdf(5, pages=1, logo=True), "ITRV Reeta AY 24-25.pdf",
                        section="prom", slot="x_r1", ctype=pdf)
     r2 = await _legacy(client, eid, _scan_pdf(5, pages=1, numbers=55, logo=True), "Sandeep ITRV AY 24-25.pdf",
                        section="prom", slot="x_r2", ctype=pdf)
     # the same name, pages alike, nothing readable on them: a person is asked
-    q1 = await _legacy(client, eid, _scan_pdf(9, pages=2, numbers=0), "Site plan.pdf", section="proj", slot="x_q1", ctype=pdf)
+    q1 = await _legacy(client, eid, _scan_pdf(9, pages=2, numbers=0), "Site plan.pdf",
+                       section="proj", slot="x_q1", ctype=pdf)
     q2 = await _legacy(client, eid, _scan_pdf(9, pages=2, numbers=0, quality=50), "Site plan (2).pdf",
                        section="proj", slot="x_q2", ctype=pdf)
     r = await client.post("/v1/documents/duplicates/check", params={"entity_id": eid}, headers=ADMIN)
@@ -332,7 +339,8 @@ async def test_scans_are_copies_only_when_their_numbers_match(client: AsyncClien
     assert all(docs[i]["status"] == "On File" for i in (may, r1, r2, q1, q2))
 
     check = (await client.get(f"/v1/documents/duplicates/company/{eid}", headers=ADMIN)).json()["check"]
-    assert [{d["id"] for d in g["documents"]} for g in check] == [{q1, q2}], "only the unreadable same-name pair"
+    assert [{d["id"] for d in g["documents"]} for g in check] == [{q1, q2}], \
+        "only the unreadable same-name pair"
     r = await client.post("/v1/documents/duplicates/keep", headers=ADMIN, json={"keep": q1, "remove": [q2]})
     assert r.status_code == 200, r.text
     after = (await client.get(f"/v1/documents/duplicates/company/{eid}", headers=ADMIN)).json()
@@ -381,8 +389,8 @@ async def test_a_file_whose_content_differs_is_never_a_duplicate(client: AsyncCl
                       section="bank", slot="x_v1")
     b = await _legacy(client, eid, _xlsx([*LONG[:-1], ["Bank 19", "CC", 99]], saved="2026-03-20T09:00:00"),
                       "Pending Data (2).xlsx", section="bank", slot="x_v2")
-    c = await _legacy(client, eid, _xlsx(LONG, saved="2026-04-01T09:00:00", author="z"), "Pending Data (3).xlsx",
-                      section="From email", slot="x_v3")
+    c = await _legacy(client, eid, _xlsx(LONG, saved="2026-04-01T09:00:00", author="z"),
+                      "Pending Data (3).xlsx", section="From email", slot="x_v3")
     r = (await client.post("/v1/documents/duplicates/check", params={"entity_id": eid}, headers=ADMIN)).json()
     assert r["folded"] == 1, "only (3), which says exactly what the first says"
     docs = await _docs(client, eid)
@@ -398,14 +406,16 @@ async def test_a_file_that_stops_the_reader_is_tried_three_times_then_left(clien
 
     eid = await _entity(client)
     did = await _legacy(client, eid, _xlsx(DEBT), "Hard.xlsx", section="bank", slot="x_h1")
-    tid = (await db_session.execute(text("SELECT tenant_id FROM entities WHERE id = :e"), {"e": eid})).scalar()
+    tid = (await db_session.execute(text("SELECT tenant_id FROM entities WHERE id = :e"),
+                                    {"e": eid})).scalar()
     await db_session.execute(text("SELECT set_config('app.current_tenant', :t, true)"), {"t": str(tid)})
     for _ in range(3):
         ids = await dedupe.claim(db_session, tid, 500)
         assert uuid.UUID(did) in ids
         # the reader "stopped": the claim is never finished; make it look old
         await db_session.execute(text(
-            "UPDATE documents SET meta = meta || jsonb_build_object('fp_claim', '2000-01-01T00:00:00+00:00') WHERE id = :i"),
+            "UPDATE documents SET meta = meta || "
+            "jsonb_build_object('fp_claim', '2000-01-01T00:00:00+00:00') WHERE id = :i"),
             {"i": did})
     ids = await dedupe.claim(db_session, tid, 500)
     assert uuid.UUID(did) not in ids
@@ -414,7 +424,8 @@ async def test_a_file_that_stops_the_reader_is_tried_three_times_then_left(clien
     await db_session.rollback()
 
 
-async def test_0038_puts_back_what_prism_folded_as_the_same_scan_or_an_older_version(client: AsyncClient, db_session):
+async def test_0038_puts_back_what_prism_folded_as_the_same_scan_or_an_older_version(
+        client: AsyncClient, db_session):
     import subprocess
 
     from sqlalchemy import text
@@ -422,7 +433,8 @@ async def test_0038_puts_back_what_prism_folded_as_the_same_scan_or_an_older_ver
     eid = await _entity(client)
     keep = await _legacy(client, eid, _xlsx(DEBT), "A.xlsx", section="bank", slot="x_m0")
     ids = {}
-    for how, by in (("same scan", "PRISM"), ("older version", "PRISM"), ("content", "PRISM"), ("same scan", "ravi")):
+    for how, by in (("same scan", "PRISM"), ("older version", "PRISM"), ("content", "PRISM"),
+                    ("same scan", "ravi")):
         ids[(how, by)] = await _legacy(client, eid, _xlsx([[how, by, 1]]), f"{how} {by}.xlsx", section="bank",
                                        slot=f"x_m{len(ids) + 1}")
         await db_session.execute(text(

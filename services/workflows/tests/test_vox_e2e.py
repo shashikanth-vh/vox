@@ -31,6 +31,20 @@ REGISTER_DIR = os.path.join(REPO, "services", "register")
 REGISTER_PORT = 8106
 
 
+
+_ADMIN = {"X-User-Email": "admin@evamfinance.com", "X-User-Roles": "Admin"}
+
+
+async def _person(reg: httpx.AsyncClient, name: str) -> dict:
+    """A person on the People roster: a conversion's RM and analyst must be one."""
+    tag = uuid.uuid4().hex[:6]
+    r = await reg.post("/v1/people", headers=_ADMIN, json={
+        "name": f"{name} {tag}", "full_name": f"{name} {tag}", "role": "BDRM",
+        "email": f"{name.lower()}.{tag}@evamfinance.com"})
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
 # --------------------------------------------------------------------------- #
 # Fixtures: a real Register + a Temporal test environment + our worker + the API
 # --------------------------------------------------------------------------- #
@@ -110,7 +124,8 @@ async def stack(register_server, monkeypatch):
             activities=[
                 activities.write_interaction, activities.fetch_dossier,
                 activities.resolve_entity, activities.create_entity,
-                activities.find_active_lead, activities.create_lead,
+                activities.find_active_lead, activities.find_active_leads,
+                activities.resolve_entity_candidates, activities.create_lead,
                 activities.update_lead_touch, activities.log_touchpoint,
                 activities.assign_lead_owner,
                 activities.get_lead, activities.verify_decision,
@@ -118,10 +133,16 @@ async def stack(register_server, monkeypatch):
                 activities.create_deal, activities.create_line,
                 activities.mark_lead_converted, activities.mark_lead_note,
                 activities.soft_delete_row,
+                activities.emit_operational_event,
             ],
         ):
             api = create_app()
             api.state.temporal = env.client  # inject; skip the lifespan connect
+            # What the skipped lifespan would have set: no token verifier (the tests sign
+            # in with identity headers) and the orchestrator's own HTTP client.
+            api.state.oidc = None
+            api.state.http = httpx.AsyncClient(timeout=10.0)
+            api.state.docrag_http = None
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=api), base_url="http://orch",
             ) as orch, httpx.AsyncClient(
@@ -129,6 +150,7 @@ async def stack(register_server, monkeypatch):
                 headers={"X-API-Key": "test-key", "X-Tenant": "EVAM"},
             ) as reg:
                 yield orch, reg, env.client
+            await api.state.http.aclose()
     get_settings.cache_clear()
 
 
@@ -230,12 +252,15 @@ async def test_lead_conversion_signal_approval(stack):
         "code": f"CONV-{uuid.uuid4().hex[:6]}",
         "legal_name": f"Conversion Co {uuid.uuid4().hex[:6]} Pvt Ltd"})).json()
     lead = (await reg.post("/v1/leads", json={
-        "company": "Conversion Co", "entity_id": ent["id"], "status": "Active"})).json()
+        "company": "Conversion Co", "entity_id": ent["id"], "status": "Active",
+        # Only a Hot lead converts: the Register's own qualification gate.
+        "temperature": "Hot"})).json()
+    rm, analyst = await _person(reg, "Chetan"), await _person(reg, "Archana")
 
     started = await orch.post("/v1/workflows/lead-conversions", json={
         "lead_id": lead["id"], "requested_by": "chetan@evamfinance.com",
         "is_lending": True, "product_type": "Term Loan", "amount_cr": 25,
-        "rm": "Chetan", "analyst": "Archana"})
+        "rm": rm["name"], "analyst": analyst["name"]})
     assert started.status_code == 202, started.text
     wf_id = started.json()["workflow_id"]
 
@@ -285,15 +310,21 @@ async def test_refused_apply_fails_the_run_instead_of_hanging(stack):
         "code": f"RFS-{uuid.uuid4().hex[:6]}",
         "legal_name": f"Refused Co {uuid.uuid4().hex[:6]} Pvt Ltd"})).json()
     lead = (await reg.post("/v1/leads", json={
-        "company": "Refused Co", "entity_id": ent["id"], "status": "Active"})).json()
+        "company": "Refused Co", "entity_id": ent["id"], "status": "Active",
+        # Hot, so the run is refused for the departed RM and not the Hot gate.
+        "temperature": "Hot"})).json()
 
+    # The RM is on the roster when the push starts (the orchestrator checks that up
+    # front), then leaves it before the approval: the Register refuses the APPLY.
+    rm = await _person(reg, "Leaver")
     started = await orch.post("/v1/workflows/lead-conversions", json={
         "lead_id": lead["id"], "requested_by": "chetan@evamfinance.com",
         "is_lending": True, "product_type": "Term Loan", "amount_cr": 25,
-        # Not a person on record — the Register refuses this conversion with a 422.
-        "rm": f"Nobody {uuid.uuid4().hex[:6]}"})
+        "rm": rm["name"]})
     assert started.status_code == 202, started.text
     wf_id = started.json()["workflow_id"]
+    gone = await reg.delete(f"/v1/people/{rm['id']}", headers=_ADMIN)
+    assert gone.status_code in (200, 204), gone.text
 
     approved = await orch.post(f"/v1/workflows/{wf_id}/approve",
                                json={"by": "credit.head@evamfinance.com", "note": "ok"})
@@ -307,5 +338,7 @@ async def test_refused_apply_fails_the_run_instead_of_hanging(stack):
             break
     assert final and final["status"] == "FAILED", final
     assert final.get("failure"), "a dead run must carry the reason it died"
+    # The reason is the departed RM, not some other refusal (e.g. the Hot gate).
+    assert "not a person on record" in final["failure"], final
     # And nothing partial was left behind: the lead is still open, not half-converted.
     assert (await reg.get(f"/v1/leads/{lead['id']}")).json()["status"] == "Active"

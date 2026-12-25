@@ -296,7 +296,7 @@ class VocxApp:
         base = os.path.join(self.config.get("google", {}).get(
             "tokens_dir", "vocx_tokens"), "vox_quick")
         os.makedirs(base, exist_ok=True)
-        return os.path.join(base, hashlib.sha1(ref.encode()).hexdigest())
+        return os.path.join(base, hashlib.sha1(ref.encode(), usedforsecurity=False).hexdigest())
 
     def _mark_quick(self, ref: str) -> None:
         """Remember the recorder chose the quick-transcript lane for this audio —
@@ -786,8 +786,8 @@ class VocxApp:
                                      or 16000)
                 except ValueError:
                     out_budget = 16000
-                kwargs: dict = dict(model=model, max_tokens=out_budget, system=system,
-                                    messages=[{"role": "user", "content": user}])
+                kwargs: dict = {"model": model, "max_tokens": out_budget, "system": system,
+                                  "messages": [{"role": "user", "content": user}]}
 
                 def _create(**extra):
                     try:

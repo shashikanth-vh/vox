@@ -190,7 +190,6 @@ def test_the_intake_door_is_reachable_without_a_bearer():
     """The website / WhatsApp door is a signed machine delivery (the Register checks
     the HMAC); the gateway must not demand a user bearer for it."""
     from app.config import get_settings as _gs
-
     from app.main import _is_exempt
 
     s = _gs()

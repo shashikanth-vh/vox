@@ -219,6 +219,26 @@ function docragHeaders(): Record<string, string> {
     ...authHeaders() };
 }
 
+export interface IrgChange { what: string; pillar: string; pillar_name: string;
+  material: boolean; why: string; kind: string }
+export interface IrgExpected { what: string; pillar: string; pillar_name: string; why: string }
+export interface IrgVersionSummary { id: string; version_no: number; rating: string | null;
+  score: number | null; confidence_pct: number | null; created_at: string;
+  created_by: string | null }
+/** Since the last IRG: what changed, which changes can move the grade, what is due. */
+export interface IrgChanges {
+  company: string;
+  last: IrgVersionSummary | null;
+  age_days: number | null;
+  changes: IrgChange[];
+  material: number;
+  regrade_due: boolean;
+  why_due: string;
+  expected: IrgExpected[];
+  not_read: string[];
+  history: IrgVersionSummary[];
+}
+
 export const panoramaService = {
   get(q: { entityId?: string | null; company?: string }): Promise<Panorama> {
     const params: Record<string, string> = {};
@@ -243,6 +263,19 @@ export const panoramaService = {
         { company, ...(entityId ? { entity_id: entityId } : {}) });
     } catch (e: any) {
       if (e?.response?.status === 404) return null;
+      throw e;
+    }
+  },
+
+  /** The living IRG: the last kept grade and what has changed since, in seconds and
+   *  with no model call. Null when the company has no client master record (no
+   *  history is kept for it). A regrade is still started only by a person. */
+  async irgChanges(entityId: string | null, company: string): Promise<IrgChanges | null> {
+    try {
+      return await orchestrator.get<IrgChanges>('/v1/panorama/risk-grade/changes',
+        { company, ...(entityId ? { entity_id: entityId } : {}) }, { timeoutMs: 120_000 });
+    } catch (e: any) {
+      if (e?.response?.status === 409) return null;
       throw e;
     }
   },

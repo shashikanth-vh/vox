@@ -39,12 +39,15 @@ from __future__ import annotations
 import asyncio
 import re
 import urllib.parse
-import xml.etree.ElementTree as ET  # noqa: S405 - parsing responses from named sources
 from datetime import datetime, timedelta
 from html.parser import HTMLParser
 from typing import Any
 
 import httpx
+
+# Fetched XML is parsed with defusedxml: entity expansion and external references
+# in a feed are refused instead of expanded.
+from defusedxml.ElementTree import fromstring as parse_xml
 from evam_backend_core.logging import get_logger
 
 from app.news.evidence import read_evidence
@@ -119,7 +122,7 @@ def parse_sebi(xml_text: str) -> list[dict[str, Any]]:
     """The enforcement items of SEBI's feed, as records. Circulars and press releases
     are dropped: they name no firm, and a match on one would be a coincidence."""
     out: list[dict[str, Any]] = []
-    for item in ET.fromstring(xml_text).iter("item"):  # noqa: S314 - SEBI's own feed
+    for item in parse_xml(xml_text).iter("item"):
         title = re.sub(r"\s+", " ", item.findtext("title") or "").strip()
         link = (item.findtext("link") or "").strip()
         if not title or "/enforcement/" not in link:

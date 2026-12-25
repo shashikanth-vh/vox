@@ -13,6 +13,7 @@ Lifecycle: POST the file -> poll /status until terminal -> GET /results.
 
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -231,3 +232,69 @@ def _blocks_markdown(blocks: list[dict]) -> str:
         tag = str(block.get("layout_tag") or "").lower()
         parts.append(f"## {text}" if tag in _HEADING_TAGS else text)
     return "\n\n".join(parts)
+
+
+@dataclass
+class SarvamExtractResult:
+    """Doc AI Extract: the fields in the schema's shape, each with Sarvam's confidence."""
+
+    fields: dict
+    # field -> {"confidence": 0..1, "pages": [page numbers it was read from]}
+    annotations: dict
+    status: str
+    job_id: str
+    pages: int = 0
+    seconds: float = 0.0
+
+
+def extract_fields(file_path: str, schema: dict, mode: str = "basic",
+                   language: str = "en-IN", poll_interval: float = 2.0) -> SarvamExtractResult:
+    """Named fields (a PAN, a date of birth) with a confidence for each — what OCR text
+    cannot give: Parse returns no confidence. A field the document does not carry comes
+    back null with confidence 0. Raises SarvamError like ``digitise_document``."""
+    settings = get_settings()
+    if not settings.sarvam_configured():
+        raise SarvamError("DOCRAG_SARVAM_API_KEY is not set.")
+    base = settings.sarvam_base_url.rstrip("/")
+    started = time.monotonic()
+    try:
+        with open(file_path, "rb") as fh:
+            resp = requests.post(
+                f"{base}{settings.sarvam_docai_extract_path}", headers=_headers(),
+                files={"file": fh},
+                # The schema goes as a JSON string, not as form fields.
+                data={"schema": json.dumps(schema), "mode": mode, "language": language},
+                timeout=settings.sarvam_timeout_seconds)
+    except requests.RequestException as exc:
+        raise SarvamError(f"Sarvam Doc AI extract submit failed: {exc}") from exc
+    if resp.status_code >= 400:
+        raise SarvamError(_explain_http_error(resp))
+    job_id = _json(resp).get("job_id") or ""
+    if not job_id:
+        raise SarvamError(f"Sarvam Doc AI extract returned no job_id: {resp.text[:300]}")
+    status, usage = _poll_until_terminal(base, job_id, poll_interval,
+                                         settings.sarvam_docai_max_wait_seconds)
+    if status in ("failed", "rejected"):
+        raise SarvamError(f"Sarvam Doc AI extract job {job_id} ended as '{status}'")
+    try:
+        got = requests.get(f"{base}{settings.sarvam_docai_job_path}/{job_id}/results",
+                           headers=_headers(), timeout=120)
+    except requests.RequestException as exc:
+        raise SarvamError(f"Sarvam Doc AI extract results fetch failed: {exc}") from exc
+    if got.status_code >= 400:
+        raise SarvamError(_explain_http_error(got))
+    data = _json(got)
+    notes = {}
+    for name, note in (data.get("annotations") or {}).items():
+        note = note if isinstance(note, dict) else {}
+        notes[name] = {"confidence": float(note.get("confidence") or 0.0),
+                       "pages": sorted({int(s.get("page_num") or 0)
+                                        for s in note.get("sources") or [] if isinstance(s, dict)})}
+    seconds = time.monotonic() - started
+    pages = int(_usage(data.get("usage") or usage).get("pages_succeeded") or 0)
+    log.info("sarvam_extract job=%s status=%s mode=%s pages=%d fields=%d seconds=%.1f",
+             job_id, status, mode, pages, len(notes), seconds,
+             extra={"event": "sarvam_extract", "job_id": job_id, "status": status,
+                    "mode": mode, "pages": pages, "seconds": round(seconds, 2)})
+    return SarvamExtractResult(fields=data.get("result") or {}, annotations=notes,
+                               status=status, job_id=job_id, pages=pages, seconds=seconds)
