@@ -84,6 +84,9 @@ def test_a_first_page_says_what_the_file_is(page, want):
     # a letterhead and an address are not what the page is about
     "Thiyagasanapalli Panchayat School Giri\nShoolagiri Post,\nTamil Nadu Border\n"
     "Kind Attention Mrs. NAMRATA TALWAR",
+    # capitals in a letterhead are a place, not a title; and a title cut off at the line's end
+    "YES BANK LIMITED\nTHIYAGARA SANAPALLI PANCHAYAT\nSHOOLAGIRI\nWe refer to the discussions we had",
+    "OFFER FOR THE SUPPLY OF\none slitting line suitable for coils of 500 mm width as per the details below",
     # a letter that MENTIONS a sanction letter, a consent form that LISTS identity papers
     "Inframat Alloys Private Limited\nTo The Manager, IndusInd Bank\n"
     "We request renewal of the limits as per your sanction letter dated 12.03.2025 and "
@@ -138,6 +141,65 @@ async def test_a_nameless_file_is_named_as_it_is_filed_and_the_name_can_be_put_b
                               headers=ADMIN)).status_code == 404
     r = await client.post("/v1/documents/duplicates/check", params={"entity_id": eid}, headers=ADMIN)
     assert (await _docs(client, eid))[a["document"]["id"]]["original_filename"] == "document (8).pdf"
+
+
+def _pdf_drawn(content: str) -> bytes:
+    """A one-page PDF whose text is drawn exactly as ``content`` says (order and position)."""
+    objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R "
+            "/Resources << /Font << /F1 5 0 R >> >> >>",
+            f"<< /Length {len(content)} >>\nstream\n{content}\nendstream",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    out, offsets = b"%PDF-1.4\n", []
+    for i, o in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n{o}\nendobj\n".encode()
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode()
+    for off in offsets:
+        out += f"{off:010d} 00000 n \n".encode()
+    return out + f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+
+
+def test_a_heading_stored_after_the_table_is_still_read_first():
+    """Staging, 26 Dec 2026: "document (10).pdf" kept its name. Its balance sheet stores the
+    table first and the heading last; read in the file's order the page starts with rows."""
+    rows = ["PARTICULARS NOTE NO. CURRENT YEAR PREVIOUS YEAR", "I. EQUITY AND LIABILITIES",
+            "[A] Equity Share Capital 1 100 100", "[B] Other Equity 2 17105 -270",
+            "i] Long Term Borrowings 3 216255 128636", "Total Non Current Liabilities 216255 128636",
+            "i] Short Term Borrowings 4 140169 0", "[B] Other Current Liabilites 6 6613 91",
+            "Total Current Liabilities 160227 9388", "Total Equity and Liabilities 393686 137854",
+            "[A] Property, Plant and Equipment 8 185104 94941", "[B] Intangible Assets 9 0 7531",
+            "ii] Long Term Loan and advances 11 460 440", "Total Non Current Assets 196125 102912",
+            "[A] Inventories 12 53604 0", "i] Trade Receivable 13 33993 0",
+            "Total Current Assets 197562 34943",
+            "Total Assets 393686 137854"]
+    table = "BT /F1 9 Tf 40 720 Td 12 TL " + " ".join(f"({r}) Tj T*" for r in rows) + " ET"
+    heading = ("BT /F1 11 Tf 180 800 Td (INFRAMAT INDUSTRIES PRIVATE LIMITED) Tj ET "
+               "BT /F1 11 Tf 180 780 Td (BALANCE SHEET AS ON MARCH 31, 2023) Tj ET")
+    pdf = _pdf_drawn(table + " " + heading)
+    a = fingerprint.analyse(pdf, "document (10).pdf", nameless=True)
+    # the page as it looks, not as it is stored
+    assert a["head"].splitlines()[0] == "INFRAMAT INDUSTRIES PRIVATE LIMITED"
+    want = "Balance Sheet - Inframat Industries Private Limited - FY 2022-23"
+    assert naming.suggest(a["head"], CO)["name"] == want
+    # the content fingerprint is taken from the text as before
+    assert a["content_key"], "a text PDF: still identified by what it says"
+
+
+async def test_a_file_tried_under_older_rules_is_tried_once_more(client: AsyncClient):
+    eid = await _entity(client)
+    old = await _legacy(client, eid, _text_pdf(BS), "document (4).pdf", section="fin", slot="x_o1",
+                        ctype="application/pdf", meta={"fp_v": fingerprint.FINGERPRINT_VERSION, "name_v": 1})
+    kept = await _legacy(client, eid, _text_pdf([*BS, "one more line of notes"]), "document (6).pdf",
+                         section="fin", slot="x_o2", ctype="application/pdf",
+                         meta={"fp_v": fingerprint.FINGERPRINT_VERSION, "name_v": 1, "name_kept": True})
+    r = await client.post("/v1/documents/duplicates/check", params={"entity_id": eid}, headers=ADMIN)
+    assert r.json()["read"] == 2 and r.json()["still_reading"] == 0
+    docs = await _docs(client, eid)
+    assert docs[old]["original_filename"].startswith("Balance Sheet - Inframat Industries Private Limited")
+    assert docs[kept]["original_filename"] == "document (6).pdf", "a person put this name back: it stays"
+    assert docs[kept]["meta"]["name_v"] == naming.NAME_VERSION
 
 
 async def test_a_real_name_and_an_unreadable_page_are_left_alone(client: AsyncClient):

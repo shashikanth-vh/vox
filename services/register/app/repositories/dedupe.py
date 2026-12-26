@@ -93,7 +93,8 @@ def _pending() -> Any:
     from sqlalchemy import and_, func
 
     v = fingerprint.FINGERPRINT_VERSION
-    unnamed = and_(~Document.meta.has_key("name_v"),
+    unnamed = and_(or_(~Document.meta.has_key("name_v"),
+                       Document.meta["name_v"].as_integer() < naming.NAME_VERSION),
                    naming.nameless_sql(func.coalesce(Document.original_filename, Document.title, "")))
     return or_(Document.meta.is_(None), ~Document.meta.has_key("fp_v"),
                Document.meta["fp_v"].as_integer() < v, unnamed)

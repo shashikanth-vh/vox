@@ -579,6 +579,9 @@ Worksheet.xlsx": a file whose name is only generic words, numbers and dates is n
 its **first page** — the text, or OCR for a scan or a photo. A month alone is a name
 ("April-25.pdf" among bank statements) and is left as it is.
 
+A PDF's first page is read in the order it looks, by position — many store the heading
+after the table (release 413).
+
 The name is *what it is - whose - when*:
 
 - **What**: about seventy kinds of paper are known by their own heading words (ITR-V,

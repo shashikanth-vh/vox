@@ -35,7 +35,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-NAME_VERSION = 1
+NAME_VERSION = 2                    # 2: a PDF page is read in the order it LOOKS (heading first)
 MAX_NAME = 110                      # characters, without the extension
 HEAD_CHARS = 3000                   # of the first page that are read
 TOP = 700                           # "near the top": where a heading is
@@ -170,7 +170,9 @@ KINDS = [
     _k("Provisional Financial Statements",
        r"provisional (balance sheet|financials?|financial statements?|profit)", "top", "party fy"),
     _k("Balance Sheet", r"balance sheet as (at|on)|\bbalance sheet\b", "top", "party fy"),
-    _k("Balance Sheet", r"equity and liabilities.{0,200}share ?holders?'? ?funds?", "block", "party fy"),
+    _k("Balance Sheet", r"equity and liabilities.{0,200}"
+                        r"(share ?holders?'? ?funds?|equity share capital|share capital)",
+       "block", "party fy"),
     _k("Profit & Loss Statement", r"(statement of )?profit (and|&) loss|trading (and|&) profit",
        "top", "party fy"),
     _k("Profit & Loss Statement", r"revenue from operations.{0,300}\btotal (income|revenue|expenses)\b",
@@ -472,6 +474,17 @@ _ADDRESS_RX = re.compile(
 _TABLE_RX = re.compile(
     r"\b(particulars?|note no|amount|amt|s\.? ?no|sr\.? ?no|date|narration|current year|previous year|"
     r"debit|credit|balance|qty|quantity|rate|total|description|remarks)\b", re.I)
+# An ALL-CAPITALS line is a title only when it names a kind of paper: a village or a
+# panchayat in a letterhead is in capitals too.
+_PAPER_WORD_RX = re.compile(
+    r"\b(reports?|statements?|certificates?|letters?|agreements?|deeds?|profiles?|lists?|schedules?|details|"
+    r"summary|notes?|memo(randum)?|proposals?|offers?|quotations?|invoices?|orders?|receipts?|applications?|"
+    r"forms?|declarations?|undertakings?|resolutions?|minutes|notices?|polic(y|ies)|licen[cs]es?|registers?|"
+    r"returns?|computation|projections?|estimates?|valuation|brochure|presentation|plans?|budgets?|analysis|"
+    r"age?ing|data|sheets?|accounts?|confirmations?|consents?|authori[sz]ations?|mandates?|sanctions?|terms|"
+    r"annexures?|workings?|calculations?|reconciliations?|ledgers?|queries|clarifications?|replies|responses?)\b",
+    re.I)
+_DANGLING_RX = re.compile(r"\b(of|for|the|and|to|in|on|with|by|at|from|as|a|an|&)$", re.I)
 _SUBJECT_RX = re.compile(r"^\s*(?:sub(?:ject)?|reg(?:arding)?|re)\s*[:.\-]+\s*(.{8,120})$", re.I | re.M)
 
 
@@ -503,8 +516,13 @@ def heading(head: str, companies: list[str]) -> str | None:
         if len(_TABLE_RX.findall(line)) >= 2:
             continue                                   # a table's header row
         caps = sum(1 for t in tokens if t[:1].isupper())
-        if caps / len(tokens) < 0.6 and not (m and i == 0):
+        subject = bool(m) and i == 0
+        if caps / len(tokens) < 0.6 and not subject:
             continue                                   # a sentence, not a title (a subject line may be one)
+        if _DANGLING_RX.search(line):
+            continue                                   # cut off at the line's end ("OFFER FOR THE SUPPLY OF")
+        if not subject and not _PAPER_WORD_RX.search(line):
+            continue                                   # capitals, but a place or a name — not a kind of paper
         # OCR noise reads as "words" with no vowels or one letter repeated
         if (sum(1 for w in words if re.search(r"[aeiouAEIOU]", w) and len(set(w.lower())) > 1)
                 / len(words) < 0.8):
@@ -596,7 +614,11 @@ def unique(name: str, ext: str, taken: set[str]) -> str:
 # --------------------------------------------------------------------------- applying it
 def owed(filename: str | None, meta: dict[str, Any] | None) -> bool:
     """A nameless file PRISM has not tried to name yet."""
-    return "name_v" not in (meta or {}) and says_nothing(filename)
+    try:
+        tried = int((meta or {}).get("name_v") or 0)
+    except (TypeError, ValueError):
+        tried = 0
+    return tried < NAME_VERSION and says_nothing(filename)
 
 
 async def apply(session: Any, tenant_id: Any, d: Any, head: str | None, meta: dict[str, Any], *,

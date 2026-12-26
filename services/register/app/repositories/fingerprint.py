@@ -182,6 +182,20 @@ def _pdf_text(reader: Any) -> str:
     return "\n".join(parts)
 
 
+def _pdf_head(reader: Any, raw: str) -> str:
+    """The first page's words in the order they LOOK. A PDF stores its text in the order
+    it was drawn, and many store the heading last ("BALANCE SHEET AS ON MARCH 31, 2023"
+    after the whole table), so the page read in file order starts with table rows and
+    cannot be named. Laid out by position, the heading is where a reader sees it. Falls
+    back to the file's own order when a page cannot be laid out."""
+    try:
+        laid = reader.pages[0].extract_text(extraction_mode="layout") or ""
+        laid = "\n".join(" ".join(ln.split()) for ln in laid.splitlines() if ln.strip())
+    except Exception:  # noqa: BLE001 - an odd page: the file's own order will do
+        laid = ""
+    return (laid if _enough(laid, MIN_TEXT) else raw.lstrip())[:HEAD_CHARS]
+
+
 def _enough(text: str, least: int = MIN_TEXT) -> bool:
     return sum(ch.isalnum() for ch in text) >= least
 
@@ -473,7 +487,7 @@ def analyse(data: bytes, filename: str | None, *, nameless: bool = False) -> dic
             if _enough(text, MIN_PDF_TEXT):
                 out["content_key"] = _key(fam, text)
                 out["sig"] = _sketch(_shingles(text))
-                out["head"] = raw.lstrip()[:HEAD_CHARS]
+                out["head"] = _pdf_head(reader, raw)
             elif doc is not None:
                 pages: list[str] = []
                 out["scan"] = _scan_print(doc, texts=pages)

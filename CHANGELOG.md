@@ -61,6 +61,18 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **Documents: a PDF whose heading is stored after its table is now named (release 413).**
+  "document (10).pdf" on staging kept its name although its first page is plainly a
+  balance sheet. The file stores the table first and the heading ("BALANCE SHEET AS ON
+  MARCH 31, 2023") last, and the page was read in the file's order, so it began with table
+  rows. The first page is now read in the order it LOOKS (by position), so the heading is
+  where a reader sees it; that file becomes "Balance Sheet - Inframat Industries Private
+  Limited - FY 2022-23.pdf". A balance sheet with no heading at all is recognised by its
+  first rows ("Equity and liabilities … Equity share capital"). An all-capitals line is
+  taken as a title only when it names a kind of paper (a village or panchayat in a
+  letterhead is not), and never when it is cut off at the line's end. Files that kept a
+  generic name under the earlier rules are tried once more by the background pass; a name
+  a person put back stays. No operator step.
 - **Register: a disbursed lending line that ended at 'CP/CS Completed' no longer blocks
   deal closure.** The lifecycle ends a line there once the money has moved and the last
   condition subsequent settles, but `GET /v1/deals/{id}/open-items` (and the close it
