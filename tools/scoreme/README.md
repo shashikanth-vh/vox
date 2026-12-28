@@ -69,6 +69,18 @@ python3 scoreme_webhook_receiver.py --port 8089 --dir webhooks/     # expose beh
 - The presigned `s3filedownload` links accept the client headers and return `application/octet-stream`; the specification's sample files (PDF 306 KB, Excel 164 KB, JSON 102 KB for Zenith Drugs Limited) download directly.
 - `/mca/external/companyReportRequest` exists (HTTP 406 for every shape tried so far); the four guessed creation endpoints return 404.
 
+## What the report contains (from the sandbox sample, Zenith Drugs Limited)
+
+JSON `companyInformationReport` with 26 blocks: snapshot (overview, NIC activity, HSN products), summaryOfCharges,
+detailsOfCharges (rate, tenor, facility, property), sameAddress, detailsOfInstruments, balanceSheet and
+profitAndLossStatement (3 years, standalone + consolidated, INR lakhs as strings), ratioAnalysis (34 ratios in 6 groups),
+NBFC variants, legalSummary (counts by forum, year, status, severity), shareholdingPattern (equity and preference),
+directorDetails (signatories, remuneration, changes), otherDrectorships, auditorDetails, auditorReport (26 CARO categories),
+detailsOfPenaltiesImposed, creditRatingsDetails, relatedCompanies (with MCA flags), relatedDirectors (disqualification flags),
+relatedPartyTransaction, otherRelatedTransaction, appendix1 (remuneration by year), appendix3 (satisfied charges).
+Excel mirrors these in 28 sheets; the PDF is the same content formatted (67 pages). Not included: cash flow, GST, EPFO,
+MSME, case-level litigation. Note: the PDF's charges statistics page did not reconcile with the JSON tables in the sample.
+
 ## Open points with ScoreMe
 
 1. The endpoint that creates a reference id for a CIN (not in the document).
