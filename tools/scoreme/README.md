@@ -26,6 +26,7 @@ python3 scoreme_mca_intel.py U28993MH1932PLC001828 -o out/godrej.json -v        
 python3 scoreme_mca_intel.py "GODREJ AND BOYCE" --raw -o out/godrej.json                 # by name, also the raw MCA documents zip
 python3 scoreme_mca_intel.py U28993MH1932PLC001828 --wait-mode async -o out/godrej.json  # exit 3 while generating; re-run to resume
 python3 scoreme_mca_intel.py --reference-id f4b5eb... -o out/x.json                      # fetch a report you already have an id for
+python3 scoreme_mca_intel.py --download-url "https://quality-da.scoreme.in/mca/external/s3filedownload?file=<ref>/<name>.xlsx" -o out/x.json   # fetch presigned links directly
 ```
 
 Outputs next to the JSON: `<stem>_files/<CIN>_MCA_Report.pdf|.xlsx|.json` (and `_MCA_raw.zip` with `--raw`),
@@ -60,6 +61,13 @@ python3 scoreme_webhook_receiver.py --port 8089 --dir webhooks/     # expose beh
 
 `SRC001` success · `RNP020` in process · `ELT160` taking longer · `EUP007` no record / unable to process ·
 `ENR029` no record · `EIC028` wrong credentials · `EPI022` payload incorrect · `EBF017` blank input · HTTP `412` headers rejected.
+
+## Verified on the sandbox (28 Dec 2026)
+
+- `companySearch` by CIN returns `{cinLlpin, companyName, lastViewed}` with `SRC001`.
+- `getcompanyreport` serves only reports created under your own account: the specification's sample reference id answers `ENR029`.
+- The presigned `s3filedownload` links accept the client headers and return `application/octet-stream`; the specification's sample files (PDF 306 KB, Excel 164 KB, JSON 102 KB for Zenith Drugs Limited) download directly.
+- `/mca/external/companyReportRequest` exists (HTTP 406 for every shape tried so far); the four guessed creation endpoints return 404.
 
 ## Open points with ScoreMe
 

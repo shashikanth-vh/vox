@@ -335,6 +335,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--formats", default="pdf,xlsx,json", help="Which report files to download (default pdf,xlsx,json)")
     p.add_argument("--raw", action="store_true", help="Also fetch the raw MCA documents zip (getrawdata)")
     p.add_argument("--search-only", action="store_true", help="Only run companySearch and stop")
+    p.add_argument("--download-url", action="append", metavar="URL", help="Fetch this presigned s3filedownload link with the client headers (repeatable); no search or report call")
     p.add_argument("-o", "--output", type=Path, help="JSON output; files go to <stem>_files/; reports to <stem>_report.html/.md")
     p.add_argument("--compact", action="store_true"); p.add_argument("--dry-run", action="store_true"); p.add_argument("--timeout", type=float, default=60.0)
     p.add_argument("--list-endpoints", action="store_true"); p.add_argument("-v", "--verbose", action="store_true")
@@ -352,8 +353,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"  {e['method']} {base}{e['path']}?{'&'.join(x + '=' for x in e['params'])}   [{k}] {e['description']}")
         print("  initiation candidates (unconfirmed):", ", ".join(f"{c['method']} {c['path']}" for c in reg['initiate_candidates']['candidates']))
         return 0
-    if not args.query and not args.reference_id:
-        print("error: give a CIN / LLPIN / name, or --reference-id", file=sys.stderr); return 1
+    if not args.query and not args.reference_id and not args.download_url:
+        print("error: give a CIN / LLPIN / name, --reference-id, or --download-url", file=sys.stderr); return 1
     wf_cfg = reg.get("workflow", {})
     poll = args.poll_every or float(wf_cfg.get("poll_seconds", 30)); poll_slow = args.poll_slow or float(wf_cfg.get("poll_slow_seconds", 120))
     max_wait = args.max_wait or float(wf_cfg.get("max_wait_seconds", 1800)); wait_mode = args.wait_mode or wf_cfg.get("wait_mode", "poll")
@@ -373,6 +374,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     exit_code = 0
     state_file: Optional[Path] = None
     try:
+        if args.download_url:
+            for i, u in enumerate(args.download_url, 1):
+                ext = _ext_from_url(u, "bin")
+                name = urlparse(u).query.rsplit("/", 1)[-1] or f"download{i}.{ext}"
+                d = intel.download(u, files_dir / name)
+                report["files"][f"download_{i}"] = {k: d.get(k) for k in ("url", "http_status", "ok", "bytes", "saved_to", "content_type", "error", "json_top_level_keys")}
+                step("download", "done" if d.get("ok") else "failed", f"{name}: HTTP {d.get('http_status')}, {d.get('bytes')} bytes")
+            if not any(v.get("ok") for v in report["files"].values()):
+                exit_code = 1
+            raise StopIteration
         ident = (args.query or "").strip()
         # ---------- 1. companySearch ----------
         if ident:
@@ -398,7 +409,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             step("stop", "search only", "--search-only"); raise StopIteration
         cin = (report["entity"] or {}).get("cin_llpin") or ident
         # ---------- 2. reference id ----------
-        state_file = (out.parent if out else Path(".")) / f".scoreme_pending_{cin or 'ref'}.json"
+        state_file = (out.parent if out else Path(".")) / f".scoreme_pending_{cin or report['reference_id'] or 'ref'}.json"
         state_file.parent.mkdir(parents=True, exist_ok=True)
         if not report["reference_id"] and state_file.exists():
             try:
@@ -428,7 +439,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         state = st.get("state")
         step("getcompanyreport", state or "unknown", f"{len(st.get('polls', []))} poll(s); last code {st.get('response_code')}: {st.get('response_message')}")
         if state == "FAILED":
-            raise NotFoundError(st.get("error") or f"{st.get('response_code')}: {st.get('response_message')}")
+            if state_file and state_file.exists():
+                state_file.unlink()
+            hint = (" getcompanyreport only serves reports created under your own account; a reference id from the specification "
+                    "or from another account answers ENR029 even though its files may download directly (use --download-url).") if st.get("response_code") in ("ENR029", "EUP007") else ""
+            raise NotFoundError((st.get("error") or f"{st.get('response_code')}: {st.get('response_message')}") + hint)
         if state != "READY":
             exit_code = 3
             report["error"] = f"report still generating ({st.get('response_code')}); re-run the same command to resume (state in {state_file.name})"
