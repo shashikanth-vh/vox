@@ -1,0 +1,40 @@
+{
+  "_comment": "ScoreMe MCA API Gateway, from 'MCA API Gateway Technical Specification' v1.2 (28-Dec-2026). Headers on every call: clientId, clientSecret, Content-Type: application/json. All responses are {data, responseMessage, responseCode}. Date-times are IST, DD-MMM-YYYY HH:MM:SS.",
+  "base_urls": {
+    "sandbox": "https://quality-da.scoreme.in",
+    "production": "https://da.scoreme.in"
+  },
+  "endpoints": {
+    "company_search":     {"method": "GET", "path": "/mca/external/companySearch",    "params": ["value"],       "status": "documented", "description": "Search by CIN, company name, LLPIN, FCRN or FLLPIN. Returns [{cinLlpin, companyName, lastViewed}]."},
+    "get_company_report": {"method": "GET", "path": "/mca/external/getcompanyreport", "params": ["referenceId"], "status": "documented", "description": "Report for a reference id: {pdfUrl, excelUrl, jsonUrl, referenceId}. RNP020 = still processing, ELT160 = taking longer, EUP007 = no record / unable to process."},
+    "get_raw_data":       {"method": "GET", "path": "/mca/external/getrawdata",       "params": ["referenceId"], "status": "documented", "description": "Zip of the raw MCA documents behind the report: {fileUrl, referenceId}."}
+  },
+  "initiate_candidates": {
+    "_comment": "The specification never shows the call that CREATES a reference id for a CIN. Until ScoreMe confirms it, the script tries these in order (and first checks whether companySearch itself returned a referenceId). Edit or reorder once support@scoreme.in confirms the real endpoint.",
+    "candidates": [
+      {"method": "POST", "path": "/mca/external/generateReport",  "json":   {"cinLlpin": "{id}"}},
+      {"method": "POST", "path": "/mca/external/companyReport",   "json":   {"cinLlpin": "{id}"}},
+      {"method": "GET",  "path": "/mca/external/generateReport",  "params": {"value": "{id}"}},
+      {"method": "POST", "path": "/mca/external/requestReport",   "json":   {"cin": "{id}"}}
+    ]
+  },
+  "response_codes": {
+    "SRC001": {"meaning": "Successfully completed", "action": "proceed"},
+    "RNP020": {"meaning": "Request may be in process, please wait", "action": "poll"},
+    "ELT160": {"meaning": "Request is taking longer than usual, you will be updated", "action": "poll_slow"},
+    "EUP007": {"meaning": "No record found / unable to process, reach out to support", "action": "stop"},
+    "ENR029": {"meaning": "No record found (reference id missing or wrong)", "action": "stop"},
+    "EIC028": {"meaning": "Incorrect clientId and clientSecret", "action": "auth"},
+    "EPI022": {"meaning": "Payload is incorrect", "action": "stop"},
+    "EBF017": {"meaning": "Blank input field", "action": "stop"}
+  },
+  "workflow": {
+    "poll_seconds": 30,
+    "poll_slow_seconds": 120,
+    "max_wait_seconds": 1800,
+    "wait_mode": "poll"
+  },
+  "webhook": {
+    "_comment": "ScoreMe can POST {pdfUrl, excelUrl, jsonUrl, referenceId, responseCode, responseMessage} to an open URL of ours once a report is ready. See scoreme_webhook_receiver.py."
+  }
+}
