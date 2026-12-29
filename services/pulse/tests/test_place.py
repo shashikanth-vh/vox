@@ -97,7 +97,7 @@ AM = ["Evam Workings", "FY27", "Asset Monetisation – Dec 2026"]
     ("HDFC offer.pdf", ["Evam Intelligence", "Lender & market inputs"], ("in_lender", None)),
     ("Valuation.pdf", ["Evam Intelligence", "Other independent reports"], ("in_other", None)),
     # the same folder name under different deals
-    ("spreads.xlsx", [*LEND, "Analyst Workings"], ("lend_work", "spreads")),
+    ("spreads.xlsx", [*LEND, "Analyst Workings"], ("work", "spreads")),
     ("sizing.xlsx", [*SYN, "Analyst Workings"], ("syn_work", None)),
     ("signed.pdf", [*SYN, "NDA & Mandate"], ("syn_nda", "mand")),
     ("signed.pdf", [*AM, "NDA & Mandate"], ("am_nda", None)),

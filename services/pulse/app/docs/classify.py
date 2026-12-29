@@ -140,7 +140,8 @@ _NEW_FOLDER_RULES: list[tuple[str | dict[str, str] | None, re.Pattern[str]]] = [
         ("in_bureau", r"bureau reports?"),
         ("in_lender", r"lenders?\s*(and|&)\s*market"),
         ("in_other", r"independent reports?"),
-        ({_L: "lend_work", _S: "syn_work", _A: "am_dd"}, r"analyst workings?"),
+        # under a lending line (or no deal named) the older rule reads it: "work"
+        ({_S: "syn_work", _A: "am_dd"}, r"analyst workings?"),
         ({_L: "lend_agmt", _S: "lend_agmt", _A: "lend_agmt"}, r"cp\s*/?\s*cs|agreements?,?\s*cp"),
         ({_L: "syn_nda", _S: "syn_nda", _A: "am_nda"}, r"nda\s*(and|&)\s*mandate|mandate\s*(and|&)\s*nda"),
         ("am_teaser", r"teaser"),
@@ -171,8 +172,13 @@ def _deal_kind(folders: list[str]) -> str:
 def _new_folder(cleaned: str, folders: list[str]) -> tuple[bool, str | None]:
     """``(matched, folder code)`` for one folder name against the new structure's names."""
     for key, rx in _NEW_FOLDER_RULES:
-        if rx.search(cleaned):
-            return True, (key[_deal_kind(folders)] if isinstance(key, dict) else key)
+        if not rx.search(cleaned):
+            continue
+        if not isinstance(key, dict):
+            return True, key
+        kind = _deal_kind(folders)
+        if kind in key:
+            return True, key[kind]
     return False, None
 
 
