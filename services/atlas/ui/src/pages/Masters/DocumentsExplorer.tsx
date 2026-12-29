@@ -26,6 +26,7 @@ import {
 import { TOP, buildTree, countTree, keyOf, rowName, within, type FolderNode } from '../../services/folderTree';
 import DataRegisterDialog from '../Deals/DataRegisterDialog';
 import { PreviewPane } from '../../components/documents/FileView';
+import { DownloadSizeDialog } from '../../components/documents/DownloadSize';
 import { tokens } from '../../theme';
 
 /**
@@ -189,9 +190,9 @@ function PreviewBody({ file, pv, err, loading, onDownload, minHeight = 480 }: {
 }
 
 /** The preview pane: the file in place where the browser can show it, its details beside. */
-function PreviewDrawer({ file, onClose, onDownload, onOpenRegister, onChanged }: {
+function PreviewDrawer({ file, onClose, onDownload, onOpenRegister, onChanged, onSmaller }: {
   file: ExplorerFile | null; onClose: () => void; onDownload: (f: ExplorerFile) => void; onOpenRegister: (f: ExplorerFile) => void;
-  onChanged: () => void;
+  onChanged: () => void; onSmaller: (f: ExplorerFile) => void;
 }) {
   const { pv, err, loading } = usePreview(file);
   const [nameBusy, setNameBusy] = useState(false);
@@ -220,6 +221,9 @@ function PreviewDrawer({ file, onClose, onDownload, onOpenRegister, onChanged }:
               </Typography>
             </Box>
             <Button size="small" variant="contained" startIcon={<DownloadIcon />} onClick={() => onDownload(file)}>Download</Button>
+            <Tooltip describeChild title="A smaller copy, to send where files must be under a size">
+              <Button size="small" onClick={() => onSmaller(file)}>Smaller…</Button>
+            </Tooltip>
             {pv && pv.kind !== 'none' && (
               <Button size="small" startIcon={<OpenInNewIcon />} href={pv.url} target="_blank" rel="noreferrer">New tab</Button>
             )}
@@ -620,12 +624,19 @@ export default function DocumentsExplorer() {
     const r = await documentsService.download(f.entry);
     if (!r.ok) setToast({ sev: 'error', msg: r.error || 'The download failed.' });
   };
-  const downloadAll = async () => {
-    if (!company) return;
+  // "Download all" (or the open folder), as the files are or each made to fit a size; and
+  // one file as a smaller copy (release 418). The files on record are not changed.
+  const [sizeFor, setSizeFor] = useState<{ file?: ExplorerFile } | null>(null);
+  const downloadSized = async (maxKb: number | null) => {
+    if (!company && !sizeFor?.file) return;
+    const one = sizeFor?.file;
     setZipBusy(true);
-    const r = await documentsService.downloadAll(company.entity_id, company.name);
-    setZipBusy(false);
+    const r = one
+      ? (maxKb ? await documentsService.downloadSmaller(one.entry, maxKb) : await documentsService.download(one.entry))
+      : await documentsService.downloadAll(company!.entity_id, company!.name, { under: node?.path, maxFileKb: maxKb });
+    setZipBusy(false); setSizeFor(null);
     if (!r.ok) setToast({ sev: 'error', msg: r.error || 'The download failed.' });
+    else { const said = (r as { note?: string }).note; if (said) setToast({ sev: 'success', msg: said }); }
   };
   const openRegister = (f: ExplorerFile) => {
     const c = (comps.data || []).find((x) => x.entity_id === f.entityId) || company;
@@ -748,8 +759,8 @@ export default function DocumentsExplorer() {
                 <ViewSwitch view={shown} onChange={setView} columns={!phone} />
                 <Button size="small" variant="outlined" startIcon={<FolderOpenIcon />}
                   onClick={() => setRegister({ code: company.code, entityId: company.entity_id })}>Data Register</Button>
-                <Button size="small" variant="outlined" startIcon={<DownloadIcon />} disabled={zipBusy} onClick={() => void downloadAll()}>
-                  {zipBusy ? 'Preparing zip…' : 'Download all'}
+                <Button size="small" variant="outlined" startIcon={<DownloadIcon />} disabled={zipBusy} onClick={() => setSizeFor({})}>
+                  {zipBusy ? 'Preparing zip…' : node ? 'Download folder' : 'Download all'}
                 </Button>
               </Stack>
             </Stack>
@@ -802,7 +813,12 @@ export default function DocumentsExplorer() {
         )}
       </Box>
 
+      <DownloadSizeDialog open={!!sizeFor} busy={zipBusy} onClose={() => setSizeFor(null)} onDownload={(kb) => void downloadSized(kb)}
+        title={sizeFor?.file ? 'Download a smaller copy' : node ? 'Download folder' : 'Download all'} allowAsIs={!sizeFor?.file}
+        what={sizeFor?.file ? `${sizeFor.file.entry.name} — now ${size(sizeFor.file.entry.size)}`
+          : `${company?.name || ''}${node ? ` › ${node.path.slice(1).join(' › ') || node.title}` : ''}: ${(node ? perFolder[node.key]?.n : fileList?.length) || 0} files, as one zip`} />
       <PreviewDrawer file={open} onClose={() => setOpen(null)} onDownload={(f) => void download(f)} onOpenRegister={openRegister}
+        onSmaller={(f) => setSizeFor({ file: f })}
         onChanged={() => { void files.refetch(); void search.refetch(); }} />
       {register && (
         <DataRegisterDialog code={register.code} entityId={register.entityId} open onClose={() => { setRegister(null); void files.refetch(); void comps.refetch(); }} />

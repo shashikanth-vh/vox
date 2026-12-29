@@ -4,7 +4,7 @@
   its checklist rows), for the screens.
 * ``GET  /v1/entities/{id}/documents/places`` — where each of the company's documents is
   in the structure, and the company's deals (the folders under Evam Workings).
-* ``POST /v1/documents/{id}/move`` — an ADMIN moves a document to another folder (and
+* ``POST /v1/documents/{id}/move`` — an ADMIN or MANAGEMENT moves a document to another folder (and
   can set its year, person or deal). Nothing else about the document changes.
 
 The structure and the rules are in :mod:`app.repositories.folders`.
@@ -124,14 +124,15 @@ class MoveIn(BaseModel):
 
 
 @router.post("/v1/documents/{doc_id}/move", tags=["Documents"],
-             summary="Admin: move a document to another folder of the structure")
+             summary="Admin / Management: move a document to another folder of the structure")
 async def move_document(doc_id: uuid.UUID, payload: MoveIn,
                         ctx: RequestContext = Depends(get_context)) -> Any:
-    """Only an Admin moves a document. The file, its name, its status and its history stay
-    as they are; the folder (and, when given, the row, year, person or deal) changes, and
-    where it was is kept in ``meta.moved`` and in the audit trail."""
-    if ctx.user is None or not ctx.user.is_admin:
-        raise ForbiddenError("Only an Admin can move a document to another folder.")
+    """Only an Admin or Management moves a document (Management from release 418). The file,
+    its name, its status and its history stay as they are; the folder (and, when given, the
+    row, year, person or deal) changes, and where it was is kept in ``meta.moved`` and in
+    the audit trail."""
+    if ctx.user is None or not ({"Admin", "Management"} & set(ctx.user.roles)):
+        raise ForbiddenError("Only an Admin or Management can move a document to another folder.")
     doc = (await ctx.session.execute(select(Document).options(dedupe._light()).where(
         Document.tenant_id == ctx.tenant_id, Document.id == doc_id,
         Document.deleted_at.is_(None)))).scalar_one_or_none()

@@ -61,6 +61,29 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **Documents: a smaller copy to send, and Management may move files (release 418).**
+  - **Download at a size.** A bank's upload page or mailbox takes files up to a size, so a
+    download can now ask for one: *Largest size of each file* — 5 MB, 2 MB, 1 MB, 500 KB or
+    any size in KB. In the Data Register: a file's menu → *Download smaller…*, and *Download
+    folder* (that folder and those inside it as one zip, as the files are or each made to
+    fit). In Masters → Documents: *Download all* / *Download folder* ask the same, and a
+    file's preview has *Smaller…*.
+    - You get a COPY. The file on record is not changed and the copy is not kept.
+    - What is made smaller is pictures: a PDF's scanned pages and pictures, a picture
+      (it comes back as a JPG), and the pictures inside a Word, PowerPoint or Excel file
+      are drawn at a lower resolution, a step at a time until the file fits. Text stays
+      text. A scan that still does not fit is, last, drawn page by page.
+    - The size is a request. A PDF that is mostly text, a zip, an old .xls have nothing to
+      give and come as they are; a file that cannot be brought under the size comes at
+      the smallest PRISM could make it. The screen says what size each download came to.
+      Small print gets harder to read at the smallest sizes: look at the copy before it
+      goes out.
+    - Routes: `GET /v1/documents/{id}/smaller?max_kb=`, and `max_file_kb=` / `under=` on
+      `GET /v1/entities/{id}/documents/archive`. Making a large scan smaller takes some
+      seconds of the Register's processor per file; a whole company at a size can take
+      minutes. No new library and no new setting.
+  - **Move to folder: Admin and Management** (it was Admin only).
+
 - **Fewer files in "To be sorted": placed by name, then by what the file says (release 417).**
   A found file (mail, Drive) is placed in this order, and stays in "To be sorted" only when
   none of the steps can say where it belongs:

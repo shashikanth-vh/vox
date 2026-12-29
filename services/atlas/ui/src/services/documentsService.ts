@@ -97,6 +97,7 @@ export const REQ_DOCS: { k: string; t: string; d: { k: string; n: string; req: n
   { k: 'meet', t: 'Meetings & Meeting Records', d: [] },
 ];
 
+const sizeText = (n: number) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 const INLINE_MAX = 400 * 1024; // mock mode only: keep bytes in the session up to this size
 
 /** section -> slot_key -> entry. The shape the dialog renders, from either source. */
@@ -294,24 +295,72 @@ export const documentsService = {
 
   /** The whole company file as one .zip, foldered by section — the register
    *  packs it, so S3-backed files come along too. */
-  async downloadAll(entityId: string, company: string): Promise<{ ok: boolean; error?: string }> {
+  async downloadAll(entityId: string, company: string, opts: {
+    /** Only this folder and what is inside it (its path in the tree). */
+    under?: string[];
+    /** A smaller COPY of each file larger than this (release 418); the files on record are untouched. */
+    maxFileKb?: number | null;
+  } = {}): Promise<{ ok: boolean; error?: string; note?: string }> {
     try {
       const { default: axiosClient } = await import('../api/axiosClient');
-      const res = await axiosClient.get(`/entities/${entityId}/documents/archive`,
-        { responseType: 'blob', timeout: 300_000 });
+      const res = await axiosClient.get(`/entities/${entityId}/documents/archive`, {
+        responseType: 'blob', timeout: opts.maxFileKb ? 600_000 : 300_000,
+        params: { under: opts.under?.length ? opts.under.join(' > ') : undefined, max_file_kb: opts.maxFileKb || undefined } });
       const blob = res.data as Blob;
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
-      a.href = url; a.download = `${company.replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'company'} — documents.zip`;
+      const what = opts.under?.length ? opts.under[opts.under.length - 1] : 'documents';
+      a.href = url; a.download = `${`${company} — ${what}`.replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'company'}.zip`;
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 10_000);
       const skipped = Number(res.headers?.['x-skipped'] || 0);
-      return { ok: true, error: skipped ? `${skipped} file(s) had no bytes on the register and were left out.` : undefined };
+      const packed = Number(res.headers?.['x-packed'] || 0);
+      const over = Number(res.headers?.['x-not-reached'] || 0);
+      const notes = [
+        packed ? `${packed} file${packed === 1 ? '' : 's'} in the zip (${sizeText(blob.size)}).` : '',
+        opts.maxFileKb && over ? `${over} could not be brought under ${sizeText(opts.maxFileKb * 1024)} and ${over === 1 ? 'is' : 'are'} in it at the smallest size PRISM could make.` : '',
+        skipped ? `${skipped} file(s) had no bytes on the register and were left out.` : '',
+      ].filter(Boolean);
+      return { ok: true, note: notes.join(' ') || undefined, error: skipped && !packed ? notes.join(' ') : undefined };
     } catch (e: any) {
       const status = e?.response?.status;
-      return { ok: false, error: status === 404 ? 'No document bytes on the register for this company.'
-        : status === 400 ? 'The file is over 200 MB — download documents individually.'
+      return { ok: false, error: status === 404 ? (opts.under?.length ? 'No document bytes on the register for this folder.' : 'No document bytes on the register for this company.')
+        : status === 400 || status === 422 ? 'The files are over 200 MB together — download a folder at a time, or ask for a smaller size.'
         : `Could not download the archive (HTTP ${status ?? '?'}).` };
+    }
+  },
+
+  /**
+   * A smaller COPY of one document, to send (release 418): the register draws its scanned
+   * pages and pictures at a lower resolution until it is within ``maxKb``. The file on
+   * record is not changed. Says what size it came to — and when the size could not be reached.
+   */
+  async downloadSmaller(entry: DocEntry, maxKb: number): Promise<{ ok: boolean; error?: string; note?: string }> {
+    if (!entry.id) return this.download(entry);
+    try {
+      const { default: axiosClient } = await import('../api/axiosClient');
+      const res = await axiosClient.get(`/documents/${entry.id}/smaller`,
+        { responseType: 'blob', timeout: 300_000, params: { max_kb: maxKb } });
+      const blob = res.data as Blob;
+      let name = entry.name;
+      try { name = decodeURIComponent(String(res.headers?.['x-name'] || '')) || entry.name; } catch { /* keep its own name */ }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      const was = Number(res.headers?.['x-original-bytes'] || entry.size || 0);
+      const reached = String(res.headers?.['x-reached'] || '') !== 'false' && blob.size <= maxKb * 1024;
+      const how = String(res.headers?.['x-how'] || '');
+      const note = blob.size >= was && was
+        ? (reached ? `${name} is already ${sizeText(blob.size)}: downloaded as it is.`
+          : `${name} could not be made smaller (${how || 'nothing in it could be'}): downloaded as it is, ${sizeText(blob.size)}.`)
+        : reached ? `${name}: ${sizeText(was)} made ${sizeText(blob.size)}.`
+          : `${name}: ${sizeText(was)} made ${sizeText(blob.size)} — the smallest PRISM could make it, still over ${sizeText(maxKb * 1024)}.`;
+      return { ok: true, note };
+    } catch (e: any) {
+      return { ok: false, error: errText(e?.response?.data)
+        || `The smaller copy could not be made (HTTP ${e?.response?.status ?? 'no response'}).` };
     }
   },
 

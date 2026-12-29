@@ -1743,11 +1743,21 @@ _ARCHIVE_MAX_BYTES = 200 * 1024 * 1024
             summary="Every current document of a company, as one .zip")
 async def download_document_archive(
     entity_id: uuid.UUID, ctx: RequestContext = Depends(get_context),
+    max_file_kb: int | None = Query(default=None, ge=50, le=200_000,
+                                    description="Make each file at most this size (a smaller COPY)"),
+    under: str | None = Query(default=None, max_length=600,
+                              description="Only this folder and what is inside it: its path, "
+                                          "the folder names joined by ' > '"),
 ) -> Any:
     """One click for the whole file: current (non-superseded) documents, in the Data
     Register's folders (release 414: "Customer Provided Info/Business Data/FY26/…"),
     bytes pulled from inline storage or the object store. A document with no bytes on
-    record is left out and counted in ``X-Skipped``."""
+    record is left out and counted in ``X-Skipped``.
+
+    Release 418: ``under`` packs one folder only; ``max_file_kb`` packs a smaller COPY of
+    each file that is larger (see :mod:`app.repositories.shrink`) — ``X-Not-Reached`` counts
+    the files that could not be brought under the size. Nothing on record changes."""
+    import asyncio
     import io
     import zipfile
     from pathlib import PurePosixPath
@@ -1755,8 +1765,10 @@ async def download_document_archive(
     from app.api.folders import company_products
     from app.models import Entity
     from app.repositories import folders as _structure
+    from app.repositories import shrink as _shrink
 
     await _ensure_company_read(ctx, entity_id)
+    only = [seg.strip() for seg in (under or "").split(" > ") if seg.strip()]
     ent = (await ctx.session.execute(select(Entity).where(
         Entity.tenant_id == ctx.tenant_id, Entity.id == entity_id,
         Entity.deleted_at.is_(None)))).scalar_one_or_none()
@@ -1773,8 +1785,12 @@ async def download_document_archive(
     names: set[str] = set()
     total = 0
     skipped = 0
+    too_big = 0
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for d in rows:
+            path = _structure.place(d, products)["path"]
+            if only and path[:len(only)] != only:
+                continue
             blob: bytes | None = d.inline_content
             if blob is None and d.storage_uri and store is not None:
                 parsed = storage_mod.parse_s3_uri(d.storage_uri)
@@ -1786,28 +1802,69 @@ async def download_document_archive(
             if blob is None:
                 skipped += 1
                 continue
-            total += len(blob)
+            leaf = PurePosixPath(d.original_filename or d.title or str(d.id)).name
+            packed: bytes = blob
+            if max_file_kb and len(packed) > max_file_kb * 1024:
+                small = await asyncio.to_thread(_shrink.shrink, packed, leaf, max_file_kb * 1024)
+                packed, leaf = small["data"], small["name"]
+                too_big += int(not small["reached"])
+            total += len(packed)
             if total > _ARCHIVE_MAX_BYTES:
                 raise ValidationAppError(
                     "This company's file is over 200 MB — download the documents "
                     "individually.")
-            folder = "/".join(re.sub(r"[\\/:*?\"<>|]+", "-", seg).strip() or "Other"
-                              for seg in _structure.place(d, products)["path"])
-            leaf = PurePosixPath(d.original_filename or d.title or str(d.id)).name
+            folder = "/".join(re.sub(r"[\\/:*?\"<>|]+", "-", seg).strip() or "Other" for seg in path)
             stem, suffix = (leaf.rsplit(".", 1) + [""])[:2] if "." in leaf else (leaf, "")
             name, n = f"{folder}/{leaf}", 2
             while name in names:
                 name = f"{folder}/{stem} ({n}){'.' + suffix if suffix else ''}"
                 n += 1
             names.add(name)
-            zf.writestr(name, blob)
+            zf.writestr(name, packed)
     if not names:
-        raise NotFoundError("No document bytes on record for this company.")
-    filename = f"{ent.code or ent.legal_name or 'company'}-documents.zip"
+        raise NotFoundError("No document bytes on record for this folder." if only
+                            else "No document bytes on record for this company.")
+    what = re.sub(r"[\\/:*?\"<>|]+", "-", only[-1]).strip() if only else "documents"
+    filename = f"{ent.code or ent.legal_name or 'company'}-{what}.zip"
     return Response(
         content=buf.getvalue(), media_type="application/zip",
         headers={"Content-Disposition": _content_disposition(filename, "attachment"),
-                 "X-Skipped": str(skipped), "X-Packed": str(len(names))})
+                 "X-Skipped": str(skipped), "X-Packed": str(len(names)),
+                 "X-Not-Reached": str(too_big)})
+
+
+@router.get("/v1/documents/{doc_id}/smaller", tags=["Documents"],
+            summary="A smaller COPY of a document, to send (the file on record is not changed)")
+async def download_smaller(doc_id: uuid.UUID, ctx: RequestContext = Depends(get_context),
+                           max_kb: int = Query(ge=50, le=200_000,
+                                               description="The size the copy should be within")) -> Any:
+    """A bank's upload page or mailbox takes files up to a size. This answers with a copy
+    of the document made to fit: a PDF's scanned pages and pictures, a picture, and the
+    pictures inside a Word / PowerPoint / Excel file are drawn smaller (see
+    :mod:`app.repositories.shrink`). ``X-Reached`` says whether the size was reached —
+    when it could not be, the smallest copy made comes back; ``X-How`` says what was done.
+    Nothing is stored and the document itself is untouched."""
+    import asyncio
+    from urllib.parse import quote as _quote
+
+    from app.repositories import dedupe
+    from app.repositories import shrink as _shrink
+
+    doc = await _document_repo.get(ctx.session, ctx.tenant_id, doc_id)
+    await _ensure_company_read(ctx, doc.entity_id)
+    blob = await dedupe._bytes_of(doc)
+    if blob is None:
+        raise NotFoundError(f"document '{doc_id}' has no bytes on record (metadata-only).")
+    name = doc.original_filename or doc.title or "document"
+    out = await asyncio.to_thread(_shrink.shrink, blob, name, max_kb * 1024)
+    changed_kind = out["name"] != name
+    return Response(
+        content=out["data"],
+        media_type="image/jpeg" if changed_kind else (doc.content_type or "application/octet-stream"),
+        headers={"Content-Disposition": _content_disposition(out["name"], "attachment"),
+                 "X-Original-Bytes": str(out["original"]), "X-Bytes": str(len(out["data"])),
+                 "X-Reached": "true" if out["reached"] else "false", "X-How": out["how"],
+                 "X-Name": _quote(out["name"], safe="")})
 
 
 @router.get("/v1/documents/{doc_id}/rendition", tags=["Documents"],

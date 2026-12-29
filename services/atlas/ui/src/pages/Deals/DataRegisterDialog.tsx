@@ -17,6 +17,8 @@ import { LEAVES, PRODUCT_KINDS, REQUIRED_ROWS, TOP, buildTree, countTree, fyList
 import type { FolderNode } from '../../services/folderTree';
 import { clientsService } from '../../services/clientsService';
 import { FileViewerDialog } from '../../components/documents/FileView';
+import { DownloadSizeDialog } from '../../components/documents/DownloadSize';
+import DownloadIcon from '@mui/icons-material/Download';
 import { api, errText } from '../../api/http';
 import { useAuth } from '../../auth/AuthContext';
 import { can } from '../../auth/rbac';
@@ -130,7 +132,8 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
   code: string; entityId?: string; open: boolean; onClose: () => void }) {
   const { user } = useAuth();
   const ro = !can(user.roles, 'uploadDocs');
-  const admin = user.roles.includes('Admin');
+  // Who may move a file to another folder: Admin, and Management (release 418). The register enforces it.
+  const admin = user.roles.includes('Admin') || user.roles.includes('Management');
   const c = clientsService.get(code);
   // The register keys documents by the COMPANY, so the entity id is what addresses them.
   // A caller that already knows it (the approval review) passes it in — the local client
@@ -308,6 +311,21 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
   const download = (e: DocEntry) => void documentsService.download(e).then((r) => {
     if (!r.ok) setErr(r.error || 'The file could not be fetched.');
   });
+  // A smaller copy to send (a bank's upload page takes files up to a size): one file, or
+  // the open folder as a zip. The files on record are not changed.
+  const [note, setNote] = useState('');
+  const [sizeFor, setSizeFor] = useState<{ file?: DocEntry; name: string; folder?: FolderNode } | null>(null);
+  const [sizeBusy, setSizeBusy] = useState(false);
+  const downloadSized = async (maxKb: number | null) => {
+    if (!sizeFor) return;
+    setSizeBusy(true); setErr(''); setNote('');
+    const r = sizeFor.file
+      ? (maxKb ? await documentsService.downloadSmaller(sizeFor.file, maxKb) : await documentsService.download(sizeFor.file))
+      : await documentsService.downloadAll(entityId || '', c.name, { under: sizeFor.folder?.path, maxFileKb: maxKb });
+    setSizeBusy(false); setSizeFor(null);
+    if (!r.ok) setErr(r.error || 'The download could not be made.');
+    else { const said = (r as { note?: string }).note; if (said) setNote(said); }
+  };
   // "New folder" makes a folder of the company's own (under Other folders); inside
   // Promoter KYC it makes a person's folder instead.
   const personHome = folder?.leaf?.by === 'person' ? keyOf(folder.leaf.where) : '';
@@ -519,6 +537,7 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
               This company is not linked to a register record yet, so uploads stay in this session only.
             </Alert>
           )}
+          {note && <Alert severity="info" sx={{ mb: 1.5, py: 0, fontSize: 12 }} onClose={() => setNote('')}>{note}</Alert>}
           {err && (
             <Alert severity="warning" sx={{ mb: 1.5, py: 0, fontSize: 12 }}
               onClose={() => setErr('')}
@@ -564,6 +583,15 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
                     {busy === folder.key + '#accept' ? 'Accepting…' : `Accept all needing review (${pendingIn(folder.key).length})`}
                   </Button>
                 )}
+                {entityId && (counts[folder.key]?.n || 0) > recordsOf(folder).length && Object.values(docs).some((s) => Object.values(s).some((e) => e.id)) && (
+                  <Tooltip describeChild title="This folder and the folders inside it, as one zip — as the files are, or each made to fit a size">
+                    <Button variant="outlined" startIcon={<DownloadIcon />} disabled={!!busy}
+                      onClick={() => setSizeFor({ name: folder.title, folder })}
+                      sx={{ fontSize: 13.5, px: 2, py: 0.8, borderRadius: 1.5, borderColor: tokens.line, color: tokens.ink }}>
+                      Download folder
+                    </Button>
+                  </Tooltip>
+                )}
                 {!ro && personHome && (
                   <Button variant="outlined" startIcon={<PersonAddAltIcon />} onClick={() => setFolderDlg({ person: true, name: '' })}
                     sx={{ fontSize: 13.5, px: 2, py: 0.8, borderRadius: 1.5, borderColor: tokens.line, color: tokens.ink }}>
@@ -583,7 +611,7 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
               )}
               {folder.holding && (
                 <Typography sx={{ fontSize: 13, color: tokens.muted, mb: 1.5 }}>
-                  What PRISM found but could not place. {admin ? 'Move each file to its folder from its menu.' : 'An Admin moves each file to its folder.'}
+                  What PRISM found but could not place. {admin ? 'Move each file to its folder from its menu.' : 'An Admin or Management moves each file to its folder.'}
                 </Typography>
               )}
 
@@ -776,6 +804,10 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
         {menu && (menu.f.e.inline || menu.f.e.id) && (
           <MenuItem onClick={() => { const e = menu.f.e; setMenu(null); download(e); }}>Download</MenuItem>
         )}
+        {menu && menu.f.e.id && (
+          <MenuItem onClick={() => { const m = menu; setMenu(null);
+            setSizeFor({ file: m.f.e, name: shownName(m.f, m.dd, m.slot) }); }}>Download smaller…</MenuItem>
+        )}
         {menu && menu.f.e.id && menu.f.e.status !== 'Verified' && !ro && (
           <MenuItem onClick={() => { const e = menu.f.e; setMenu(null); void verify(e); }}>Verify</MenuItem>
         )}
@@ -792,7 +824,7 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
           <MenuItem onClick={() => { const m = menu; setMenu(null);
             setRen({ id: m.f.e.id!, name: shownName(m.f, m.dd, m.slot) }); }}>Rename</MenuItem>
         )}
-        {/* Only an Admin moves a file to another folder (the register refuses anyone else). */}
+        {/* Only an Admin or Management moves a file to another folder (the register refuses anyone else). */}
         {menu && menu.f.e.id && admin && (
           <MenuItem onClick={() => { const m = menu; setMenu(null); startMove(m.f, shownName(m.f, m.dd, m.slot)); }}>Move to folder…</MenuItem>
         )}
@@ -893,6 +925,10 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
         </DialogActions>
       </Dialog>
       <FileViewerDialog entry={viewing} onClose={() => setViewing(null)} onDownload={download} />
+      <DownloadSizeDialog open={!!sizeFor} busy={sizeBusy} onClose={() => setSizeFor(null)} onDownload={(kb) => void downloadSized(kb)}
+        title={sizeFor?.file ? 'Download a smaller copy' : 'Download folder'} allowAsIs={!sizeFor?.file}
+        what={sizeFor?.file ? `${sizeFor.name} — now ${fmtKB(sizeFor.file.size)}`
+          : `${sizeFor?.name || ''}: ${counts[sizeFor?.folder?.key || '']?.n || 0} files, as one zip`} />
     </Dialog>
   );
 }

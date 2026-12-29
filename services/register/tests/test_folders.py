@@ -145,11 +145,15 @@ async def test_documents_are_in_the_new_structure_and_an_admin_moves_one(client:
     assert places[debt["document"]["id"]]["fy_from"] == "received"
     assert places[loose["document"]["id"]]["path"] == ["To be sorted", "From e-mail"]
 
-    # only an Admin moves a document
+    # only an Admin or Management moves a document (Management from release 418)
     move = {"folder": "in_other", "row": None}
     analyst = {"X-User-Email": "an@evamfinance.com", "X-User-Roles": "Analyst"}
     r = await client.post(f"/v1/documents/{loose['document']['id']}/move", json=move, headers=analyst)
     assert r.status_code == 403, r.text
+    management = {"X-User-Email": "mg@evamfinance.com", "X-User-Roles": "Management"}
+    r = await client.post(f"/v1/documents/{loose['document']['id']}/move", headers=management,
+                          json={"folder": "in_lender", "row": None})
+    assert r.status_code == 200 and r.json()["place"]["path"][-1] == "Lender & market inputs", r.text
     r = await client.post(f"/v1/documents/{loose['document']['id']}/move", json=move, headers=ADMIN)
     assert r.status_code == 200, r.text
     assert r.json()["place"]["path"] == ["Evam Intelligence", "Other independent reports"]

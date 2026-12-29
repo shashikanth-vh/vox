@@ -251,9 +251,9 @@ Admin's Move and a reviewer's move write.
   uploaded to, or an Admin chose; else the company's latest one of that kind. The folder
   is named for the month the deal was opened, under that month's financial year.
 
-**Moving a document.** Only an Admin, from the file's menu in the Data Register: *Move to
-folder…* — the folder, and its row, year, person or deal. `POST /v1/documents/{id}/move`;
-anyone else gets 403. The move is in the audit trail (`document.moved`) and in the
+**Moving a document.** Only an Admin or Management (Management from release 418), from the
+file's menu in the Data Register: *Move to folder…* — the folder, and its row, year, person
+or deal. `POST /v1/documents/{id}/move`; anyone else gets 403. The move is in the audit trail (`document.moved`) and in the
 document's `meta.moved`. A reviewer can still move a file PRISM placed from the Review
 queue ("Documents placed by PRISM"), now to any of the new folders; PRISM learns the name.
 
@@ -300,6 +300,14 @@ Files already waiting are gone through once: by the Register's background pass (
 `meta.place_v`), and by Pulse at its next start (steps 1, 3, 4; `PLACE_VERSION = 416`;
 files it read before and could not place are read again). A file an Admin moved, or one a
 person accepted or rejected, is left where it is.
+
+**A smaller copy, to send (release 418).** *Download smaller…* on a file, *Download folder*
+and *Download all* ask for the largest size of each file. The Register answers with a copy
+made to fit (`app/repositories/shrink.py`): the pictures in a PDF (a scanned page is one),
+a picture itself, and the pictures inside a Word / PowerPoint / Excel file are drawn at a
+lower resolution, step by step; a scan that still does not fit is drawn page by page.
+Nothing on record changes and nothing is stored. A file with nothing to give (text, a zip)
+comes as it is, and one that cannot fit comes at its smallest, and the screen says so.
 
 **What PRISM itself made.** Filed VOX conversations, PULSE alerts and IRG versions are
 listed in their folders above the files (`GET /v1/entities/{id}/documents/records`):

@@ -271,7 +271,10 @@ def create_app() -> FastAPI:
             allow_origins=settings.cors_origin_list(),
             allow_methods=["*"],
             allow_headers=["*"],
-            expose_headers=["ETag", "X-Request-ID", "Idempotency-Replay"],
+            expose_headers=["ETag", "X-Request-ID", "Idempotency-Replay",
+                            # what a document download says about itself (the zip; a smaller copy)
+                            "Content-Disposition", "X-Skipped", "X-Packed", "X-Not-Reached",
+                            "X-Reached", "X-Bytes", "X-Original-Bytes", "X-How", "X-Name"],
             max_age=3600,
         )
     register_exception_handlers(app)
