@@ -61,7 +61,7 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
-- **Data Register: the new folder structure (release 414).** The structure the team and
+- **Data Register: the new folder structure (releases 414 to 416).** The structure the team and
   Kannan proposed, with Cipher added, replaces the thirteen folders on every screen:
   **Customer Provided Info** (Company Record: Borrower KYC, Guarantor KYC, Promoter KYC by
   person, Business Profile; Business Data by financial year: Financial Statements, Debt
@@ -69,9 +69,13 @@ to that release arrives with this upgrade. In order:
   Clarifications & Correspondence), **Evam Intelligence** (VOX, PULSE, Probe, ScoreMe,
   Bureau reports, Lender & market inputs, Other independent reports, Cipher: CAM, IRG,
   Chitti) and **Evam Workings** (by financial year, then each lending line, syndication and
-  asset sale of the company, each with its own folders). Two folders the proposal did not
-  have were agreed on 29 Dec 2026 and sit under each lending line: *Agreements, CP/CS &
-  Disbursement* and *Monitoring & Collections*. "To be sorted" holds what mail and Drive
+  asset sale of the company, each with its own folders). One folder the proposal did not
+  have was agreed on 29 Dec 2026 and sits under each lending line: *Monitoring &
+  Collections*. (Releases 414 and 415 also had *Agreements, CP/CS & Disbursement* there;
+  release 416 takes it out, as decided later the same day: Evam's signed facility agreements are in
+  *Project Documents & Agreements*, CP/CS compliance and disbursement proofs in *Final
+  Sanction Letter & CAM & Spreads*. Files filed there move by themselves at the upgrade.)
+  "To be sorted" holds what mail and Drive
   brought that nothing could place; "Other folders" holds folders people made themselves.
   - **Nothing is moved in the database.** A document keeps its folder code and row; the
     Register says which new folder each code and row is (`app/repositories/folders.py`),

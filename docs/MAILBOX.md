@@ -204,13 +204,18 @@ Customer Provided Info
 Evam Intelligence    VOX · PULSE · Probe · ScoreMe · Bureau reports · Lender & market inputs ·
                      Other independent reports · Cipher (CAM · IRG · Chitti)
 Evam Workings        FY27 / Lending – Nov 2026      Analyst Workings · Final Sanction Letter & CAM & Spreads ·
-                                                    Agreements, CP/CS & Disbursement · Monitoring & Collections
+                                                    Monitoring & Collections
                             Syndication – Nov 2026  Analyst Workings · NDA & Mandate · IM & Presentations ·
                                                     Lender-wise Submissions · Queries & Responses
                             Asset Monetisation – …  Due Diligence Docs · NDA & Mandate · Teaser & IM · NBOs · Binding Offers
 To be sorted         From e-mail · From Drive
 Other folders        folders people made themselves
 ```
+
+Evam's own signed facility agreements (the row "Signed facility agreements") are in Project
+Documents & Agreements, with the project's own contracts, under the year they are for;
+CP/CS compliance and disbursement proofs are rows of Final Sanction Letter & CAM & Spreads
+(decided 29 Dec 2026). The one folder added to the proposal is Monitoring & Collections.
 
 **What is stored has not changed.** A document carries a folder code and, on a checklist
 row, the row's key. The thirteen codes below are still valid: the Register says which new
@@ -229,7 +234,7 @@ Admin's Move and a reviewer's move write.
 | proj | Project Documents & Agreements |
 | deal | Lender-wise Submissions (Teaser, NBOs, Binding Offers, IM, NDA & Mandate, Lender & market inputs by name) |
 | work, cam | Analyst Workings of the lending line (ScoreMe; Queries & Responses by name) |
-| sanc_disb | Agreements, CP/CS & Disbursement (Final Sanction Letter for a sanction) |
+| sanc_disb | Final Sanction Letter & CAM & Spreads (Project Documents & Agreements for a signed agreement or deed) |
 | monitor | Monitoring & Collections (Stock Statements for stock and ageing) |
 | corr | Customer Clarifications & Correspondence |
 | meet | VOX |

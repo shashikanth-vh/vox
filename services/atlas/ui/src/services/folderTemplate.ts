@@ -169,7 +169,7 @@ export const FOLDER_TEMPLATE = {
       {
        "code": "proj_docs",
        "title": "Project Documents & Agreements",
-       "examples": "DPR, PPA, EPC agreements and purchase orders.",
+       "examples": "DPR, PPA, EPC agreements and purchase orders; signed facility agreements.",
        "by": "fy",
        "rows": [
         {
@@ -195,6 +195,11 @@ export const FOLDER_TEMPLATE = {
         {
          "k": "security",
          "n": "Security documents / valuations",
+         "req": false
+        },
+        {
+         "k": "agmt",
+         "n": "Signed facility agreements",
          "req": false
         }
        ]
@@ -418,25 +423,12 @@ export const FOLDER_TEMPLATE = {
       {
        "code": "lend_final",
        "title": "Final Sanction Letter & CAM & Spreads",
-       "examples": "Issued Evam sanction letter, approved CAM and the final spreads supporting the decision.",
+       "examples": "Issued Evam sanction letter, approved CAM and final spreads; CP / CS compliance and disbursement proofs.",
        "by": "product",
        "rows": [
         {
          "k": "fsanc",
          "n": "Sanction letter (this facility)",
-         "req": false
-        }
-       ]
-      },
-      {
-       "code": "lend_agmt",
-       "title": "Agreements, CP/CS & Disbursement",
-       "examples": "Signed facility agreements, CP / CS compliance and disbursement proofs.",
-       "by": "product",
-       "rows": [
-        {
-         "k": "agmt",
-         "n": "Signed facility agreements",
          "req": false
         },
         {
@@ -604,7 +596,7 @@ export const FOLDER_TEMPLATE = {
   "ops": "biz_profile",
   "proj": "proj_docs",
   "prom": "kyc_promoter",
-  "sanc_disb": "lend_agmt",
+  "sanc_disb": "lend_final",
   "work": "lend_work"
  }
 } as const;

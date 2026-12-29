@@ -142,7 +142,6 @@ _NEW_FOLDER_RULES: list[tuple[str | dict[str, str] | None, re.Pattern[str]]] = [
         ("in_other", r"independent reports?"),
         # under a lending line (or no deal named) the older rule reads it: "work"
         ({_S: "syn_work", _A: "am_dd"}, r"analyst workings?"),
-        ({_L: "lend_agmt", _S: "lend_agmt", _A: "lend_agmt"}, r"cp\s*/?\s*cs|agreements?,?\s*cp"),
         ({_L: "syn_nda", _S: "syn_nda", _A: "am_nda"}, r"nda\s*(and|&)\s*mandate|mandate\s*(and|&)\s*nda"),
         ("am_teaser", r"teaser"),
         ("syn_im", r"\bim\b\s*(and|&)\s*presentations?"),

@@ -61,7 +61,8 @@ DATA: list[Any] = [
          "Lender-wise sanctioned limits and outstanding balances as of the reporting date."),
         ("debt_sanction", "Sanction Letters", "Existing lender sanctions, renewals and amendments."),
     ]),
-    ("proj_docs", "Project Documents & Agreements", "DPR, PPA, EPC agreements and purchase orders."),
+    ("proj_docs", "Project Documents & Agreements",
+     "DPR, PPA, EPC agreements and purchase orders; signed facility agreements."),
     ("Operational Data", [
         ("op_stock", "Stock Statements", "Monthly statements and debtor ageing."),
         ("op_bank", "Bank Statements", "Monthly bank statements by bank and account."),
@@ -95,10 +96,12 @@ PRODUCTS: dict[str, tuple[str, list[_L]]] = {
         ("lend_work", "Analyst Workings",
          "Calculations, draft CAMs, working spreads, review comments and in-principle approval records."),
         ("lend_final", "Final Sanction Letter & CAM & Spreads",
-         "Issued Evam sanction letter, approved CAM and the final spreads supporting the decision."),
-        # not in the proposed structure: agreed with the desk on 29 Dec 2026
-        ("lend_agmt", "Agreements, CP/CS & Disbursement",
-         "Signed facility agreements, CP / CS compliance and disbursement proofs."),
+         "Issued Evam sanction letter, approved CAM and final spreads; CP / CS compliance and "
+         "disbursement proofs."),
+        # Not in the proposed structure: agreed with the desk on 29 Dec 2026. (A second added
+        # folder, "Agreements, CP/CS & Disbursement", was taken out the same day: signed
+        # agreements are in Project Documents & Agreements, CP/CS and disbursement proofs
+        # in the folder above.)
         ("lend_monitor", "Monitoring & Collections",
          "Covenant and compliance certificates, repayment and collection records."),
     ]),
@@ -165,7 +168,8 @@ ROWS: dict[str, list[tuple[str, str, bool]]] = {
     "debt_sanction": [("sanc", "Existing loan sanction letters", True)],
     "proj_docs": [("dpr", "Project report / DPR", True), ("ppa", "PPA / offtake agreement", False),
                   ("land", "Land documents", False), ("env", "Environmental clearances", False),
-                  ("security", "Security documents / valuations", False)],
+                  ("security", "Security documents / valuations", False),
+                  ("agmt", "Signed facility agreements", False)],
     "op_stock": [("stock", "Stock statements", False)],
     "op_bank": [("bs12", "Bank statements — 12 months", True)],
     "op_gst": [("gstr", "GST returns — 12 months", True)],
@@ -176,9 +180,8 @@ ROWS: dict[str, list[tuple[str, str, bool]]] = {
     "lend_work": [("spreads", "Spreads / financial model", False), ("bsa", "Bank statement analysis", False),
                   ("gsta", "GST analysis", False), ("camdoc", "CAM (draft)", False),
                   ("capprove", "Credit approvals", False)],
-    "lend_final": [("fsanc", "Sanction letter (this facility)", False)],
-    "lend_agmt": [("agmt", "Signed facility agreements", False), ("cpcs", "CP / CS compliance", False),
-                  ("disb", "Disbursement proofs", False)],
+    "lend_final": [("fsanc", "Sanction letter (this facility)", False),
+                   ("cpcs", "CP / CS compliance", False), ("disb", "Disbursement proofs", False)],
     "lend_monitor": [("cov", "Covenant / compliance certificates", False),
                      ("collect", "Repayment / collection records", False)],
     "syn_nda": [("mand", "Mandate letter", True)],
@@ -211,14 +214,19 @@ _OLD: dict[str, tuple[list[tuple[str, str]], str]] = {
               (r"mandate|\bnda\b|confidential", "syn_nda")], "syn_subm"),
     "work": ([(r"score ?me", "in_scoreme")], "lend_work"),
     "cam": ([(r"quer(y|ies)|response|revert", "syn_query")], "lend_work"),
-    "sanc_disb": ([(r"sanction", "lend_final")], "lend_agmt"),
+    "sanc_disb": ([(r"sanction", "lend_final"),
+                   (r"agreement|deed|hypothecation|guarantee|executed|\bnach\b|\bpdc\b", "proj_docs")],
+                  "lend_final"),
     "monitor": ([(r"stock|debtor|ageing|aging", "op_stock")], "lend_monitor"),
     "corr": ([], "cust_corr"),
     "meet": ([], "in_vox"),
     # the CAM workflow's own shelf for a finalised draft
     "sanction": ([], "cipher_cam"),
 }
-OLD_CODES = set(_OLD) - {"sanction"}
+# "Agreements, CP/CS & Disbursement" was a folder of its own in releases 414 and 415 only: a
+# document filed under its code is where that folder's papers now go.
+_OLD["lend_agmt"] = _OLD["sanc_disb"]
+OLD_CODES = set(_OLD) - {"sanction", "lend_agmt"}
 # Reports others made about the company, whatever older folder they were filed under.
 _ANY_OLD: list[tuple[str, str]] = [(r"\bprobe ?(42)?\b", "in_probe"), (r"score ?me", "in_scoreme")]
 # Rows whose folder depends on which deal the paper belongs to.

@@ -130,7 +130,6 @@ SECTION.update({
     "in_other": "Other independent reports", "cipher_cam": "Cipher › CAM", "cipher_irg": "Cipher › IRG",
     "cipher_chitti": "Cipher › Chitti", "lend_work": "Lending › Analyst Workings",
     "lend_final": "Lending › Final Sanction Letter & CAM & Spreads",
-    "lend_agmt": "Lending › Agreements, CP/CS & Disbursement",
     "lend_monitor": "Lending › Monitoring & Collections", "syn_work": "Syndication › Analyst Workings",
     "syn_nda": "Syndication › NDA & Mandate", "syn_im": "Syndication › IM & Presentations",
     "syn_subm": "Syndication › Lender-wise Submissions", "syn_query": "Syndication › Queries & Responses",

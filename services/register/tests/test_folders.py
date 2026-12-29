@@ -46,9 +46,9 @@ def test_the_structure_is_the_one_proposed_with_cipher_added():
                                     "Lender-wise Submissions", "Queries & Responses"]
     assert deals["Asset Monetisation"] == ["Due Diligence Docs", "NDA & Mandate", "Teaser & IM", "NBOs",
                                            "Binding Offers"]
-    # the two folders the proposal had no place for (agreed 29 Dec 2026)
+    # the one folder the proposal had no place for (agreed 29 Dec 2026)
     assert deals["Lending"] == ["Analyst Workings", "Final Sanction Letter & CAM & Spreads",
-                                "Agreements, CP/CS & Disbursement", "Monitoring & Collections"]
+                                "Monitoring & Collections"]
 
 
 def test_every_checklist_row_and_every_old_folder_has_a_place():
@@ -84,8 +84,21 @@ def test_every_checklist_row_and_every_old_folder_has_a_place():
     (_d("deal", "mand~x_8", "Mandate.pdf"),
      "Evam Workings › FY27 › Syndication – not started › NDA & Mandate"),
     (_d("Sanction", "x_9", "CAM v3.md", doc_type="CAM"), "Evam Intelligence › Cipher › CAM"),
+    # Evam's signed agreements are with the project's own (decided 29 Dec 2026); CP/CS and
+    # disbursement proofs are with the final sanction letter
     (_d("sanc_disb", "agmt~x_e", "Facility agreement.pdf"),
-     "Evam Workings › FY27 › Lending – Nov 2026 › Agreements, CP/CS & Disbursement"),
+     "Customer Provided Info › Business Data › FY27 › Project Documents & Agreements"),
+    (_d("sanc_disb", "x_f", "Deed of hypothecation executed.pdf"),
+     "Customer Provided Info › Business Data › FY27 › Project Documents & Agreements"),
+    (_d("sanc_disb", "cpcs~x_g", "CP compliance.pdf"),
+     "Evam Workings › FY27 › Lending – Nov 2026 › Final Sanction Letter & CAM & Spreads"),
+    (_d("sanc_disb", "x_h", "UTR disbursement advice.pdf"),
+     "Evam Workings › FY27 › Lending – Nov 2026 › Final Sanction Letter & CAM & Spreads"),
+    # a file put in the folder that existed only in releases 414 and 415
+    (_d("lend_agmt", "agmt~x_i", "Loan agreement.pdf"),
+     "Customer Provided Info › Business Data › FY27 › Project Documents & Agreements"),
+    (_d("lend_agmt", "x_j", "Disbursement memo.pdf"),
+     "Evam Workings › FY27 › Lending – Nov 2026 › Final Sanction Letter & CAM & Spreads"),
     (_d("meet", "x_d", "Meeting notes.docx"), "Evam Intelligence › VOX"),
     (_d("From Drive", "x_a", "document (5).pdf"), "To be sorted › From Drive"),
     (_d("test folder", "x_b", "a.pdf"), "Other folders › test folder"),
