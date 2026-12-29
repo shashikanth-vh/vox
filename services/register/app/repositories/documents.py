@@ -31,6 +31,7 @@ from app.core.config import get_settings
 from app.core.errors import NotFoundError, ValidationAppError
 from app.models import Document, DocumentChecklistItem
 from app.repositories import fingerprint
+from app.repositories import folders as _folders
 from app.repositories.crud import CRUDRepository
 from app.repositories.subjects import SUBJECTS, derive_links, load_subject
 from app.schemas import resources as s
@@ -233,6 +234,7 @@ async def store_and_register(
         "content_key": analysis.get("content_key"),
         "scan_print": fingerprint.pack_scan(analysis.get("prints")),
         "meta": {"fp_v": fingerprint.FINGERPRINT_VERSION,
+                 **_folders.read_page(analysis.get("head")),     # the year it is for, whose it is
                  **({"repaired": analysis["repaired"]} if analysis.get("repaired") else {}),
                  **({"file_modified": analysis["modified"]} if analysis.get("modified") else {})},
     }

@@ -232,9 +232,10 @@ async def test_files_already_on_record_are_named_by_the_background_pass(client: 
                          "scan (2).pdf", section="fin", slot="x_n3", ctype="application/pdf",
                          meta={"fp_v": fingerprint.FINGERPRINT_VERSION})
     r = await client.get(f"/v1/documents/duplicates/company/{eid}", headers=ADMIN)
-    assert r.json()["still_reading"] == 2, "the never-read file, and the nameless one that was read before"
+    # release 414: a file with no period on record is also read once more, for the year it is for
+    assert r.json()["still_reading"] == 3, "never read; nameless; and one never looked at for its year"
     r = await client.post("/v1/documents/duplicates/check", params={"entity_id": eid}, headers=ADMIN)
-    assert r.json()["read"] == 2 and r.json()["still_reading"] == 0
+    assert r.json()["read"] == 3 and r.json()["still_reading"] == 0
     docs = await _docs(client, eid)
     assert docs[old]["original_filename"].startswith(
         "Balance Sheet - Inframat Industries Private Limited - FY 2023-24")

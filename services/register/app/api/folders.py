@@ -1,0 +1,131 @@
+"""The Data Register's folder structure over HTTP (release 414).
+
+* ``GET  /v1/documents/folders`` — the structure itself (every folder, what goes in it,
+  its checklist rows), for the screens.
+* ``GET  /v1/entities/{id}/documents/places`` — where each of the company's documents is
+  in the structure, and the company's deals (the folders under Evam Workings).
+* ``POST /v1/documents/{id}/move`` — an ADMIN moves a document to another folder (and
+  can set its year, person or deal). Nothing else about the document changes.
+
+The structure and the rules are in :mod:`app.repositories.folders`.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+
+from fastapi import Depends
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+
+from app.api.custom import _ensure_company_read
+from app.core.errors import ForbiddenError, NotFoundError, ValidationAppError
+from app.core.router import api_router
+from app.core.security import RequestContext, get_context
+from app.db.base import AuditLog
+from app.models import Document
+from app.models.trackers import AssetMonetisation, LendingTracker, SyndicationTracker
+from app.repositories import dedupe, folders
+from app.repositories.ingest import DEAD
+
+router = api_router()
+_TRACKERS: dict[str, Any] = {"Lending": LendingTracker, "Syndication": SyndicationTracker,
+                             "AssetMonetisation": AssetMonetisation}
+
+
+async def company_products(ctx: RequestContext, entity_id: uuid.UUID) -> dict[str, list[dict[str, Any]]]:
+    """The company's deals by kind, newest first: the folders under Evam Workings."""
+    out: dict[str, list[dict[str, Any]]] = {}
+    for kind, model in _TRACKERS.items():
+        rows = (await ctx.session.execute(select(model.id, model.created_at).where(
+            model.tenant_id == ctx.tenant_id, model.entity_id == entity_id, model.deleted_at.is_(None))
+            .order_by(model.created_at.desc()))).all()
+        out[kind] = [{"id": rid, "started": at} for rid, at in rows]
+    return out
+
+
+@router.get("/v1/documents/folders", tags=["Documents"],
+            summary="The Data Register's folder structure")
+async def folder_structure(ctx: RequestContext = Depends(get_context)) -> Any:
+    return folders.template()
+
+
+@router.get("/v1/entities/{entity_id}/documents/places", tags=["Documents"],
+            summary="Where each of a company's documents is in the folder structure")
+async def document_places(entity_id: uuid.UUID, ctx: RequestContext = Depends(get_context)) -> Any:
+    await _ensure_company_read(ctx, entity_id)
+    products = await company_products(ctx, entity_id)
+    docs = (await ctx.session.execute(select(Document).options(dedupe._light()).where(
+        Document.tenant_id == ctx.tenant_id, Document.entity_id == entity_id,
+        Document.deleted_at.is_(None), Document.status.notin_(DEAD)))).scalars().all()
+    return {
+        "entity_id": str(entity_id),
+        "products": [{"kind": kind, "id": str(p["id"]), "title": folders.product_label(kind, p["started"]),
+                      "fy": folders.fy_label(folders.fy_of(p["started"])) if p["started"] else None}
+                     for kind, items in products.items() for p in items],
+        "places": {str(d.id): folders.place(d, products) for d in docs},
+    }
+
+
+class MoveIn(BaseModel):
+    folder: str = Field(description="The folder's code (GET /v1/documents/folders), or "
+                                    "'From email' / 'From Drive' for To be sorted")
+    row: str | None = Field(default=None, description="A checklist row of that folder, or null")
+    fy: str | None = Field(default=None, description="'FY26' to set the year; '' to let PRISM read it again")
+    person: str | None = Field(default=None, description="Promoter KYC: whose paper it is")
+    product_id: uuid.UUID | None = Field(default=None, description="Evam Workings: which deal")
+
+
+@router.post("/v1/documents/{doc_id}/move", tags=["Documents"],
+             summary="Admin: move a document to another folder of the structure")
+async def move_document(doc_id: uuid.UUID, payload: MoveIn,
+                        ctx: RequestContext = Depends(get_context)) -> Any:
+    """Only an Admin moves a document. The file, its name, its status and its history stay
+    as they are; the folder (and, when given, the row, year, person or deal) changes, and
+    where it was is kept in ``meta.moved`` and in the audit trail."""
+    if ctx.user is None or not ctx.user.is_admin:
+        raise ForbiddenError("Only an Admin can move a document to another folder.")
+    doc = (await ctx.session.execute(select(Document).options(dedupe._light()).where(
+        Document.tenant_id == ctx.tenant_id, Document.id == doc_id,
+        Document.deleted_at.is_(None)))).scalar_one_or_none()
+    if doc is None:
+        raise NotFoundError(f"document '{doc_id}' not found.")
+    folder = payload.folder.strip()
+    if folder not in folders.LEAVES and folder not in folders.UNSORTED:
+        raise ValidationAppError(f"'{folder}' is not a folder of the Data Register.")
+    row = (payload.row or "").strip() or None
+    if row and folders.ROW_LEAF.get(row) != folder:
+        raise ValidationAppError(f"'{row}' is not a checklist row of that folder.")
+    meta = dict(doc.meta or {})
+    was = {"section": doc.section, "slot_key": doc.slot_key,
+           **{k: meta[k] for k in ("fy", "person", "product") if k in meta}}
+    base = (doc.slot_key or "").split("~")[-1] or f"x_{uuid.uuid4().hex[:12]}"
+    if not base.startswith("x_"):
+        base = f"x_{uuid.uuid4().hex[:12]}"       # it sat on a person's row: now a file of its own
+    doc.section = folder
+    doc.slot_key = f"{row}~{base}" if row else base
+    if payload.fy is not None:
+        fy = payload.fy.strip().upper().replace(" ", "")
+        if fy and folders._fy_year(fy) is None:
+            raise ValidationAppError("The year is written like FY26.")
+        meta.pop("fy", None)
+        if fy:
+            meta["fy"] = folders.fy_label(folders._fy_year(fy) or 0)
+    if payload.person is not None:
+        meta.pop("person", None)
+        if payload.person.strip():
+            meta["person"] = " ".join(payload.person.split())[:120]
+    if payload.product_id is not None:
+        meta["product"] = str(payload.product_id)
+    meta["moved"] = {"by": ctx.actor, "at": datetime.now(UTC).isoformat(), "from": was}
+    meta.pop("review", None)                         # a person has placed it: nothing left to check
+    doc.meta = meta
+    doc.updated_by = ctx.actor
+    ctx.session.add(AuditLog(tenant_id=ctx.tenant_id, actor=ctx.actor, action="document.moved",
+                             resource_type="documents", resource_id=str(doc.id),
+                             changes={"from": was, "to": {"section": doc.section, "slot_key": doc.slot_key}}))
+    await ctx.session.flush()
+    products = await company_products(ctx, doc.entity_id) if doc.entity_id else {}
+    return {"id": str(doc.id), "place": folders.place(doc, products)}

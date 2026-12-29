@@ -33,7 +33,7 @@ from sqlalchemy.orm import defer
 from app import storage as storage_mod
 from app.db.base import AuditLog
 from app.models import Document, Entity
-from app.repositories import fingerprint, naming
+from app.repositories import fingerprint, folders, naming
 from app.repositories.documents import _object_key, analyse_file
 from app.repositories.ingest import DEAD, READER_ROWS, found_by_reader, needs_review
 
@@ -96,8 +96,10 @@ def _pending() -> Any:
     unnamed = and_(or_(~Document.meta.has_key("name_v"),
                        Document.meta["name_v"].as_integer() < naming.NAME_VERSION),
                    naming.nameless_sql(func.coalesce(Document.original_filename, Document.title, "")))
+    # release 414: a file with no period on record whose first page was never read for its year
+    unplaced = and_(~Document.meta.has_key("fy_v"), ~Document.meta.has_key("period"))
     return or_(Document.meta.is_(None), ~Document.meta.has_key("fp_v"),
-               Document.meta["fp_v"].as_integer() < v, unnamed)
+               Document.meta["fp_v"].as_integer() < v, unnamed, unplaced)
 
 
 async def pending_count(session: AsyncSession, tenant_id: uuid.UUID,
@@ -117,7 +119,9 @@ def _read(d: Document) -> bool:
 
 def _owed(d: Document) -> bool:
     """Not read at this version, or nameless and not yet named."""
-    return not _read(d) or naming.owed(d.original_filename or d.title, d.meta)
+    meta = d.meta or {}
+    return (not _read(d) or naming.owed(d.original_filename or d.title, meta)
+            or ("fy_v" not in meta and "period" not in meta))
 
 
 async def read_one(session: AsyncSession, tenant_id: uuid.UUID, d: Document, *, actor: str = "PRISM") -> None:
@@ -128,7 +132,7 @@ async def read_one(session: AsyncSession, tenant_id: uuid.UUID, d: Document, *, 
     blob = await _bytes_of(d)
     if blob is None:
         meta.update(fp_v=fingerprint.FINGERPRINT_VERSION, fp_note="no bytes on record",
-                    name_v=naming.NAME_VERSION)
+                    name_v=naming.NAME_VERSION, fy_v=folders.READ_VERSION)
         meta.pop("fp_try", None)
         d.meta = meta
         return
@@ -146,6 +150,10 @@ async def read_one(session: AsyncSession, tenant_id: uuid.UUID, d: Document, *, 
     meta.pop("fp_try", None)
     if "fp_note" in meta and not str(meta["fp_note"]).startswith("repair not stored"):
         meta.pop("fp_note", None)
+    # what the first page says that places the file: the year it is for, whose it is
+    for k in ("fy_read", "person_read"):
+        meta.pop(k, None)
+    meta.update(folders.read_page(a.get("head")))
     try:
         await naming.apply(session, tenant_id, d, a.get("head"), meta, actor=actor)
     except Exception as exc:  # noqa: BLE001 - a name is a nicety: the file keeps its own
@@ -197,7 +205,7 @@ async def claim(session: AsyncSession, tenant_id: uuid.UUID, n: int = 10) -> lis
         tries = int(m.get("fp_try") or 0) + 1
         if tries > MAX_TRIES:
             m.update(fp_v=fingerprint.FINGERPRINT_VERSION, fp_note="could not be read",
-                     name_v=naming.NAME_VERSION)
+                     name_v=naming.NAME_VERSION, fy_v=folders.READ_VERSION)
             m.pop("fp_claim", None)
         else:
             m.update(fp_try=tries, fp_claim=now.isoformat())

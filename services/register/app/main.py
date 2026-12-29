@@ -27,6 +27,7 @@ from app.api.evidence import router as evidence_router
 from app.api.ews import router as ews_router
 from app.api.export import router as export_router
 from app.api.export_ledger import router as export_ledger_router
+from app.api.folders import router as folders_router
 from app.api.followups import router as followups_router
 from app.api.handover import router as handover_router
 from app.api.imports import router as import_router
@@ -173,6 +174,7 @@ def create_app() -> FastAPI:
         export_ledger_router,
         import_router,
         custom_router,
+        folders_router,
         duplicates_router,
         lead_lookup_router,
         intake_router,

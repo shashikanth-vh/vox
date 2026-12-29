@@ -51,6 +51,8 @@ _RAW: list[tuple[str, str, str]] = [
     ("POST",   r"^/v1/documents/[^/]+/unfold$", "upload_remove_documents"),
     # Release 410: putting back the name a file came with.
     ("POST",   r"^/v1/documents/[^/]+/restore-name$", "upload_remove_documents"),
+    # Release 414: an Admin moves a document to another folder (the Register checks Admin).
+    ("POST",   r"^/v1/documents/[^/]+/move$", "upload_remove_documents"),
     # Request → approve flow.
     ("POST",   r"^/v1/requests$", "request_stage_change"),
     ("POST",   r"^/v1/requests/[^/]+/(approve|reject)$", "approve_stage_change"),
