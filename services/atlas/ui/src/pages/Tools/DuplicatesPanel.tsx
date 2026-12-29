@@ -9,8 +9,9 @@ import UndoIcon from '@mui/icons-material/Undo';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import {
-  REQ_DOCS, duplicatesService, type DupCompany, type DupDoc, type DupGroup,
+  duplicatesService, type DupCompany, type DupDoc, type DupGroup,
 } from '../../services/documentsService';
+import { rowName, whereText } from '../../services/folderTree';
 import { tokens } from '../../theme';
 
 /**
@@ -24,11 +25,8 @@ import { tokens } from '../../theme';
  * numbers PRISM could not read well enough to be sure.
  */
 
-const FOLDER: Record<string, string> = Object.fromEntries([
-  ...REQ_DOCS.map((f) => [f.k, f.t]), ['From email', 'Not sorted yet — from e-mail'], ['From Drive', 'Other — from Drive']]);
-const rowName = (sec?: string | null, row?: string | null) =>
-  (row ? REQ_DOCS.find((f) => f.k === sec)?.d.find((d) => d.k === row)?.n : undefined) || '';
-const where = (d: DupDoc) => [FOLDER[d.section || ''] || d.section || 'No folder', rowName(d.section, d.row)].filter(Boolean).join(' › ');
+// Where a copy is, in the Data Register's folders (release 414).
+const where = (d: DupDoc) => [d.section ? whereText(d.section, d.row) : 'No folder', rowName(d.row)].filter(Boolean).join(' › ');
 const size = (n?: number | null) => (!n ? '' : n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`);
 const day = (iso?: string | null) => {
   if (!iso) return '';

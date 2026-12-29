@@ -2528,6 +2528,7 @@ def create_app() -> FastAPI:
                           x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Any:
         """``{"id": …, "section": "bank", "row": "bs12" | null, "name": "<file name>"}``. The
         next file with the same kind of name (dates and numbers aside) goes there too."""
+        from app.docs import folders as doc_folders
         from app.docs.classify import ROWS
         from app.docs.place import learn
 
@@ -2538,9 +2539,10 @@ def create_app() -> FastAPI:
             return ORJSONResponse(status_code=401, content={"ok": False, "message": "Sign in first."})
         sec = str(payload.get("section") or "").strip()
         row = str(payload.get("row") or "").strip() or None
-        if sec not in {*ROWS, "corr", "meet"}:
+        # a folder of the structure (release 414), or one of the thirteen older codes
+        if sec not in {*ROWS, "corr", "meet"} and not doc_folders.is_folder(sec):
             return ORJSONResponse(status_code=422, content={"ok": False, "message": "Choose a folder."})
-        if row and row not in {r for r, _ in ROWS.get(sec, [])}:
+        if row and row not in {*(r for r, _ in ROWS.get(sec, [])), *doc_folders.rows_of(sec)}:
             return ORJSONResponse(status_code=422,
                                   content={"ok": False, "message": "That row is not in that folder."})
         try:

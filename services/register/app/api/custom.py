@@ -1175,6 +1175,7 @@ def _document_routes(path_prefix: str, subject_type: str) -> None:
         if chosen:
             obj.meta = {**(obj.meta or {}), **chosen}
             await ctx.session.flush()
+            await ctx.session.refresh(obj)      # updated_at is the database's: read it back
         response.headers["ETag"] = f'"{obj.version}"'
         return s.DocumentRead.model_validate(obj)
 
@@ -1351,6 +1352,10 @@ async def resection_documents(payload: _ResectionIn, ctx: RequestContext = Depen
         to = m.section
         slot = reader_slot(d.slot_key or "", to, m.row)
         meta = dict(d.meta or {})
+        # An Admin put it where it is (release 414): a reader's own re-sorting never moves
+        # it again. A person moving it from the review list still can.
+        if meta.get("moved") and not str(m.placed or "").startswith("moved by"):
+            continue
         # placed now, or placed again (a person moved what PRISM placed): on file
         mark = (bool(m.placed) and d.status in ("On File", "Pending")
                 and meta.get("review") in (None, "placed"))

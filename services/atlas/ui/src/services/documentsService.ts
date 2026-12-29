@@ -2,6 +2,7 @@ import { db } from '../api/atlasStore';
 import { localMinute, localDay } from '../api/time';
 import { api, errText, listAll, USE_REAL_API } from '../api/http';
 import { writeAudit } from './auditService';
+import { fallbackPlace, keyOf, type Place, type ProductRef } from './folderTree';
 export interface DocEntry {
   /** Register document id — present for anything actually on file. */
   id?: string;
@@ -33,6 +34,9 @@ export interface DocEntry {
   placedBy?: string;
   /** A zip PRISM could not open (password-protected, damaged…): why it stays as one file. */
   keptAsZip?: string;
+  /** The folder code and slot the register stores it under (what a Replace must reuse),
+   *  and where that is in the folder structure (release 414). */
+  section?: string; slot?: string; place?: Place;
   /** Mock mode only: a data: URI kept in the session. */
   data?: string; inline?: boolean;
 }
@@ -40,6 +44,10 @@ export interface DocEntry {
 export interface DocSource { kind: 'email' | 'drive' | 'upload' | string; label?: string; account?: string;
   at?: string; link?: string; name?: string }
 
+// THE FOLDERS USED UNTIL RELEASE 413. The Data Register now shows the structure in
+// folderTree.ts; these thirteen codes stay valid — a document filed under one is shown in
+// its new folder (the Register maps each code and row), and the mail and Drive readers'
+// own rules are still written against them (a Pulse test reads this list).
 // The required-document checklist, per section (ports v11's REQ_DOCS). `k` is the
 // register's `section`, and each item's `k` its `slot_key` — so what the UI calls a
 // checklist row and what the register calls a document slot are the same thing.
@@ -122,8 +130,87 @@ function toEntry(r: any): DocEntry {
   };
 }
 
+/** A company's Data Register: every live file under the key of the folder it is in
+ *  (folderTree.keyOf(path)), and what the tree is drawn from. */
+export interface RegisterView { docs: DocIndex; places: Place[]; products: ProductRef[] }
+/** An entry PRISM itself made that belongs in a folder beside its files: a filed VOX
+ *  conversation, a PULSE alert, an IRG version. Title and date only. */
+export interface FolderRecord { id: string; title: string; at?: string; note?: string; url?: string | null }
+/** Demo mode has no register: the proposal's own three deals, so Evam Workings shows. */
+const DEMO_PRODUCTS: ProductRef[] = [
+  { kind: 'Lending', id: 'demo-lending', title: 'Lending – Nov 2026', fy: 'FY27' },
+  { kind: 'Syndication', id: 'demo-syndication', title: 'Syndication – Nov 2026', fy: 'FY27' },
+  { kind: 'AssetMonetisation', id: 'demo-am', title: 'Asset Monetisation – Dec 2026', fy: 'FY27' },
+];
+
 export const documentsService = {
   maxInline: INLINE_MAX,
+
+  /**
+   * The company's files in the folder structure (release 414). The register says where
+   * each document is — its folder, and the year, person or deal folder above it; if that
+   * call fails (an older register) the place is worked out here from the folder code.
+   */
+  async register(code: string, entityId?: string): Promise<RegisterView> {
+    if (!USE_REAL_API || !entityId) {
+      const store = mockStore(code);
+      const places: Place[] = Object.keys(store).filter((k) => Object.keys(store[k]).length)
+        .map((k) => { const path = k.split('\n'); return { top: '', leaf: '', path }; });
+      return { docs: store, places, products: DEMO_PRODUCTS };
+    }
+    const docs: DocIndex = {};
+    try {
+      const [rows, placed] = await Promise.all([
+        listAll(`/entities/${entityId}/documents`, { key: 'documents' }),
+        api.get<{ products: ProductRef[]; places: Record<string, Place> }>(`/entities/${entityId}/documents/places`).catch(() => null),
+      ]);
+      const stamp = (r: any) => String(r?.uploaded_at || r?.created_at || '');
+      const best: Record<string, any> = {};
+      rows.forEach((r: any) => {
+        if (!r?.section || !r?.slot_key || String(r.status) === 'Superseded') return;
+        const k = `${r.section}\n${r.slot_key}`;
+        if (!best[k] || stamp(r) > stamp(best[k])) best[k] = r;
+      });
+      const places: Place[] = [];
+      Object.values(best).forEach((r: any) => {
+        const place = placed?.places?.[r.id] || fallbackPlace(r.section, r.slot_key, stamp(r));
+        places.push(place);
+        const at = (docs[keyOf(place.path)] = docs[keyOf(place.path)] || {});
+        // two files from different old folders can share a slot name in one new folder
+        let k = String(r.slot_key);
+        for (let n = 2; at[k]; n++) k = `${r.slot_key}~dup${n}`;
+        at[k] = { ...toEntry(r), section: r.section, slot: r.slot_key, place };
+      });
+      return { docs, places, products: placed?.products || [] };
+    } catch (e) {
+      console.warn('[register] could not read the data register:', e);
+      return { docs, places: [], products: [] };
+    }
+  },
+
+  /** What PRISM itself holds for the company, by folder code (in_vox, in_pulse, cipher_irg). */
+  async records(entityId?: string): Promise<Record<string, FolderRecord[]>> {
+    if (!USE_REAL_API || !entityId) return {};
+    try {
+      const r: any = await api.get(`/entities/${entityId}/documents/records`);
+      return r?.records || {};
+    } catch {
+      return {};                          // an older register: the folders simply show their files
+    }
+  },
+
+  /** An ADMIN moves a document to another folder (and can set its year, person or deal).
+   *  The file, its name, its status and its history stay as they are. */
+  async move(docId: string, to: { folder: string; row?: string | null; fy?: string; person?: string; product_id?: string | null }):
+  Promise<{ ok: boolean; place?: Place; error?: string }> {
+    try {
+      const r: any = await api.post(`/documents/${docId}/move`, to);
+      return { ok: true, place: r?.place };
+    } catch (e: any) {
+      return { ok: false, error: errText(e?.response?.data)
+        || `The register refused the move (HTTP ${e?.response?.status ?? 'no response'}).` };
+    }
+  },
 
   /**
    * Everything on file for this company, indexed by section and slot.
@@ -164,6 +251,9 @@ export const documentsService = {
   async upload(args: {
     code: string; entityId?: string; section: string; slotKey: string;
     title: string; required: boolean; file: File; by: string; sectionTitle: string;
+    /** The folder it was put in (release 414): its key in the tree (demo mode files it
+     *  there), and the year, person or deal folder above it, which the register keeps. */
+    node?: string; fy?: string; person?: string; productId?: string;
   }): Promise<{ ok: boolean; error?: string }> {
     const { code, entityId, section, slotKey, title, required, file, by, sectionTitle } = args;
     if (USE_REAL_API && entityId) {
@@ -173,6 +263,9 @@ export const documentsService = {
       form.append('slot_key', slotKey);
       form.append('title', title);
       form.append('is_required', String(required));
+      if (args.fy) form.append('fy', args.fy);
+      if (args.person) form.append('person', args.person);
+      if (args.productId && !args.productId.startsWith('demo-')) form.append('product_id', args.productId);
       try {
         await api.post(`/entities/${entityId}/documents/upload`, form);
       } catch (e: any) {
@@ -193,7 +286,8 @@ export const documentsService = {
       });
       entry.inline = !!entry.data;
     }
-    const s = mockStore(code); (s[section] = s[section] || {})[slotKey] = entry;
+    const at = args.node || section;
+    const s = mockStore(code); (s[at] = s[at] || {})[slotKey] = entry;
     writeAudit(by, 'Document uploaded', code, `${sectionTitle} · ${title} (${file.name})`);
     return { ok: true };
   },
@@ -467,17 +561,21 @@ export interface ExplorerCompany {
 export interface ExplorerFile {
   id: string; entityId: string; company?: string; companyCode?: string;
   section: string; slot: string; row?: string; entry: DocEntry; uploadedAt: string; meta: any;
+  /** Where it is in the folder structure, and that folder's key (release 414). */
+  path: string[]; at: string;
 }
 
 const DEAD_STATUS = new Set(['Superseded', 'Removed', 'Rejected']);
 
-function toFile(r: any): ExplorerFile {
+function toFile(r: any, place?: Place): ExplorerFile {
   const slot = String(r.slot_key || '');
   const base = slot.split('~')[0];
   const row = base && !base.startsWith('x_') ? base : undefined;
+  const uploadedAt = String(r.uploaded_at || r.created_at || '');
+  const where = place || fallbackPlace(String(r.section || ''), slot, uploadedAt);
   return { id: r.id, entityId: String(r.entity_id || ''), company: r.company, companyCode: r.company_code,
-    section: String(r.section || 'other'), slot, row, entry: toEntry(r),
-    uploadedAt: String(r.uploaded_at || r.created_at || ''), meta: r.meta || {} };
+    section: String(r.section || 'other'), slot, row, entry: { ...toEntry(r), section: r.section, slot, place: where },
+    uploadedAt, meta: r.meta || {}, path: where.path, at: keyOf(where.path) };
 }
 
 /** What an Office file says, as the register read it (release 411): never HTML, only text. */
@@ -506,17 +604,23 @@ export const explorerService = {
   async search(q: string, needsReview: boolean): Promise<{ ok: boolean; items: ExplorerFile[]; complete: boolean; error?: string }> {
     try {
       const r: any = await api.get('/documents/explorer/search', { q, needs_review: needsReview || undefined });
-      return { ok: true, items: (r?.items || []).map(toFile), complete: r?.complete !== false };
+      return { ok: true, items: (r?.items || []).map((x: any) => toFile(x)), complete: r?.complete !== false };
     } catch (e: any) {
       return { ok: false, items: [], complete: true, error: errText(e?.response?.data) || `Search failed (HTTP ${e?.response?.status ?? '?'}).` };
     }
   },
-  async files(entityId: string): Promise<{ ok: boolean; items: ExplorerFile[]; error?: string }> {
+  /** A company's files, each with where the register says it is, and the company's deals
+   *  (the folders under Evam Workings). */
+  async files(entityId: string): Promise<{ ok: boolean; items: ExplorerFile[]; products: ProductRef[]; error?: string }> {
     try {
-      const rows = await listAll(`/entities/${entityId}/documents`, { key: 'documents' });
-      return { ok: true, items: rows.filter((r: any) => !DEAD_STATUS.has(String(r.status))).map(toFile) };
+      const [rows, placed] = await Promise.all([
+        listAll(`/entities/${entityId}/documents`, { key: 'documents' }),
+        api.get<{ products: ProductRef[]; places: Record<string, Place> }>(`/entities/${entityId}/documents/places`).catch(() => null),
+      ]);
+      return { ok: true, products: placed?.products || [],
+        items: rows.filter((r: any) => !DEAD_STATUS.has(String(r.status))).map((r: any) => toFile(r, placed?.places?.[r.id])) };
     } catch (e: any) {
-      return { ok: false, items: [], error: errText(e?.response?.data) || `Could not load the files (HTTP ${e?.response?.status ?? '?'}).` };
+      return { ok: false, items: [], products: [], error: errText(e?.response?.data) || `Could not load the files (HTTP ${e?.response?.status ?? '?'}).` };
     }
   },
   /** The file's bytes as a page-local URL, for an inline preview (revoke it when done). */

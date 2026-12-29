@@ -185,6 +185,102 @@ company. "Client and related / CAM" holds one folder per company's CAM.
   a company's other name in brackets ("ANV Web Ventures (RidEV)") counts.
 - The waiting list is rebuilt on every pass of that person's Drive.
 
+## The Data Register's folders from release 414
+
+The structure the team and Kannan proposed (Dec 2026), with Cipher added. It is defined
+once, in the Register (`services/register/app/repositories/folders.py`); the screens' copy
+(`services/atlas/ui/src/services/folderTemplate.ts`) is generated from it and a test fails
+when the two differ.
+
+```
+Customer Provided Info
+  Company Record     Borrower KYC · Guarantor KYC · Promoter KYC / <person> · Business Profile
+  Business Data      FY27, FY26, FY25, FY24 …  each with:
+                       Financial Statements
+                       Debt Profile & Sanction Letters   (Debt Profile · Sanction Letters)
+                       Project Documents & Agreements
+                       Operational Data   (Stock · Bank · GST statements · Supplier & Customer Data · Order Book)
+                       Customer Clarifications & Correspondence
+Evam Intelligence    VOX · PULSE · Probe · ScoreMe · Bureau reports · Lender & market inputs ·
+                     Other independent reports · Cipher (CAM · IRG · Chitti)
+Evam Workings        FY27 / Lending – Nov 2026      Analyst Workings · Final Sanction Letter & CAM & Spreads ·
+                                                    Agreements, CP/CS & Disbursement · Monitoring & Collections
+                            Syndication – Nov 2026  Analyst Workings · NDA & Mandate · IM & Presentations ·
+                                                    Lender-wise Submissions · Queries & Responses
+                            Asset Monetisation – …  Due Diligence Docs · NDA & Mandate · Teaser & IM · NBOs · Binding Offers
+To be sorted         From e-mail · From Drive
+Other folders        folders people made themselves
+```
+
+**What is stored has not changed.** A document carries a folder code and, on a checklist
+row, the row's key. The thirteen codes below are still valid: the Register says which new
+folder each code and row is, so documents filed before 414, and what the readers file
+today, are in the new structure with nothing moved. A document can also carry a new
+folder's own code (`op_bank`, `in_probe` …): that is what an upload into a folder, an
+Admin's Move and a reviewer's move write.
+
+| Older code | A file on a row goes to the row's folder; a file with no row goes to |
+|---|---|
+| kyc | Borrower KYC (Guarantor KYC when its name says guarantor) |
+| prom | Promoter KYC (Bureau reports for a CIBIL / bureau report) |
+| ops | Business Profile (Order Book, Supplier & Customer Data by name) |
+| fin | Financial Statements (GST Statements for GST returns) |
+| bank | Debt Profile (Sanction Letters, Bank Statements by name) |
+| proj | Project Documents & Agreements |
+| deal | Lender-wise Submissions (Teaser, NBOs, Binding Offers, IM, NDA & Mandate, Lender & market inputs by name) |
+| work, cam | Analyst Workings of the lending line (ScoreMe; Queries & Responses by name) |
+| sanc_disb | Agreements, CP/CS & Disbursement (Final Sanction Letter for a sanction) |
+| monitor | Monitoring & Collections (Stock Statements for stock and ageing) |
+| corr | Customer Clarifications & Correspondence |
+| meet | VOX |
+
+**The levels a document is not told.**
+
+- *The year* (Business Data). A person's choice (an upload into a year's folder, an
+  Admin's Move) comes first. Else the period PRISM read (bank statements, GST returns,
+  accounts). Else the year on the first page. Else the year the file's own name says. Else
+  the year it was received — the screen then says "the paper does not say its year".
+- *The person* (Promoter KYC). The name read on the paper, or the one a person gave. A
+  paper with no name read stays in Promoter KYC itself.
+- *The deal* (Evam Workings). The lending line, syndication or asset sale the document was
+  uploaded to, or an Admin chose; else the company's latest one of that kind. The folder
+  is named for the month the deal was opened, under that month's financial year.
+
+**Moving a document.** Only an Admin, from the file's menu in the Data Register: *Move to
+folder…* — the folder, and its row, year, person or deal. `POST /v1/documents/{id}/move`;
+anyone else gets 403. The move is in the audit trail (`document.moved`) and in the
+document's `meta.moved`. A reviewer can still move a file PRISM placed from the Review
+queue ("Documents placed by PRISM"), now to any of the new folders; PRISM learns the name.
+
+**What the readers do.** Mail and Drive choose a folder by the rules further down (the
+thirteen older codes), and the Register shows the result in its new folder. On top of
+that, from 414:
+
+- *Drive folders in the new structure.* A folder named as in the structure is that
+  folder: Guarantor KYC, Business Profile, Debt Profile, Sanction Letters, GST Statements,
+  Supplier & Customer Data, Order Book, Probe, ScoreMe, Bureau reports, Lender & market
+  inputs, Other independent reports; under Evam Workings the folder is read with the deal
+  it sits under (Analyst Workings and NDA & Mandate differ for a lending line, a
+  syndication and an asset sale). Folders the older rules already read (Financial
+  Statements, Bank Statements, Stock Statements, Project Documents …) keep their older
+  code, so their rows still apply (a GST return in Financial Statements still reaches GST
+  Statements). A level of the structure — Customer Provided Info, Company Record,
+  Business Data, Operational Data, Evam Intelligence, Evam Workings — names no folder: the
+  folder inside it, or the file's name, decides.
+- *Year and person folders.* "FY26", "FY 2025-26" or "2025-26" anywhere above the file is
+  its year; a folder directly under Promoter KYC (or Promoters) with a person's name is
+  whose paper it is. Sent to the Register with the file (`meta.fy`, `meta.person`).
+- *A file whose name and folders say nothing* is read (the model, as before); the list it
+  chooses from is now the new folders, each with what goes in it. It is never offered
+  PRISM's own shelves (VOX, PULSE, Cipher).
+- *A reviewer's move* (Review queue → Documents placed by PRISM) offers the new folders,
+  and the name is learnt as before.
+- Files already on record are not sorted again at the upgrade.
+
+**What PRISM itself made.** Filed VOX conversations, PULSE alerts and IRG versions are
+listed in their folders above the files (`GET /v1/entities/{id}/documents/records`):
+title and date, and the source link of an alert. A CAM draft is a file in Cipher › CAM.
+
 ## Kannan's thirteen Data Register folders (release 385)
 
 The team's decision (4 Dec 2026): Kannan's thirteen folders per company (brief v2,

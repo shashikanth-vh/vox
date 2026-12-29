@@ -71,8 +71,9 @@ def test_every_checklist_row_and_every_old_folder_has_a_place():
      "Customer Provided Info › Business Data › FY27 › Operational Data › Bank Statements"),
     (_d("bank", "x_4", "HDFC Sanction Letter.pdf"),
      "Customer Provided Info › Business Data › FY27 › Debt Profile & Sanction Letters › Sanction Letters"),
+    # its name says the date it is as of: FY26, not the year it came
     (_d("bank", "x_5", "Debt Profile 31.03.2026.xlsx"),
-     "Customer Provided Info › Business Data › FY27 › Debt Profile & Sanction Letters › Debt Profile"),
+     "Customer Provided Info › Business Data › FY26 › Debt Profile & Sanction Letters › Debt Profile"),
     (_d("prom", "dirkyc~x_6", "PAN.pdf", {"person_read": "Sanjay Banka"}),
      "Customer Provided Info › Company Record › Promoter KYC › Sanjay Banka"),
     (_d("prom", "pcibil~x_6", "CIBIL.pdf"), "Evam Intelligence › Bureau reports"),
@@ -165,3 +166,150 @@ def test_the_screens_copy_of_the_structure_is_the_registers():
         pytest.skip("the UI is not in this checkout")
     assert ui.read_text(encoding="utf-8") == folders.ui_copy(), (
         "regenerate: python -m app.repositories.folders > services/atlas/ui/src/services/folderTemplate.ts")
+
+
+@pytest.mark.parametrize("name,want", [
+    ("Balance Sheet FY 2024-25.pdf", 2025), ("Balance Sheet F.Y 2023-2024 IAPL.pdf", 2024),
+    ("Top 10 Customer FY 22-23 to FY 25-26.xlsx", 2026), ("Audited_FY23.pdf", 2023),
+    ("ITR AY 2024-25.pdf", 2024), ("ITR 2024-25 Sandhya.pdf", 2024), ("BS 2024-25.pdf", 2025),
+    ("Debt Profile 31.03.2026.xlsx", 2026), ("GSTR3B_April_2026.pdf", 2027),
+    ("Stock statement Mar-25.xlsx", 2025), ("SS Format Oct-2025.xls", 2026),
+    # these say no year: a bare year, a day of a month, a number that only looks like one
+    ("IAPL 2025.pdf", None), ("Meeting notes 12 Dec.docx", None), ("PO 4500012-24.pdf", None),
+    ("document (5).pdf", None), ("Sanction 2023-2021.pdf", None),
+])
+def test_the_year_a_file_name_says(name, want):
+    assert folders.fy_from_name(name) == want
+
+
+def test_a_paper_that_does_not_say_its_year_is_placed_by_its_name_then_by_when_it_came():
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    def doc(name, meta=None):
+        return SimpleNamespace(section="fin", slot_key="af3~x_1", original_filename=name, title=name,
+                               subject_type="Entity", subject_id="e", doc_type=None, meta=meta or {},
+                               uploaded_at=datetime(2026, 12, 1, tzinfo=UTC), created_at=None)
+
+    named = folders.place(doc("Audited accounts FY 2023-24.pdf"))
+    assert (named["fy"], named["fy_from"]) == ("FY24", "name")
+    silent = folders.place(doc("Audited accounts.pdf"))
+    assert (silent["fy"], silent["fy_from"]) == ("FY27", "received")
+    # what the page said, a period PRISM read, and a person's choice each come before the name
+    assert folders.place(doc("Accounts FY 2023-24.pdf", {"fy_read": 2025}))["fy_from"] == "page"
+    assert folders.place(doc("Accounts FY 2023-24.pdf", {"fy": "FY22"}))["fy"] == "FY22"
+
+
+def test_promoter_papers_with_no_name_read_stay_in_the_folder_itself():
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    def doc(meta):
+        return SimpleNamespace(section="prom", slot_key="dirkyc~x_1", original_filename="Aadhaar.pdf",
+                               title="Aadhaar", subject_type="Entity", subject_id="e", doc_type=None,
+                               meta=meta, uploaded_at=datetime(2026, 12, 1, tzinfo=UTC), created_at=None)
+
+    assert folders.place(doc({}))["path"][-1] == "Promoter KYC"
+    named = folders.place(doc({"person_read": "Ajay K Talwar"}))
+    assert named["path"][-2:] == ["Promoter KYC", "Ajay K Talwar"]
+
+
+def test_a_reader_may_file_under_a_new_folder_and_its_rows():
+    from app.api.custom import READER_SECTIONS
+    from app.repositories.ingest import READER_ROWS, reader_slot
+
+    assert "in_probe" in READER_SECTIONS and "kyc" in READER_SECTIONS
+    assert READER_ROWS["op_bank"] == {"bs12"} and READER_ROWS["bank"] >= {"bs12", "sanc"}
+    assert reader_slot("x_ab", "op_bank", "bs12") == "bs12~x_ab"
+    assert reader_slot("x_ab", "in_probe", "bs12") == "x_ab"
+
+
+async def test_an_upload_into_a_year_or_person_folder_stays_there(client: AsyncClient):
+    """The screen sends the folder the person chose: the same row in two years' folders is
+    two files (neither replaces the other), and each is in the year it was put in."""
+    eid = await _entity(client)
+
+    async def up(slot, name, section="fin_stmt", **fields):
+        r = await client.post(f"/v1/entities/{eid}/documents/upload", headers=ADMIN,
+                              data={"section": section, "slot_key": slot, "title": name, **fields},
+                              files={"file": (name, _text_pdf([f"{name} page one text for the test " * 3]),
+                                              "application/pdf")})
+        assert r.status_code in (200, 201), r.text
+        return r.json()["id"]
+
+    a = await up("af3~u1", "Accounts A.pdf", fy="FY25")
+    b = await up("af3~u2", "Accounts B.pdf", fy="FY24")
+    c = await up("dirkyc~u3", "PAN card.pdf", section="kyc_promoter", person="  Ajay   K Talwar ")
+    places = (await client.get(f"/v1/entities/{eid}/documents/places", headers=ADMIN)).json()["places"]
+    assert places[a]["path"][2] == "FY25" and places[a]["fy_from"] == "set" and places[a]["row"] == "af3"
+    assert places[b]["path"][2] == "FY24"
+    assert places[c]["path"][-2:] == ["Promoter KYC", "Ajay K Talwar"]
+    docs = await _docs(client, eid)
+    assert docs[a]["status"] != "Superseded" and docs[b]["status"] != "Superseded"
+
+
+@pytest.mark.parametrize("section,name,want", [
+    # reports others made about the company, whatever older folder they were filed under
+    ("bank", "Acme CIBIL report.pdf", "in_bureau"), ("prom", "Experian - Ajay.pdf", "in_bureau"),
+    ("bank", "CIBIL consent letter.pdf", "kyc_borrower"),
+    ("work", "Probe42 Acme Steels.pdf", "in_probe"), ("kyc", "Probe report.pdf", "in_probe"),
+    ("fin", "ScoreMe GST analysis.pdf", "in_scoreme"),
+    ("proj", "Valuation report plant.pdf", "in_other"), ("proj", "TEV study.pdf", "in_other"),
+    ("proj", "Legal opinion on title.pdf", "in_other"), ("proj", "Land lease deed.pdf", "proj_docs"),
+    ("ops", "Debtor ageing Mar-26.xlsx", "op_stock"), ("prom", "Guarantor net worth.pdf", "kyc_guarantor"),
+])
+def test_an_older_folders_loose_file_goes_by_what_its_name_says(section, name, want):
+    assert folders.leaf_of(section, "x_1", name)[1] == want
+    # on a checklist row, the row decides, not the name
+    assert folders.leaf_of("fin", "af3~x_1", name)[1] == "fin_stmt"
+
+
+async def test_a_readers_folder_hints_place_the_file_and_an_admins_move_is_not_undone(client: AsyncClient):
+    import json
+
+    eid = await _entity(client)
+
+    async def found(name, section, meta, ref):
+        r = await client.post(f"/v1/entities/{eid}/documents/ingest", headers=ADMIN,
+                              files={"file": (name, _text_pdf([f"{name} some words for the page " * 4]),
+                                              "application/pdf")},
+                              data={"kind": "drive", "source_ref": ref, "account": "ravi@evamfinance.com",
+                                    "section": section, "meta": json.dumps(meta)})
+        assert r.status_code == 201, r.text
+        return r.json()["document"]["id"]
+
+    # the team's Drive: Business Data / FY25 / Financial Statements, and a person's folder
+    bs = await found("Accounts.pdf", "fin", {"fy": "fy25", "placed": "name"}, "h-1")
+    whose = {"person": " Sandhya   Chhabra ", "fy": "nonsense"}
+    pan = await found("PAN card.pdf", "kyc_promoter", whose, "h-2")
+    probe = await found("Acme master data.pdf", "in_probe", {"placed": "name"}, "h-3")
+    places = (await client.get(f"/v1/entities/{eid}/documents/places", headers=ADMIN)).json()["places"]
+    assert places[bs]["path"][2] == "FY25" and places[bs]["fy_from"] == "set"
+    assert places[pan]["path"][-2:] == ["Promoter KYC", "Sandhya Chhabra"]
+    assert places[probe]["path"] == ["Evam Intelligence", "Probe"]
+    assert "fy" not in (await _docs(client, eid))[pan]["meta"]
+
+    # an Admin moves one; a reader's later re-sort leaves it there, a reviewer's move does not
+    r = await client.post(f"/v1/documents/{probe}/move", json={"folder": "in_other"}, headers=ADMIN)
+    assert r.status_code == 200, r.text
+    again = {"id": probe, "section": "in_probe", "placed": "its name and folders"}
+    r = await client.post("/v1/documents/resection", headers=ADMIN, json={"moves": [again]})
+    assert r.json()["moved"] == 0, r.text
+    assert (await _docs(client, eid))[probe]["section"] == "in_other"
+    by_hand = {"id": probe, "section": "in_scoreme", "placed": "moved by a@evamfinance.com"}
+    r = await client.post("/v1/documents/resection", headers=ADMIN, json={"moves": [by_hand]})
+    assert r.json()["moved"] == 1, r.text
+
+
+async def test_prisms_own_entries_are_listed_by_folder(client: AsyncClient):
+    eid = await _entity(client)
+    r = await client.post("/v1/external-intelligence", headers=ADMIN, json={
+        "entity_id": eid, "intel_type": "News", "source": "PULSE", "signal": "AMBER",
+        "title": "Acme Steels wins a 40 MW order", "url": "https://example.com/a"})
+    assert r.status_code == 201, r.text
+    r = await client.get(f"/v1/entities/{eid}/documents/records", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    rec = r.json()["records"]
+    assert [x["title"] for x in rec["in_pulse"]] == ["Acme Steels wins a 40 MW order"]
+    assert rec["in_pulse"][0]["note"] == "AMBER · PULSE" and rec["in_pulse"][0]["url"]
+    assert rec["in_vox"] == [] and rec["cipher_irg"] == []

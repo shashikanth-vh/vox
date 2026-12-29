@@ -61,6 +61,71 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **Data Register: the new folder structure (release 414).** The structure the team and
+  Kannan proposed, with Cipher added, replaces the thirteen folders on every screen:
+  **Customer Provided Info** (Company Record: Borrower KYC, Guarantor KYC, Promoter KYC by
+  person, Business Profile; Business Data by financial year: Financial Statements, Debt
+  Profile & Sanction Letters, Project Documents & Agreements, Operational Data, Customer
+  Clarifications & Correspondence), **Evam Intelligence** (VOX, PULSE, Probe, ScoreMe,
+  Bureau reports, Lender & market inputs, Other independent reports, Cipher: CAM, IRG,
+  Chitti) and **Evam Workings** (by financial year, then each lending line, syndication and
+  asset sale of the company, each with its own folders). Two folders the proposal did not
+  have were agreed on 29 Dec 2026 and sit under each lending line: *Agreements, CP/CS &
+  Disbursement* and *Monitoring & Collections*. "To be sorted" holds what mail and Drive
+  brought that nothing could place; "Other folders" holds folders people made themselves.
+  - **Nothing is moved in the database.** A document keeps its folder code and row; the
+    Register says which new folder each code and row is (`app/repositories/folders.py`),
+    so every document already on file is in the new structure at once, the mail and Drive
+    readers keep working unchanged, and a rollback to 413 loses nothing. No migration.
+  - **The year a paper is for.** Under Business Data a document goes in the financial year
+    it is FOR: the period PRISM read, else the year on its first page, else the year its
+    own name says ("BS FY 2024-25", "Debt Profile 31.03.2026"), else the year it was
+    received, and the screen then says so. The Register reads the first page of files
+    already on record in the background after the upgrade (the same pass that names
+    files); until a file is read it is in the year it came.
+  - **Promoter KYC by person**: the name on the paper makes the person's folder; a paper
+    whose name was not read stays in Promoter KYC itself. "New person" makes a folder.
+  - **The 17 required papers** are counted once each, wherever they are filed; twelve
+    months of statements and three years of accounts are counted across the year folders.
+  - **Move to folder, Admin only.** In the Data Register, a file's menu has *Move to
+    folder…* for an Admin: any folder, and its row, year, person or deal. The Register
+    refuses anyone else (`POST /v1/documents/{id}/move`, 403). The file, its name, its
+    status and its history stay; where it was is kept in the audit trail.
+  - Masters → Documents, the Review queue and Duplicates show the new folders. A reviewer
+    moving a file PRISM placed (Review queue) chooses from the new folders, and PRISM
+    learns that kind of name as before. A reader's own re-sorting never undoes an Admin's
+    Move.
+  - **Mail and Drive.** What the readers find lands in the new structure: the thirteen
+    older codes they file under are mapped by the Register (a row decides; a loose file
+    goes by its name, so a CIBIL report reaches Bureau reports, a Probe or ScoreMe report
+    its own folder, a valuation or legal opinion Other independent reports, a guarantor's
+    papers Guarantor KYC). New for files found from now on:
+    - **Drive folders laid out in the new structure are read as such**: "Guarantor KYC",
+      "Business Profile", "Debt Profile", "Sanction Letters", "GST Statements", "Supplier &
+      Customer Data", "Order Book", "Probe", "ScoreMe", "Bureau reports", "Lender & market
+      inputs", "Other independent reports", and the Evam Workings folders by the deal they
+      sit under ("Syndication – Nov 2026 / Analyst Workings", "Asset Monetisation … /
+      NBOs"). "Customer Provided Info", "Business Data", "Operational Data" and the like
+      name no folder themselves: the folder inside, or the file's name, decides.
+    - **A year folder is the year** ("FY26", "FY 2025-26", "2025-26"), and a folder under
+      Promoter KYC named after a person is that person: the file goes to that year's or
+      person's folder without being read.
+    - **A file whose name and folders say nothing** is read as before; the model now
+      chooses from the new folders (never PRISM's own: VOX, PULSE, Cipher).
+    Files already on record are not sorted again by these rules (no re-sort runs at the
+    upgrade): they are where the mapping puts them, and an Admin moves what is wrong.
+  - **What PRISM itself made is listed in its folder**, above the files: filed VOX
+    conversations under VOX, PULSE alerts under PULSE (with the source link), IRG versions
+    under Cipher › IRG. Titles and dates only; each opens on its own screen. A CAM draft
+    is a file in Cipher › CAM already. Cipher › Chitti is empty until Chitti saves answers
+    (it does not yet).
+  - New routes: `GET /v1/documents/folders`, `GET /v1/entities/{id}/documents/places`,
+    `GET /v1/entities/{id}/documents/records`, `POST /v1/documents/{id}/move`. Upload takes
+    `fy`, `person`, `product_id`; a reader's ingest takes `meta.fy`, `meta.person`.
+  - Deploy the Register, Pulse and the ATLAS screens together. No migration, no new
+    setting. After the upgrade the Register reads the first page of files on record in
+    the background, as it did for names in 410.
+
 - **Documents: a PDF whose heading is stored after its table is now named (release 413).**
   "document (10).pdf" on staging kept its name although its first page is plainly a
   balance sheet. The file stores the table first and the heading ("BALANCE SHEET AS ON

@@ -33,6 +33,144 @@ def test_the_row_keys_are_the_screens_and_the_registers():
     assert {k: set(re.findall(r'"([a-z0-9_]+)"', v)) for k, v in regrows.items()} == screen
 
 
+def test_the_new_folder_codes_are_the_registers():
+    """Release 414: the readers' copy of the new folders against the structure the Register
+    generates for the screens (folderTemplate.ts)."""
+    import json
+
+    from app.docs import folders
+
+    ts = (ROOT / "services/atlas/ui/src/services/folderTemplate.ts").read_text(encoding="utf-8")
+    tpl = json.loads(ts[ts.index("{"):ts.rindex("}") + 1])
+    seen: dict[str, list[str]] = {}
+
+    def walk(items):
+        for it in items:
+            if "code" in it:
+                seen[it["code"]] = [r["k"] for r in it.get("rows", [])]
+            walk(it.get("children", []))
+            walk(it.get("products", []))
+
+    walk(tpl["tops"])
+    assert {k: v[1] for k, v in folders.LEAVES.items()} == seen
+    # the older codes are still the readers' own, and each maps to one of the new folders
+    assert set(tpl["old"]) == {*ROWS, "corr", "meet"}
+    assert set(tpl["old"].values()) <= set(seen)
+    # every row the readers know is on exactly one new folder
+    rows = [r for v in seen.values() for r in v]
+    assert sorted(rows) == sorted({r for rs in ROWS.values() for r, _ in rs})
+
+
+def test_a_person_can_move_a_placed_file_to_a_new_folder_and_prism_learns_it():
+    from app.docs.place import learn
+
+    lessons: dict[str, Any] = {}
+    assert learn(lessons, "Probe42 report Acme.pdf", "in_probe", None, by="a@evam.in")
+    assert next(iter(lessons.values()))["section"] == "in_probe"
+    assert learn({}, "x report.pdf", "not_a_folder", None, by="a@evam.in") is None
+
+
+NEW = ["Acme Steels", "Customer Provided Info"]
+REC, DATA = [*NEW, "Company Record"], [*NEW, "Business Data"]
+OPS25 = [*DATA, "FY25", "Operational Data"]
+DEBT26 = [*DATA, "FY26", "Debt Profile & Sanction Letters"]
+LEND = ["Evam Workings", "FY27", "Lending – Nov 2026"]
+SYN = ["Evam Workings", "FY27", "Syndication – Nov 2026"]
+AM = ["Evam Workings", "FY27", "Asset Monetisation – Dec 2026"]
+
+
+@pytest.mark.parametrize("name,folders,want", [
+    # Drive folders laid out in the new structure (release 414)
+    ("PAN.pdf", [*REC, "Borrower KYC"], ("kyc_borrower", "pan")),
+    ("PAN.pdf", [*REC, "Guarantor KYC"], ("kyc_guarantor", None)),
+    ("Aadhaar.pdf", [*REC, "Promoter KYC", "Ajay K Talwar"], ("kyc_promoter", "dirkyc")),
+    ("Deck.pdf", [*REC, "Business Profile"], ("biz_profile", "profile")),
+    ("Lender wise.xlsx", [*DEBT26, "Debt Profile"], ("debt_profile", None)),
+    ("SBI.pdf", [*DEBT26, "Sanction Letters"], ("debt_sanction", "sanc")),
+    ("April.pdf", [*DATA, "2025-26", "Operational Data", "GST Statements"], ("op_gst", "gstr")),
+    ("Top 10.xlsx", [*OPS25, "Supplier & Customer Data"], ("op_supcust", "cust")),
+    ("Orders.xlsx", [*OPS25, "Order Book"], ("op_orders", None)),
+    # a level of the structure names no folder: the file's own name decides (here: nothing)
+    ("scan1.pdf", OPS25, (None, None)),
+    ("Acme.pdf", ["Evam Intelligence", "Probe"], ("in_probe", None)),
+    ("bsa.pdf", ["Evam Intelligence", "ScoreMe"], ("in_scoreme", None)),
+    ("HDFC offer.pdf", ["Evam Intelligence", "Lender & market inputs"], ("in_lender", None)),
+    ("Valuation.pdf", ["Evam Intelligence", "Other independent reports"], ("in_other", None)),
+    # the same folder name under different deals
+    ("spreads.xlsx", [*LEND, "Analyst Workings"], ("lend_work", "spreads")),
+    ("sizing.xlsx", [*SYN, "Analyst Workings"], ("syn_work", None)),
+    ("signed.pdf", [*SYN, "NDA & Mandate"], ("syn_nda", "mand")),
+    ("signed.pdf", [*AM, "NDA & Mandate"], ("am_nda", None)),
+    ("Sanction.pdf", [*LEND, "Final Sanction Letter & CAM & Spreads"], ("lend_final", "fsanc")),
+    ("x.pdf", [*AM, "NBOs"], ("am_nbo", None)),
+    ("x.pdf", [*AM, "Binding Offers"], ("am_binding", None)),
+    # folders the older rules already read stay on their older codes (the Register maps them)
+    ("Audited BS.pdf", [*DATA, "FY26", "Financial Statements"], ("fin", "af3")),
+    ("HDFC Apr.pdf", [*OPS25, "Bank Statements"], ("bank", "bs12")),
+    ("Mar-25.pdf", [*OPS25, "Stock Statements"], ("monitor", "stock")),
+])
+def test_drive_folders_laid_out_in_the_new_structure(name, folders, want):
+    assert placement(name, folders) == want
+
+
+def test_the_teams_folders_say_the_year_and_the_person():
+    from app.docs.classify import folder_hints
+
+    assert folder_hints(["Business Data", "FY26", "Financial Statements"]) == {"fy": "FY26"}
+    assert folder_hints(["Business Data", "FY 2025-26", "Operational Data"]) == {"fy": "FY26"}
+    assert folder_hints(["Business Data", "2024-25"]) == {"fy": "FY25"}
+    assert folder_hints(["Business Data", "2024-27"]) == {}, "not a financial year"
+    assert folder_hints(["Company Record", "Promoter KYC", "ajay k talwar"]) == {"person": "Ajay K Talwar"}
+    # a folder of papers under Promoter KYC is not a person
+    assert folder_hints(["Company Record", "Promoter KYC", "KYC docs"]) == {}
+    assert folder_hints(["Company Record", "Promoter KYC", "ITR 2024"]) == {}
+    assert folder_hints(["Bank Statements"]) == {}
+
+
+async def test_a_found_file_carries_its_year_and_person_folder_to_the_register():
+    path = "Customers/Acme/Business Data/FY25/Financial Statements/BS.pdf"
+    fields = {"section": "fin", "meta": {"path": path}}
+    out = await place_fields(fields, b"x", "BS.pdf", "application/pdf", None)
+    assert out["meta"]["fy"] == "FY25" and out["row"] == "af3"
+    fields = {"section": "kyc_promoter",
+              "meta": {"path": "Customers/Acme/Company Record/Promoter KYC/Sandhya Chhabra/PAN.pdf"}}
+    out = await place_fields(fields, b"x", "PAN.pdf", "application/pdf", None)
+    assert out["meta"]["person"] == "Sandhya Chhabra" and out["row"] == "dirkyc"
+
+
+async def test_reading_a_document_can_choose_a_new_folder_but_never_prisms_own():
+    from app.docs.content import PROMPT
+
+    assert "in_probe: Evam Intelligence › Probe" in PROMPT and "am_nbo" in PROMPT
+    assert "cipher_cam" not in PROMPT and "in_vox:" not in PROMPT
+
+    class Says:
+        provider = "sarvam"
+
+        def __init__(self, ans):
+            self.ans = ans
+
+        async def ask_json(self, *a, **k):
+            return self.ans
+
+    text = "MASTER DATA REPORT\nCompany charges and directors as per MCA records for Acme Steels"
+    async def read(**ans):
+        return await place_by_content(Says({"confidence": 0.9, **ans}), "scan.pdf", [], text)
+
+    got = await read(section="in_probe", row=None, what="x")
+    assert got and got["section"] == "in_probe" and got["row"] is None
+    got = await read(section="op_bank", row="bs12")
+    assert got and (got["section"], got["row"]) == ("op_bank", "bs12")
+    # a row of another folder is dropped; PRISM's own shelves and made-up folders are refused
+    got = await read(section="op_bank", row="sanc")
+    assert got and got["row"] is None
+    for bad in ("cipher_cam", "in_vox", "somewhere"):
+        assert await read(section=bad) is None
+    # the older codes are still answers
+    got = await read(section="bank", row="bs12")
+    assert got and got["section"] == "bank"
+
+
 @pytest.mark.parametrize("name,folders,want", [
     ("Stock_AsOf_20251231.xlsx", ["Stock Statement"], ("monitor", "stock")),
     ("Mar-25.pdf", ["Stock Statements"], ("monitor", "stock")),

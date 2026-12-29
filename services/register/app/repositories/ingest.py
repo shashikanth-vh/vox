@@ -196,6 +196,18 @@ async def ingest_document(
                 if meta.get(k):
                     m.setdefault(k, meta[k])
             doc.meta = m
+        # Release 414: the team's own Drive folders say the year ("FY26") and whose paper
+        # it is (a person's folder under Promoter KYC). The first source to say so stands;
+        # an Admin's Move still changes it.
+        year = _folders._fy_year(str(meta.get("fy") or "").upper().replace(" ", ""))
+        person = " ".join(str(meta.get("person") or "").split())[:120]
+        if year or person:
+            m = dict(doc.meta or {})
+            if year:
+                m.setdefault("fy", _folders.fy_label(year))
+            if person:
+                m.setdefault("person", person)
+            doc.meta = m
         if doc.status in ("On File", "Pending") and (
                 (kind == "drive" and meta.get("team_folder")) or meta.get("placed")):
             # A file in the team's own customer folder is the team's filing, and a file

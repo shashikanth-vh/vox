@@ -18,7 +18,7 @@ from typing import Any
 
 from fastapi import Depends
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.api.custom import _ensure_company_read
 from app.core.errors import ForbiddenError, NotFoundError, ValidationAppError
@@ -31,6 +31,7 @@ from app.repositories import dedupe, folders
 from app.repositories.ingest import DEAD
 
 router = api_router()
+RECORDS_KEPT = 100                       # entries listed per folder, newest first
 _TRACKERS: dict[str, Any] = {"Lending": LendingTracker, "Syndication": SyndicationTracker,
                              "AssetMonetisation": AssetMonetisation}
 
@@ -67,6 +68,50 @@ async def document_places(entity_id: uuid.UUID, ctx: RequestContext = Depends(ge
                      for kind, items in products.items() for p in items],
         "places": {str(d.id): folders.place(d, products) for d in docs},
     }
+
+
+@router.get("/v1/entities/{entity_id}/documents/records", tags=["Documents"],
+            summary="What PRISM itself holds for a company, by Evam Intelligence folder")
+async def folder_records(entity_id: uuid.UUID, ctx: RequestContext = Depends(get_context)) -> Any:
+    """The entries PRISM made that belong in a folder beside its files: filed VOX
+    conversations, PULSE alerts and IRG versions (a CAM draft is a file already; the Chitti
+    folder is empty until Chitti saves answers). Titles and dates only — each is opened on
+    its own screen, with that screen's own access rules."""
+    from app.models.irg import IrgVersion
+    from app.models.prism import ExternalIntelligence
+    from app.models.vox import VoxConversation
+
+    await _ensure_company_read(ctx, entity_id)
+    out: dict[str, list[dict[str, Any]]] = {"in_vox": [], "in_pulse": [], "cipher_irg": []}
+    talks = (await ctx.session.execute(select(VoxConversation).where(
+        VoxConversation.tenant_id == ctx.tenant_id, VoxConversation.entity_id == entity_id,
+        VoxConversation.deleted_at.is_(None), VoxConversation.erased_at.is_(None),
+        VoxConversation.status == "submitted")
+        .order_by(VoxConversation.meeting_date.desc().nullslast(), VoxConversation.created_at.desc())
+        .limit(RECORDS_KEPT))).scalars().all()
+    for t in talks:
+        who = t.recorder_name or t.recorder_email
+        out["in_vox"].append({"id": str(t.id), "title": f"Conversation recorded by {who}",
+                              "at": (t.meeting_date or t.created_at).isoformat(),
+                              "note": "meeting" if t.recording_mode == "meeting" else t.recording_mode})
+    alerts = (await ctx.session.execute(select(ExternalIntelligence).where(
+        ExternalIntelligence.tenant_id == ctx.tenant_id, ExternalIntelligence.entity_id == entity_id,
+        ExternalIntelligence.deleted_at.is_(None), ExternalIntelligence.is_dismissed.is_(False))
+        .order_by(func.coalesce(ExternalIntelligence.observed_at, ExternalIntelligence.created_at).desc())
+        .limit(RECORDS_KEPT))).scalars().all()
+    for a in alerts:
+        out["in_pulse"].append({"id": str(a.id), "title": a.title or a.intel_type,
+                                "at": (a.observed_at or a.created_at).isoformat(),
+                                "note": " · ".join(x for x in (a.signal, a.source) if x), "url": a.url})
+    grades = (await ctx.session.execute(select(IrgVersion).where(
+        IrgVersion.tenant_id == ctx.tenant_id, IrgVersion.entity_id == entity_id,
+        IrgVersion.deleted_at.is_(None)).order_by(IrgVersion.version_no.desc())
+        .limit(RECORDS_KEPT))).scalars().all()
+    for g in grades:
+        score = f" ({float(g.score):g})" if g.score is not None else ""
+        out["cipher_irg"].append({"id": str(g.id), "at": g.created_at.isoformat(), "note": g.action or "",
+                                  "title": f"IRG version {g.version_no}: {g.rating or 'no grade'}{score}"})
+    return {"entity_id": str(entity_id), "records": out}
 
 
 class MoveIn(BaseModel):

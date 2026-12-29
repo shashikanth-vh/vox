@@ -45,7 +45,7 @@ ROW_TITLES: dict[str, str] = {
     "gst": "GST Registration", "shp": "Shareholding pattern",
     "dirkyc": "Promoter / Director KYC", "pnw": "Promoter net worth statements",
     "pitr": "Promoter ITRs", "pcibil": "Promoter CIBIL / bureau",
-    "profile": "Company profile / deck", "cust": "Customers and order book",
+    "profile": "Company profile / deck", "cust": "Customers and suppliers",
     "orders": "Work orders / LOAs / POs",
     "af3": "Audited financials", "prov": "Provisional financials", "itr": "Company ITR acknowledgements",
     "cma": "Projections / CMA data", "gstr": "GST returns", "stat": "Statutory dues confirmation",
@@ -124,10 +124,16 @@ def text_of(data: bytes, filename: str, mime: str = "") -> str:
 
 
 def _menu() -> str:
+    """The folders of the Data Register (release 414) a found document can go to, each with
+    what goes in it and its checklist rows. PRISM's own shelves are left out."""
+    from app.docs import folders
+
     lines = []
-    for sec, title in SECTION_TITLES.items():
-        rows = ", ".join(f"{r} = {ROW_TITLES[r]}" for r, _ in ROWS.get(sec, []))
-        lines.append(f"- {sec}: {title}" + (f"  (rows: {rows})" if rows else "  (no rows)"))
+    for code, (where, rows, examples) in folders.LEAVES.items():
+        if code in folders.OWN:
+            continue
+        said = ", ".join(f"{r} = {ROW_TITLES[r]}" for r in rows)
+        lines.append(f"- {code}: {where}. {examples}" + (f"  (rows: {said})" if said else "  (no rows)"))
     return "\n".join(lines)
 
 
@@ -137,8 +143,13 @@ the document belongs to, from this list only:
 
 {_menu()}
 
-Notes: "sanc" is another lender's sanction to the company; "fsanc" is Evam's own sanction.
-A promoter's or director's personal papers go to prom; the company's to kyc / fin.
+Notes: the first groups (kyc_, biz_, fin_, debt_, proj_, op_, cust_) are papers the customer
+gave. "debt_sanction" / "sanc" is another lender's sanction to the company; "lend_final" /
+"fsanc" is Evam's own sanction. A promoter's or director's personal papers go to
+kyc_promoter (a bureau report on anyone to in_bureau); a guarantor's to kyc_guarantor; the
+company's own to kyc_borrower or fin_stmt. The in_ folders are reports others made ABOUT the
+company (Probe, ScoreMe, bureau, valuations, legal opinions, lenders' offers and queries).
+lend_, syn_ and am_ are Evam's own work on a loan from Evam, a syndication, or an asset sale.
 Answer with JSON only: {{"section": "<folder code or null>", "row": "<row code or null>",
 "confidence": <0 to 1>, "what": "<what the document is, in under 8 words>"}}.
 Say null when the text does not show what the document is."""
@@ -181,9 +192,13 @@ async def place_by_content(extractor: Any, filename: str, folders: list[str], te
                 conf = float(ans.get("confidence") or 0)
             except (TypeError, ValueError):
                 conf = 0.0
-            if sec not in SECTION_TITLES or conf < MIN_CONFIDENCE:
+            from app.docs import folders as new
+
+            # a folder of the list — or one of the thirteen older codes, still valid
+            known = (new.is_folder(sec) and sec not in new.OWN) or sec in SECTION_TITLES
+            if not known or conf < MIN_CONFIDENCE:
                 return None
-            if row not in {r for r, _ in ROWS.get(sec, [])}:
+            if row not in {*new.rows_of(sec), *(r for r, _ in ROWS.get(sec, []))}:
                 row = ""
             return {"section": sec, "row": row or None, "how": f"read the document ({conf:.2f})",
                     "what": str(ans.get("what") or "")[:80]}

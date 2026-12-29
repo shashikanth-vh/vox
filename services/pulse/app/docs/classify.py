@@ -112,8 +112,68 @@ _FOLDER_RULES: list[tuple[str | None, re.Pattern[str]]] = [(k, re.compile(rx, re
 ]]
 
 
+# Release 414 — Drive folders laid out in the new structure (Customer Provided Info /
+# Evam Intelligence / Evam Workings). Only the names the older rules above read wrongly or
+# not at all are here; they answer with the new folder's own code (app.docs.folders). A
+# dict answers by the kind of deal the folder sits under ("Syndication – Nov 2026").
+# None = a level of the structure that names no folder itself: the next folder decides.
+_L, _S, _A = "Lending", "Syndication", "AssetMonetisation"
+_NEW_FOLDER_RULES: list[tuple[str | dict[str, str] | None, re.Pattern[str]]] = [
+    (k, re.compile(rx, re.I)) for k, rx in [
+        (None, r"^\W*\d*\W*(customer provided info(rmation)?|company record|business data|operational data|"
+               r"evam intelligence|evam workings?|cipher|debt profile\s*(and|&)\s*sanction letters?)\W*$"),
+        ("kyc_borrower", r"borrower'?s? kyc"),
+        ("kyc_guarantor", r"guarantor'?s?\s*kyc|^\W*\d*\W*guarantors?\W*$"),
+        ("kyc_promoter", r"promoter'?s?\s*kyc"),
+        ("biz_profile", r"business profile"),
+        ("lend_final", r"final sanction"),
+        ("debt_profile", r"^\W*\d*\W*debt profile\W*$"),
+        ("debt_sanction", r"^\W*\d*\W*sanction letters?\W*$"),
+        ("op_gst", r"^\W*\d*\W*gst\s*(statements?|returns?)\W*$"),
+        ("op_supcust", r"suppliers?.{0,6}customers?|customers?.{0,6}suppliers?"),
+        ("op_orders", r"^\W*\d*\W*order ?book\W*$"),
+        ("cust_corr", r"customer clarifications?|clarifications?\s*(and|&)\s*correspondence"),
+        ("in_vox", r"^\W*\d*\W*vox\W*$"),
+        ("in_pulse", r"^\W*\d*\W*pulse\W*$"),
+        ("in_probe", r"^\W*\d*\W*probe\s*(42)?(\s*reports?)?\W*$"),
+        ("in_scoreme", r"score ?me"),
+        ("in_bureau", r"bureau reports?"),
+        ("in_lender", r"lenders?\s*(and|&)\s*market"),
+        ("in_other", r"independent reports?"),
+        ({_L: "lend_work", _S: "syn_work", _A: "am_dd"}, r"analyst workings?"),
+        ({_L: "lend_agmt", _S: "lend_agmt", _A: "lend_agmt"}, r"cp\s*/?\s*cs|agreements?,?\s*cp"),
+        ({_L: "syn_nda", _S: "syn_nda", _A: "am_nda"}, r"nda\s*(and|&)\s*mandate|mandate\s*(and|&)\s*nda"),
+        ("am_teaser", r"teaser"),
+        ("syn_im", r"\bim\b\s*(and|&)\s*presentations?"),
+        ("syn_subm", r"lender\W?wise|submissions?"),
+        ("syn_query", r"quer(y|ies)\s*(and|&)\s*responses?"),
+        ("am_dd", r"due diligence"),
+        ("am_nbo", r"\bnbos?\b|non\W?binding"),
+        ("am_binding", r"binding offers?"),
+    ]]
+_KIND_RX = [(_A, re.compile(r"asset\s*(monetis|monetiz|sale)|monetisation|monetization", re.I)),
+            (_S, re.compile(r"syndicat", re.I)), (_L, re.compile(r"\blending\b|\bloan\b", re.I))]
+
+
 def _clean(s: str) -> str:
     return re.sub(r"[_\-.]+", " ", s or "").lower()
+
+
+def _deal_kind(folders: list[str]) -> str:
+    """The kind of deal a folder chain sits under: the innermost folder that names one."""
+    for name in reversed(folders):
+        for kind, rx in _KIND_RX:
+            if rx.search(name or ""):
+                return kind
+    return _L
+
+
+def _new_folder(cleaned: str, folders: list[str]) -> tuple[bool, str | None]:
+    """``(matched, folder code)`` for one folder name against the new structure's names."""
+    for key, rx in _NEW_FOLDER_RULES:
+        if rx.search(cleaned):
+            return True, (key[_deal_kind(folders)] if isinstance(key, dict) else key)
+    return False, None
 
 
 def section_for(filename: str, folders: list[str] | None = None) -> str | None:
@@ -122,6 +182,11 @@ def section_for(filename: str, folders: list[str] | None = None) -> str | None:
     wins over the file name."""
     for name in reversed(folders or []):
         cleaned = _clean(name)
+        hit, leaf = _new_folder(cleaned, folders or [])
+        if hit:
+            if leaf is not None:
+                return leaf
+            continue           # a level of the structure: the folder above, or the name, decides
         for key, rx in _FOLDER_RULES:
             if rx.search(cleaned):
                 if key is not None:
@@ -164,7 +229,7 @@ ROWS: dict[str, list[tuple[str, str]]] = {
     "ops": [("orders", r"work ?orders?|\bloa\b|letter of award|purchase orders?|\bpo\b|\bwo\b"),
             ("cust", r"customers?|order ?book|debtors?|clientele|receivables? ageing|sales ledger"),
             ("profile", r"profile|deck|presentation|pitch|brochure|overview|about us")],
-    "fin": [("gstr", r"gstr|gst ?returns?|\b3b\b|\br1\b"),
+    "fin": [("gstr", r"gstr|gst ?(returns?|statements?)|\b3b\b|\br1\b"),
             ("itr", r"\bitr\b|income tax return|computation|26 ?as|form 3c[abd]|tax audit"),
             ("cma", r"\bcma\b|projections?|forecast|projected"),
             ("prov", r"provisional|unaudited|\bmis\b|management accounts|trial balance|\bytd\b"),
@@ -202,6 +267,56 @@ ROWS: dict[str, list[tuple[str, str]]] = {
                 ("collect", r"collection|repayment|\bemi\b|receipt|nach|installment|instalment")],
 }
 _ROWS_RX = {sec: [(row, re.compile(rx, re.I)) for row, rx in rows] for sec, rows in ROWS.items()}
+
+
+def _new_rows() -> None:
+    """The rows of each new folder (release 414), read with the same words as before, in
+    the order the older folders tried them."""
+    from app.docs import folders as new
+
+    by_row = {row: rx for rows in _ROWS_RX.values() for row, rx in rows}
+    order = [row for rows in ROWS.values() for row, _ in rows]
+    for code, (_, rows, _what) in new.LEAVES.items():
+        _ROWS_RX[code] = [(r, by_row[r]) for r in sorted(rows, key=order.index) if r in by_row]
+
+
+_new_rows()
+
+_FY_FOLDER_RX = re.compile(r"^\W*(?:f\W?y\W*)?(20\d{2})\W*-\W*(\d{2}|20\d{2})\W*$|"
+                           r"^\W*f\W?y\W*(\d{2}|20\d{2})\W*$", re.I)
+_PERSON_HOME_RX = re.compile(r"promoter'?s?\s*kyc|"
+                             r"^\W*\d*\W*promoters?(\s*(and|&)\s*(management|directors?))?\W*$", re.I)
+_NOT_A_PERSON_RX = re.compile(r"\b(kyc|pan|aadhaa?r|itr|cibil|net ?worth|documents?|docs?|papers?|"
+                              r"statements?|passport|photos?|others?|misc|personal|individual|"
+                              r"directors?|promoters?|guarantors?|fy|ay)\b|\d", re.I)
+
+
+def folder_hints(folders: list[str] | None) -> dict[str, str]:
+    """What the team's own folders say beyond the folder itself (release 414): the
+    financial year of an "FY26" / "FY 2025-26" / "2025-26" folder, and the person a
+    folder directly under "Promoter KYC" is named after."""
+    out: dict[str, str] = {}
+    chain = [f for f in (folders or []) if (f or "").strip()]
+    for name in reversed(chain):
+        m = _FY_FOLDER_RX.match(name.strip())
+        if not m:
+            continue
+        if m.group(3):
+            year = int(m.group(3)[-2:])
+        elif int(m.group(2)[-2:]) == (int(m.group(1)) + 1) % 100:
+            year = int(m.group(2)[-2:])
+        else:
+            continue
+        out["fy"] = f"FY{year:02d}"
+        break
+    for i, name in enumerate(chain[:-1]):
+        inner = " ".join(re.sub(r"[_.]+", " ", chain[i + 1]).split())
+        words = inner.split()
+        if (_PERSON_HOME_RX.search(_clean(name)) and 2 <= len(words) <= 4
+                and all(re.fullmatch(r"[A-Za-z][A-Za-z'.]*", w) for w in words)
+                and not _NOT_A_PERSON_RX.search(inner)):
+            out["person"] = " ".join(w if w.isupper() and len(w) <= 2 else w.capitalize() for w in words)
+    return out
 
 
 def row_for(section: str | None, filename: str, folders: list[str] | None = None) -> str | None:

@@ -6,7 +6,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../../auth/AuthContext';
 import { entitiesService } from '../../services/entitiesService';
 import { driveService, mailboxService, placedService, type DriveFolder, type FetchItem, type FiledItem, type LeftOutItem, type PlacedItem, type QueueItem } from '../../services/mailboxService';
-import { REQ_DOCS, documentsService, duplicatesService } from '../../services/documentsService';
+import { documentsService, duplicatesService } from '../../services/documentsService';
+import { LEAVES, ROW_LEAF, ROW_NAME, leafCode, whereText } from '../../services/folderTree';
 import { clientsService } from '../../services/clientsService';
 import DuplicatesPanel from './DuplicatesPanel';
 import { tokens } from '../../theme';
@@ -800,12 +801,15 @@ function FiledByPrism() {
   );
 }
 
-/** Folder titles and row names, from the Data Register's own checklist. */
-const FOLDERS: { k: string; t: string; rows: { k: string; n: string }[] }[] = [
-  ...REQ_DOCS.map((f) => ({ k: f.k, t: f.t, rows: f.d.map((d) => ({ k: d.k, n: d.n })) })),
-];
-const folderName = (k: string) => FOLDERS.find((f) => f.k === k)?.t || k;
-const rowName = (sec: string, r?: string | null) => (r ? FOLDERS.find((f) => f.k === sec)?.rows.find((x) => x.k === r)?.n || r : '');
+/** The Data Register's folders (release 414) and the checklist rows in each. A document
+ *  filed under one of the thirteen older codes is shown — and moved from — its new folder. */
+const FOLDERS: { k: string; t: string; top: string; rows: { k: string; n: string }[] }[] = Object.values(LEAVES).map((l) => ({
+  k: l.code, top: l.where[0], t: l.where.slice(1).join(' › '), rows: l.rows.map((r) => ({ k: r.k, n: r.n })) }));
+const FOLDER_TOPS = [...new Set(FOLDERS.map((f) => f.top))];
+const folderName = (k: string, r?: string | null) => whereText(k, r);
+const rowName = (_sec: string, r?: string | null) => (r ? ROW_NAME[r] || r : '');
+/** The new folder a stored (folder code, row) is in: the code itself, the row's folder, or the old code's own. */
+const leafOf = (sec: string, r?: string | null) => leafCode(sec, r) || FOLDERS[0].k;
 const monthName = (ym: string) => {
   const [y, m] = ym.split('-').map(Number);
   return new Date(y, (m || 1) - 1, 1).toLocaleString('en-IN', { month: 'short', year: 'numeric' });
@@ -829,7 +833,7 @@ function PlacedByPrism() {
     staleTime: 60_000,
   });
   const rows = (data?.items || []).filter((r) => !q
-    || `${r.company} ${r.name} ${folderName(r.section)} ${rowName(r.section, r.row)} ${r.placed_by}`.toLowerCase().includes(q.toLowerCase()));
+    || `${r.company} ${r.name} ${folderName(r.section, r.row)} ${rowName(r.section, r.row)} ${r.placed_by}`.toLowerCase().includes(q.toLowerCase()));
   const refresh = () => void qc.invalidateQueries({ queryKey: ['placed'] });
   const accept = async (ids: string[]) => {
     setBusy(ids.length > 1 ? 'all' : ids[0]);
@@ -875,7 +879,7 @@ function PlacedByPrism() {
       <Stack spacing={0.75}>
         {rows.slice(0, 300).map((r) => {
           const m = moving[r.id];
-          const fold = FOLDERS.find((f) => f.k === (m?.sec || r.section));
+          const fold = FOLDERS.find((f) => f.k === (m?.sec || leafOf(r.section, r.row)));
           return (
             <Paper key={r.id} variant="outlined" sx={{ p: 1.1, borderRadius: 1.5 }}>
               <Stack direction="row" spacing={1} alignItems="baseline" flexWrap="wrap" useFlexGap>
@@ -884,7 +888,7 @@ function PlacedByPrism() {
                 {r.period && <Chip size="small" variant="outlined" label={periodText(r.period)} />}
               </Stack>
               <Typography sx={{ fontSize: 12.5 }}>
-                → <b>{folderName(r.section)}</b>{r.row ? <> › <b>{rowName(r.section, r.row)}</b></> : ' (in the folder, no row)'}
+                → <b>{folderName(r.section, r.row)}</b>{r.row ? <> › <b>{rowName(r.section, r.row)}</b></> : ' (in the folder, no row)'}
               </Typography>
               <Typography sx={{ fontSize: 12, color: tokens.muted }}>
                 by {r.placed_by || 'its name and folders'}{r.what ? ` · “${r.what}”` : ''}{r.at ? ` · ${day(r.at)}` : ''}
@@ -894,12 +898,16 @@ function PlacedByPrism() {
                 <Button size="small" variant="contained" disabled={!!busy} onClick={() => void accept([r.id])}>
                   {busy === r.id && !m ? 'Accepting…' : 'Looks right'}
                 </Button>
-                {!m && <Button size="small" disabled={!!busy} onClick={() => setMoving((s) => ({ ...s, [r.id]: { sec: r.section, row: r.row || '' } }))}>Move…</Button>}
+                {!m && <Button size="small" disabled={!!busy} onClick={() => setMoving((s) => ({ ...s, [r.id]: { sec: leafOf(r.section, r.row), row: r.row && ROW_LEAF[r.row] === leafOf(r.section, r.row) ? r.row : '' } }))}>Move…</Button>}
                 {m && (
                   <>
                     <TextField select size="small" label="Folder" value={m.sec} SelectProps={{ native: true }} sx={{ minWidth: 260 }}
                       onChange={(e) => setMoving((s) => ({ ...s, [r.id]: { sec: e.target.value, row: '' } }))}>
-                      {FOLDERS.map((f) => <option key={f.k} value={f.k}>{f.t}</option>)}
+                      {FOLDER_TOPS.map((top) => (
+                        <optgroup key={top} label={top}>
+                          {FOLDERS.filter((f) => f.top === top).map((f) => <option key={f.k} value={f.k}>{f.t}</option>)}
+                        </optgroup>
+                      ))}
                     </TextField>
                     <TextField select size="small" label="Row" value={m.row} SelectProps={{ native: true }} sx={{ minWidth: 240 }}
                       onChange={(e) => setMoving((s) => ({ ...s, [r.id]: { ...m, row: e.target.value } }))}>

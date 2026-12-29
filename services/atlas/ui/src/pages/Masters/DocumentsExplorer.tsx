@@ -20,9 +20,10 @@ import DownloadIcon from '@mui/icons-material/Download';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import { useQuery } from '@tanstack/react-query';
 import {
-  REQ_DOCS, documentsService, explorerService, needsReview,
+  documentsService, explorerService, needsReview,
   type ExplorerCompany, type ExplorerFile, type Preview,
 } from '../../services/documentsService';
+import { TOP, buildTree, countTree, keyOf, rowName, within, type FolderNode } from '../../services/folderTree';
 import DataRegisterDialog from '../Deals/DataRegisterDialog';
 import { PreviewPane } from '../../components/documents/FileView';
 import { tokens } from '../../theme';
@@ -31,21 +32,16 @@ import { tokens } from '../../theme';
  * Masters → Documents: every company's Data Register as a file explorer.
  *
  * Left, the companies that hold documents (newest activity first, filterable, with how
- * many wait for review). Middle, a company's thirteen folders as tiles, then a folder's
+ * many wait for review). Middle, the company's folders (Customer Provided Info, Evam
+ * Intelligence, Evam Workings — release 414) as tiles, each opening to its own folders and
  * files. Right, a preview: PDFs, images and text open in place; other files download.
  * The search box above looks through every company's files at once. What each person
  * sees is the register's rule — all companies, or only their own.
  */
 
-const UNSORTED: { k: string; t: string }[] = [
-  { k: 'From email', t: 'Not sorted yet — from e-mail' },
-  { k: 'From Drive', t: 'Other — from Drive' },
-];
-const FOLDER_TITLE: Record<string, string> = Object.fromEntries(
-  [...REQ_DOCS.map((f) => [f.k, f.t]), ...UNSORTED.map((f) => [f.k, f.t]), ['other', 'Other']]);
-const folderTitle = (k: string) => FOLDER_TITLE[k] || k;
-const rowTitle = (sec: string, row?: string) =>
-  (row ? REQ_DOCS.find((f) => f.k === sec)?.d.find((d) => d.k === row)?.n : undefined) || '';
+/** Where a file is, as words: "Business Data › FY26 › Operational Data › Bank Statements". */
+const whereOf = (f: ExplorerFile) => (f.path.length > 2 ? f.path.slice(1) : f.path).join(' › ');
+const rowTitle = (f: ExplorerFile) => rowName(f.row);
 
 const day = (iso?: string | null) => {
   if (!iso) return '';
@@ -138,16 +134,16 @@ function FileTable({ files, withCompany, onOpen, onDownload }: {
             <Box sx={{ minWidth: 0 }}>
               <Typography noWrap sx={{ fontSize: 13.5, fontWeight: 600 }} title={f.entry.name}>{f.entry.name}</Typography>
               <Typography noWrap sx={{ fontSize: 11.5, color: tokens.muted }}>
-                {[size(f.entry.size), withCompany ? rowTitle(f.section, f.row) : '', f.entry.period ? periodText(f.entry.period) : '',
+                {[size(f.entry.size), withCompany ? rowTitle(f) : '', f.entry.period ? periodText(f.entry.period) : '',
                   f.entry.cameAs ? `came as ${f.entry.cameAs}` : ''].filter(Boolean).join(' · ')}
               </Typography>
             </Box>
           </Stack>
           <Typography noWrap sx={{ fontSize: 12.5, display: { xs: 'none', md: 'block' } }}>
-            {withCompany ? <><b>{f.company}</b> <span style={{ color: tokens.muted }}>{f.companyCode}</span></> : rowTitle(f.section, f.row) || <span style={{ color: tokens.muted }}>In the folder</span>}
+            {withCompany ? <><b>{f.company}</b> <span style={{ color: tokens.muted }}>{f.companyCode}</span></> : rowTitle(f) || <span style={{ color: tokens.muted }}>In the folder</span>}
           </Typography>
           <Typography noWrap sx={{ fontSize: 12.5, display: { xs: 'none', md: 'block' } }}>
-            {withCompany ? folderTitle(f.section) : periodText(f.entry.period) || <span style={{ color: tokens.muted }}>—</span>}
+            {withCompany ? <span title={whereOf(f)}>{whereOf(f)}</span> : periodText(f.entry.period) || <span style={{ color: tokens.muted }}>—</span>}
           </Typography>
           <Typography noWrap sx={{ fontSize: 12.5, display: { xs: 'none', md: 'block' } }}>{sourceOf(f)}</Typography>
           <Box sx={{ display: { xs: 'none', md: 'block' } }}><Status f={f} /></Box>
@@ -220,7 +216,7 @@ function PreviewDrawer({ file, onClose, onDownload, onOpenRegister, onChanged }:
             <Box sx={{ minWidth: 0, flex: 1 }}>
               <Typography noWrap sx={{ fontSize: 15, fontWeight: 700 }} title={e.name}>{e.name}</Typography>
               <Typography noWrap sx={{ fontSize: 12, color: tokens.muted }}>
-                {[file.company, folderTitle(file.section), rowTitle(file.section, file.row)].filter(Boolean).join(' › ')}
+                {[file.company, whereOf(file), rowTitle(file)].filter(Boolean).join(' › ')}
               </Typography>
             </Box>
             <Button size="small" variant="contained" startIcon={<DownloadIcon />} onClick={() => onDownload(file)}>Download</Button>
@@ -247,7 +243,7 @@ function PreviewDrawer({ file, onClose, onDownload, onOpenRegister, onChanged }:
                     {nameErr && <Typography sx={{ fontSize: 12, color: tokens.bad }}>{nameErr}</Typography>}
                   </Box>
                 )}
-                {[['Folder', folderTitle(file.section)], ['Checklist row', rowTitle(file.section, file.row) || 'In the folder (no row)'],
+                {[['Folder', whereOf(file)], ['Checklist row', rowTitle(file) || 'In the folder (no row)'],
                   ['Period', periodText(e.period) || '—'], ['Size', size(e.size) || '—'], ['Added', day(file.uploadedAt)],
                   ['By', e.by || '—'], ...(e.placedBy ? [['Placed by PRISM', e.placedBy]] : [])].map(([k, v]) => (
                   <Box key={k}>
@@ -292,7 +288,7 @@ const readView = (): View => {
 type Tile = { k: string; t: string };
 type Counts = Record<string, { n: number; review: number }>;
 const newestFirst = (a: ExplorerFile, b: ExplorerFile) => b.uploadedAt.localeCompare(a.uploadedAt);
-const folderColor = (k: string, empty: boolean) => (empty ? tokens.muted : UNSORTED.some((u) => u.k === k) ? tokens.am : '#E0A82E');
+const folderColor = (k: string, empty: boolean) => (empty ? tokens.muted : within(k, TOP.unsorted) ? tokens.am : '#E0A82E');
 
 function ViewSwitch({ view, onChange, columns = true }: { view: View; onChange: (v: View) => void; columns?: boolean }) {
   const opts: [View, string, JSX.Element][] = [
@@ -353,74 +349,87 @@ function IconsView({ tiles, counts, files, withCompany, onFolder, onOpen }: {
 
 const LIST_COLS = 'minmax(0,2.6fr) minmax(0,1.5fr) 90px 120px 150px 40px';
 
-/** List: every folder as a row that opens in place, its files beneath — no page change. */
-function TreeView({ tiles, counts, files, onOpen, onDownload }: {
-  tiles: Tile[]; counts: Counts; files: ExplorerFile[]; onOpen: (f: ExplorerFile) => void; onDownload: (f: ExplorerFile) => void;
+/** List: every folder as a row that opens in place — its folders, then its files. */
+function TreeView({ roots, counts, files, onOpen, onDownload }: {
+  roots: FolderNode[]; counts: Counts; files: ExplorerFile[]; onOpen: (f: ExplorerFile) => void; onDownload: (f: ExplorerFile) => void;
 }) {
-  const [openK, setOpenK] = useState<Set<string>>(new Set());
+  const [openK, setOpenK] = useState<Set<string>>(new Set(roots.map((r) => r.key)));
   const toggle = (k: string) => setOpenK((o) => { const n = new Set(o); if (n.has(k)) n.delete(k); else n.add(k); return n; });
   const head = (t: string) => <Typography sx={{ fontSize: 11.5, fontWeight: 700, color: tokens.muted, textTransform: 'uppercase', letterSpacing: '.04em' }}>{t}</Typography>;
+  const folderRow = (t: FolderNode, depth: number): JSX.Element => {
+    const x = counts[t.key]; const empty = !x?.n; const isOpen = openK.has(t.key) && !empty;
+    const inside = isOpen ? files.filter((f) => f.at === t.key).sort(newestFirst) : [];
+    return (
+      <Box key={t.key}>
+        <Box role="button" tabIndex={empty ? -1 : 0} aria-expanded={isOpen} onClick={() => { if (!empty) toggle(t.key); }}
+          onKeyDown={(e) => { if (e.key === 'Enter' && !empty) toggle(t.key); }}
+          sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: LIST_COLS }, gap: 1.5, pl: 1.5 + depth * 2.5, pr: 1.5, py: 0.75, alignItems: 'center',
+            borderTop: `1px solid ${tokens.line}`, cursor: empty ? 'default' : 'pointer', opacity: empty ? 0.5 : 1,
+            bgcolor: isOpen && !depth ? '#E3F2EE' : 'transparent', '&:hover': empty ? {} : { bgcolor: isOpen && !depth ? '#E3F2EE' : '#F0F7F6' } }}>
+          <Stack direction="row" spacing={0.5} alignItems="center" sx={{ minWidth: 0 }}>
+            {empty ? <Box sx={{ width: 20 }} /> : isOpen ? <ExpandMoreIcon fontSize="small" /> : <ChevronRightIcon fontSize="small" />}
+            <FolderIcon sx={{ color: folderColor(t.key, empty) }} />
+            <Typography noWrap sx={{ fontSize: 13.5, fontWeight: depth ? 500 : 700 }}>{t.title}</Typography>
+          </Stack>
+          <Typography sx={{ fontSize: 12.5, color: tokens.muted, display: { xs: 'none', md: 'block' } }}>
+            {empty ? 'Empty' : `${x.n} file${x.n === 1 ? '' : 's'}`}
+          </Typography>
+          <span /><span />
+          <Typography sx={{ fontSize: 12, color: '#8A5D0F', fontWeight: 700, display: { xs: 'none', md: 'block' } }}>{x?.review ? `${x.review} to review` : ''}</Typography>
+          <span />
+        </Box>
+        {isOpen && t.children.filter((ch) => counts[ch.key]?.n).map((ch) => folderRow(ch, depth + 1))}
+        {inside.map((f) => (
+          <Box key={f.id} role="button" tabIndex={0} onClick={() => onOpen(f)} onKeyDown={(e) => { if (e.key === 'Enter') onOpen(f); }}
+            sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 40px', md: LIST_COLS }, gap: 1.5, pl: 5 + (depth + 1) * 2.5, pr: 1.5, py: 0.6, alignItems: 'center',
+              borderTop: `1px solid ${tokens.line}`, cursor: 'pointer', '&:hover, &:focus-visible': { bgcolor: '#F0F7F6', outline: 'none' } }}>
+            <Stack direction="row" spacing={1} alignItems="center" sx={{ minWidth: 0 }}>
+              <FileBadge name={f.entry.name} px={22} />
+              <Typography noWrap sx={{ fontSize: 13 }} title={f.entry.name}>{f.entry.name}</Typography>
+            </Stack>
+            <Typography noWrap sx={{ fontSize: 12.5, display: { xs: 'none', md: 'block' } }}>
+              {rowTitle(f) || <span style={{ color: tokens.muted }}>In the folder</span>}
+            </Typography>
+            <Typography sx={{ fontSize: 12.5, display: { xs: 'none', md: 'block' } }}>{size(f.entry.size)}</Typography>
+            <Typography sx={{ fontSize: 12.5, display: { xs: 'none', md: 'block' } }}>{day(f.uploadedAt)}</Typography>
+            <Box sx={{ display: { xs: 'none', md: 'block' } }}><Status f={f} /></Box>
+            <IconButton size="small" aria-label={`Download ${f.entry.name}`} onClick={(e) => { e.stopPropagation(); onDownload(f); }}>
+              <DownloadIcon fontSize="small" />
+            </IconButton>
+          </Box>
+        ))}
+      </Box>
+    );
+  };
   return (
     <Paper variant="outlined" sx={{ borderRadius: 2, overflow: 'hidden' }}>
       <Box sx={{ display: { xs: 'none', md: 'grid' }, gridTemplateColumns: LIST_COLS, gap: 1.5, px: 1.5, py: 1, bgcolor: tokens.paper }}>
         {head('Name')}{head('Checklist row')}{head('Size')}{head('Added')}{head('Status')}<span />
       </Box>
-      {tiles.map((t) => {
-        const x = counts[t.k]; const empty = !x?.n; const isOpen = openK.has(t.k);
-        const inside = isOpen ? files.filter((f) => f.section === t.k).sort(newestFirst) : [];
-        return (
-          <Box key={t.k}>
-            <Box role="button" tabIndex={empty ? -1 : 0} aria-expanded={isOpen} onClick={() => { if (!empty) toggle(t.k); }}
-              onKeyDown={(e) => { if (e.key === 'Enter' && !empty) toggle(t.k); }}
-              sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: LIST_COLS }, gap: 1.5, px: 1.5, py: 0.75, alignItems: 'center',
-                borderTop: `1px solid ${tokens.line}`, cursor: empty ? 'default' : 'pointer', opacity: empty ? 0.5 : 1,
-                bgcolor: isOpen ? '#E3F2EE' : 'transparent', '&:hover': empty ? {} : { bgcolor: isOpen ? '#E3F2EE' : '#F0F7F6' } }}>
-              <Stack direction="row" spacing={0.5} alignItems="center" sx={{ minWidth: 0 }}>
-                {empty ? <Box sx={{ width: 20 }} /> : isOpen ? <ExpandMoreIcon fontSize="small" /> : <ChevronRightIcon fontSize="small" />}
-                <FolderIcon sx={{ color: folderColor(t.k, empty) }} />
-                <Typography noWrap sx={{ fontSize: 13.5, fontWeight: 600 }}>{t.t}</Typography>
-              </Stack>
-              <Typography sx={{ fontSize: 12.5, color: tokens.muted, display: { xs: 'none', md: 'block' } }}>
-                {empty ? 'Empty' : `${x.n} file${x.n === 1 ? '' : 's'}`}
-              </Typography>
-              <span /><span />
-              <Typography sx={{ fontSize: 12, color: '#8A5D0F', fontWeight: 700, display: { xs: 'none', md: 'block' } }}>{x?.review ? `${x.review} to review` : ''}</Typography>
-              <span />
-            </Box>
-            {inside.map((f) => (
-              <Box key={f.id} role="button" tabIndex={0} onClick={() => onOpen(f)} onKeyDown={(e) => { if (e.key === 'Enter') onOpen(f); }}
-                sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 40px', md: LIST_COLS }, gap: 1.5, pl: 6.5, pr: 1.5, py: 0.6, alignItems: 'center',
-                  borderTop: `1px solid ${tokens.line}`, cursor: 'pointer', '&:hover, &:focus-visible': { bgcolor: '#F0F7F6', outline: 'none' } }}>
-                <Stack direction="row" spacing={1} alignItems="center" sx={{ minWidth: 0 }}>
-                  <FileBadge name={f.entry.name} px={22} />
-                  <Typography noWrap sx={{ fontSize: 13 }} title={f.entry.name}>{f.entry.name}</Typography>
-                </Stack>
-                <Typography noWrap sx={{ fontSize: 12.5, display: { xs: 'none', md: 'block' } }}>
-                  {rowTitle(f.section, f.row) || <span style={{ color: tokens.muted }}>In the folder</span>}
-                </Typography>
-                <Typography sx={{ fontSize: 12.5, display: { xs: 'none', md: 'block' } }}>{size(f.entry.size)}</Typography>
-                <Typography sx={{ fontSize: 12.5, display: { xs: 'none', md: 'block' } }}>{day(f.uploadedAt)}</Typography>
-                <Box sx={{ display: { xs: 'none', md: 'block' } }}><Status f={f} /></Box>
-                <IconButton size="small" aria-label={`Download ${f.entry.name}`} onClick={(e) => { e.stopPropagation(); onDownload(f); }}>
-                  <DownloadIcon fontSize="small" />
-                </IconButton>
-              </Box>
-            ))}
-          </Box>
-        );
-      })}
+      {roots.map((t) => folderRow(t, 0))}
     </Paper>
   );
 }
 
 /** Columns: folders › the folder's files › the file (a preview and its details). */
-function ColumnsView({ tiles, counts, files, folder, onFolder, onOpen, onDownload }: {
-  tiles: Tile[]; counts: Counts; files: ExplorerFile[]; folder: string | null; onFolder: (k: string) => void;
+function ColumnsView({ roots, counts, files, folder, onFolder, onOpen, onDownload }: {
+  roots: FolderNode[]; counts: Counts; files: ExplorerFile[]; folder: string | null; onFolder: (k: string) => void;
   onOpen: (f: ExplorerFile) => void; onDownload: (f: ExplorerFile) => void;
 }) {
   const [sel, setSel] = useState<ExplorerFile | null>(null);
   useEffect(() => { setSel(null); }, [folder]);
-  const inside = useMemo(() => (folder ? files.filter((f) => f.section === folder).sort(newestFirst) : []), [files, folder]);
+  const inside = useMemo(() => (folder ? files.filter((f) => within(f.at, folder)).sort(newestFirst) : []), [files, folder]);
+  // every folder that holds something, indented under its own (the three top folders always)
+  const tiles = useMemo(() => {
+    const out: (Tile & { depth: number })[] = [];
+    const visit = (n: FolderNode, depth: number) => {
+      if (depth && !counts[n.key]?.n) return;
+      out.push({ k: n.key, t: n.title, depth });
+      n.children.forEach((ch) => visit(ch, depth + 1));
+    };
+    roots.forEach((r) => visit(r, 0));
+    return out;
+  }, [roots, counts]);
   const { pv, err, loading } = usePreview(sel);
   const item = (on: boolean) => ({ display: 'flex', alignItems: 'center', gap: 1, px: 1.25, py: 0.75, cursor: 'pointer',
     bgcolor: on ? tokens.teal : 'transparent', color: on ? '#fff' : tokens.ink, '&:hover': { bgcolor: on ? tokens.teal : '#F0F7F6' } });
@@ -434,9 +443,9 @@ function ColumnsView({ tiles, counts, files, folder, onFolder, onOpen, onDownloa
           return (
             <Box key={t.k} role="button" tabIndex={empty ? -1 : 0} onClick={() => { if (!empty) onFolder(t.k); }}
               onKeyDown={(e) => { if (e.key === 'Enter' && !empty) onFolder(t.k); }}
-              sx={{ ...item(on), opacity: empty ? 0.45 : 1, cursor: empty ? 'default' : 'pointer' }}>
+              sx={{ ...item(on), pl: 1.25 + t.depth * 1.75, opacity: empty ? 0.45 : 1, cursor: empty ? 'default' : 'pointer' }}>
               <FolderIcon fontSize="small" sx={{ color: on ? '#fff' : folderColor(t.k, empty) }} />
-              <Typography noWrap sx={{ fontSize: 13, flex: 1 }} title={t.t}>{t.t}</Typography>
+              <Typography noWrap sx={{ fontSize: 13, flex: 1, fontWeight: t.depth ? 400 : 700 }} title={t.t}>{t.t}</Typography>
               <Typography sx={{ fontSize: 11.5, opacity: 0.8 }}>{x?.n || ''}</Typography>
               {!empty && <ChevronRightIcon fontSize="small" sx={{ opacity: 0.7 }} />}
             </Box>
@@ -465,7 +474,7 @@ function ColumnsView({ tiles, counts, files, folder, onFolder, onOpen, onDownloa
             <Box sx={{ p: 1.5 }}>
               <Typography sx={{ fontSize: 14, fontWeight: 700, overflowWrap: 'anywhere' }}>{sel.entry.name}</Typography>
               <Box sx={{ my: 0.75 }}><Status f={sel} /></Box>
-              {[['Checklist row', rowTitle(sel.section, sel.row) || 'In the folder'], ['Period', periodText(sel.entry.period) || '—'],
+              {[['Folder', whereOf(sel)], ['Checklist row', rowTitle(sel) || 'In the folder'], ['Period', periodText(sel.entry.period) || '—'],
                 ['Size', size(sel.entry.size) || '—'], ['Added', day(sel.uploadedAt)], ['Source', sourceOf(sel)], ['By', sel.entry.by || '—'],
                 ...(sel.entry.cameAs ? [['Came as', `${sel.entry.cameAs} — named by PRISM; Open to put it back`]] : [])].map(([k, v]) => (
                 <Stack key={k} direction="row" spacing={1} sx={{ fontSize: 12.5, py: 0.2 }}>
@@ -511,7 +520,7 @@ function GalleryView({ files, withCompany, onOpen, onDownload }: {
         <Box sx={{ flex: 1, minWidth: 0 }}>
           <Typography noWrap sx={{ fontSize: 14, fontWeight: 700 }} title={cur.entry.name}>{cur.entry.name}</Typography>
           <Typography noWrap sx={{ fontSize: 12, color: tokens.muted }}>
-            {[withCompany ? cur.company : '', folderTitle(cur.section), rowTitle(cur.section, cur.row), size(cur.entry.size), day(cur.uploadedAt), `${i + 1} of ${files.length}`].filter(Boolean).join(' · ')}
+            {[withCompany ? cur.company : '', whereOf(cur), rowTitle(cur), size(cur.entry.size), day(cur.uploadedAt), `${i + 1} of ${files.length}`].filter(Boolean).join(' · ')}
           </Typography>
         </Box>
         <Status f={cur} />
@@ -562,9 +571,10 @@ export default function DocumentsExplorer() {
   });
   const files = useQuery({
     queryKey: ['explorer', 'files', company?.entity_id],
-    queryFn: async () => { const r = await explorerService.files(company!.entity_id); if (!r.ok) throw new Error(r.error); return r.items; },
+    queryFn: async () => { const r = await explorerService.files(company!.entity_id); if (!r.ok) throw new Error(r.error); return r; },
     enabled: !!company, staleTime: 60_000,
   });
+  const fileList = files.data?.items;
   const searching = debouncedQ.length >= 2 || needsOnly;
   const search = useQuery({
     queryKey: ['explorer', 'search', debouncedQ, needsOnly],
@@ -584,24 +594,26 @@ export default function DocumentsExplorer() {
   const totals = useMemo(() => (comps.data || []).reduce((t, c) => ({ docs: t.docs + c.documents, review: t.review + c.needs_review,
     withDocs: t.withDocs + (c.documents > 0 ? 1 : 0) }), { docs: 0, review: 0, withDocs: 0 }), [comps.data]);
 
-  const folderFiles = useMemo(() => {
-    const words = inFolderQ.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    return (files.data || []).filter((f) => (!folder || f.section === folder)
-      && words.every((w) => `${f.entry.name} ${rowTitle(f.section, f.row)} ${periodText(f.entry.period)}`.toLowerCase().includes(w)));
-  }, [files.data, folder, inFolderQ]);
+  // The company's folders: the structure, its years, people and deals, and where each file is.
+  const tree = useMemo(() => buildTree({
+    places: (fileList || []).map((f) => f.entry.place!).filter(Boolean), products: files.data?.products || [] }), [fileList, files.data?.products]);
   const perFolder = useMemo(() => {
-    const m: Record<string, { n: number; review: number }> = {};
-    (files.data || []).forEach((f) => {
-      const x = (m[f.section] = m[f.section] || { n: 0, review: 0 });
-      x.n += 1; if (needsReview(f.entry)) x.review += 1;
-    });
-    return m;
-  }, [files.data]);
-  const tiles = useMemo(() => [
-    ...REQ_DOCS.map((f) => ({ k: f.k, t: f.t })),
-    ...UNSORTED.filter((u) => perFolder[u.k]),
-    ...Object.keys(perFolder).filter((k) => !FOLDER_TITLE[k] || k === 'other').map((k) => ({ k, t: folderTitle(k) })),
-  ], [perFolder]);
+    const at: Record<string, ExplorerFile[]> = {};
+    (fileList || []).forEach((f) => { (at[f.at] = at[f.at] || []).push(f); });
+    return countTree(tree, (k) => at[k] || [], (f) => needsReview(f.entry));
+  }, [tree, fileList]);
+  const node: FolderNode | undefined = folder ? tree.nodes[folder] : undefined;
+  const tiles = useMemo(() => (node ? node.children : tree.roots).map((n) => ({ k: n.key, t: n.title })), [node, tree.roots]);
+  const matches = (f: ExplorerFile) => {
+    const words = inFolderQ.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return words.every((w) => `${f.entry.name} ${rowTitle(f)} ${periodText(f.entry.period)} ${whereOf(f)}`.toLowerCase().includes(w));
+  };
+  /** Everything in the open folder, its folders' files included. */
+  const folderFiles = useMemo(() => (fileList || []).filter((f) => (!folder || within(f.at, folder)) && matches(f)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [fileList, folder, inFolderQ]);
+  /** The files directly in the open folder (its own folders are tiles beside them). */
+  const ownFiles = useMemo(() => folderFiles.filter((f) => f.at === folder), [folderFiles, folder]);
 
   const pickCompany = (c: ExplorerCompany) => { setCompany(c); setFolder(null); setInFolderQ(''); setQ(''); setNeedsOnly(false); };
   const download = async (f: ExplorerFile) => {
@@ -728,7 +740,9 @@ export default function DocumentsExplorer() {
                 <Link component="button" underline="hover" onClick={() => { setCompany(null); setFolder(null); }}>Documents</Link>
                 {folder ? <Link component="button" underline="hover" onClick={() => { setFolder(null); setInFolderQ(''); }}>{company.name}</Link>
                   : <Typography sx={{ fontWeight: 700 }}>{company.name}</Typography>}
-                {folder && <Typography sx={{ fontWeight: 700 }}>{folderTitle(folder)}</Typography>}
+                {(node?.path || []).map((seg, i, all) => (i === all.length - 1
+                  ? <Typography key={i} sx={{ fontWeight: 700 }}>{seg}</Typography>
+                  : <Link key={i} component="button" underline="hover" onClick={() => { setFolder(keyOf(all.slice(0, i + 1))); setInFolderQ(''); }}>{seg}</Link>))}
               </Breadcrumbs>
               <Stack direction="row" spacing={1} alignItems="center" sx={{ flexWrap: 'wrap', rowGap: 1 }}>
                 <ViewSwitch view={shown} onChange={setView} columns={!phone} />
@@ -742,43 +756,46 @@ export default function DocumentsExplorer() {
             {files.error && <Alert severity="error" sx={{ fontSize: 12.5, mb: 1 }}>{String((files.error as Error).message)}</Alert>}
             {files.isLoading && <Typography sx={{ fontSize: 13, color: tokens.muted }}>Opening the company's folders…</Typography>}
 
-            {!folder && files.data && files.data.length === 0 && (
+            {!folder && fileList && fileList.length === 0 && (
               <Alert severity="info" sx={{ fontSize: 12.5, mb: 1.25 }}>
                 Nothing on file for {company.name} yet. Upload in its <b>Data Register</b>, or connect the mailbox
                 or Drive folder its documents come from.
               </Alert>
             )}
-            {shown === 'columns' && files.data && files.data.length > 0 && (
-              <ColumnsView tiles={tiles} counts={perFolder} files={files.data} folder={folder}
+            {shown === 'columns' && fileList && fileList.length > 0 && (
+              <ColumnsView roots={tree.roots} counts={perFolder} files={fileList} folder={folder}
                 onFolder={(k) => { setFolder(k); setInFolderQ(''); }} onOpen={setOpen} onDownload={(f) => void download(f)} />
             )}
-            {shown === 'list' && !folder && files.data && files.data.length > 0 && (
-              <TreeView tiles={tiles} counts={perFolder} files={files.data} onOpen={setOpen} onDownload={(f) => void download(f)} />
+            {shown === 'list' && fileList && fileList.length > 0 && (
+              <TreeView key={folder || ''} roots={node ? [node] : tree.roots} counts={perFolder} files={fileList} onOpen={setOpen} onDownload={(f) => void download(f)} />
             )}
-            {shown === 'gallery' && files.data && files.data.length > 0 && (
-              <GalleryView files={folder ? [...folderFiles].sort(newestFirst) : [...files.data].sort(newestFirst)}
+            {shown === 'gallery' && fileList && fileList.length > 0 && (
+              <GalleryView files={folder ? [...folderFiles].sort(newestFirst) : [...fileList].sort(newestFirst)}
                 onOpen={setOpen} onDownload={(f) => void download(f)} />
             )}
-            {shown === 'icons' && !folder && files.data && (
+            {shown === 'icons' && !folder && fileList && (
               <>
                 <IconsView tiles={tiles} counts={perFolder} onFolder={(k) => setFolder(k)} onOpen={setOpen} />
-                {(files.data.length > 0) && (
+                {(fileList.length > 0) && (
                   <Box sx={{ mt: 2 }}>
                     <Typography sx={{ fontSize: 13, fontWeight: 700, mb: 0.75 }}>Latest files</Typography>
-                    <FileTable files={[...files.data].sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt)).slice(0, 8)}
+                    <FileTable files={[...fileList].sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt)).slice(0, 8)}
                       onOpen={setOpen} onDownload={(f) => void download(f)} />
                   </Box>
                 )}
               </>
             )}
 
-            {folder && files.data && (shown === 'list' || shown === 'icons') && (
+            {folder && fileList && shown === 'icons' && (
               <>
-                <TextField size="small" placeholder={`Filter ${folderFiles.length} file(s) in this folder`} value={inFolderQ}
-                  onChange={(e) => setInFolderQ(e.target.value)} sx={{ mb: 1, minWidth: { sm: 340 } }} inputProps={{ 'aria-label': 'Filter files in this folder' }} />
-                {!folderFiles.length ? <Typography sx={{ fontSize: 13, color: tokens.muted }}>No file matches.</Typography>
-                  : shown === 'icons' ? <IconsView files={[...folderFiles].sort(newestFirst)} onOpen={setOpen} />
-                    : <FileTable files={folderFiles} onOpen={setOpen} onDownload={(f) => void download(f)} />}
+                {node?.leaf?.examples && <Typography sx={{ fontSize: 12.5, color: tokens.muted, mb: 1 }}>{node.leaf.examples}</Typography>}
+                {(ownFiles.length > 0 || inFolderQ) && (
+                  <TextField size="small" placeholder={`Filter ${ownFiles.length} file(s) in this folder`} value={inFolderQ}
+                    onChange={(e) => setInFolderQ(e.target.value)} sx={{ mb: 1, minWidth: { sm: 340 } }} inputProps={{ 'aria-label': 'Filter files in this folder' }} />
+                )}
+                {!tiles.length && !ownFiles.length
+                  ? <Typography sx={{ fontSize: 13, color: tokens.muted }}>{inFolderQ ? 'No file matches.' : 'Nothing in this folder yet.'}</Typography>
+                  : <IconsView tiles={tiles} counts={perFolder} files={[...ownFiles].sort(newestFirst)} onFolder={(k) => { setFolder(k); setInFolderQ(''); }} onOpen={setOpen} />}
               </>
             )}
           </Box>

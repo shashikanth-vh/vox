@@ -22,7 +22,7 @@ import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from app.docs.classify import ROWS, _clean, placement, row_for
+from app.docs.classify import ROWS, _clean, folder_hints, placement, row_for
 from app.docs.content import place_by_content, text_of
 from app.docs.period import COVERAGE_ROWS, period_of
 from app.docs.resort import _is_company_folder
@@ -105,6 +105,9 @@ async def place_fields(fields: dict[str, Any], content: bytes, filename: str, mi
         # it is still the team's filing — on file, in "From Drive" (Dec 2026: review only
         # where PRISM is unsure of the COMPANY, never just of the folder). From mail it
         # waits for a person.
+    # the team's own folders also say the year ("FY26") and whose paper it is (a person's
+    # folder under Promoter KYC): the Register files it in that year's / person's folder
+    meta.update({k: v for k, v in folder_hints(hints).items() if not meta.get(k)})
     if f.get("section"):
         row = f.get("row")
         period = period_for(row, filename, hints)
@@ -120,7 +123,9 @@ def learn(lessons: dict[str, Any], filename: str, section: str, row: str | None,
     """A person moved a document PRISM placed: the next file with the same kind of name
     goes where they put it. Returns the signature learnt, or None."""
     sig = name_signature(filename)
-    if not sig or section not in {*ROWS, "corr", "meet"}:
+    from app.docs import folders
+
+    if not sig or (section not in {*ROWS, "corr", "meet"} and not folders.is_folder(section)):
         return None
     old = lessons.get(sig) or {}
     lessons[sig] = {"section": section, "row": row, "by": by, "example": filename[:120],
