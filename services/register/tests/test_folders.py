@@ -140,6 +140,9 @@ async def test_documents_are_in_the_new_structure_and_an_admin_moves_one(client:
     r = await client.post(f"/v1/documents/{loose['document']['id']}/move", json=move, headers=ADMIN)
     assert r.status_code == 200, r.text
     assert r.json()["place"]["path"] == ["Evam Intelligence", "Other independent reports"]
+    # it was waiting for someone to say where it goes: now it is on file, and says who put it there
+    moved = (await _docs(client, eid))[loose["document"]["id"]]["meta"]
+    assert moved["review"] == "placed" and moved["placed_by"].startswith("moved by ")
     # to a checklist row of a year folder, with the year set by hand
     r = await client.post(f"/v1/documents/{debt['document']['id']}/move", headers=ADMIN,
                           json={"folder": "debt_sanction", "row": "sanc", "fy": "FY25"})

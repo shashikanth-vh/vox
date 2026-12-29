@@ -136,8 +136,17 @@ async def test_the_whole_file_downloads_as_one_zip(client: AsyncClient, monkeypa
         assert r.headers["content-type"].startswith("application/zip")
         assert 'filename="ZIPCO-documents.zip"' in r.headers["content-disposition"]
         zf = zipfile.ZipFile(io.BytesIO(r.content))
-        assert sorted(zf.namelist()) == ["Financials/audit.pdf",
-                                         "KYC & Constitutional/pan (2).pdf",
-                                         "KYC & Constitutional/pan.pdf"]
-        assert zf.read("Financials/audit.pdf") == b"%PDF-1.4 audit"
+        # In the Data Register's folders (release 414): the audited accounts are on a
+        # checklist row, so they are under Business Data in the year they came (nothing in
+        # them says a year); a folder a person named is under "Other folders".
+        from datetime import UTC, datetime
+
+        from app.repositories import folders
+
+        fy = folders.fy_label(folders.fy_of(datetime.now(UTC)))
+        audit = f"Customer Provided Info/Business Data/{fy}/Financial Statements/audit.pdf"
+        assert sorted(zf.namelist()) == [audit,
+                                         "Other folders/KYC & Constitutional/pan (2).pdf",
+                                         "Other folders/KYC & Constitutional/pan.pdf"]
+        assert zf.read(audit) == b"%PDF-1.4 audit"
         assert r.headers["x-packed"] == "3" and r.headers["x-skipped"] == "0"

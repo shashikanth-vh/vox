@@ -28,7 +28,7 @@ from app.db.base import AuditLog
 from app.models import Document
 from app.models.trackers import AssetMonetisation, LendingTracker, SyndicationTracker
 from app.repositories import dedupe, folders
-from app.repositories.ingest import DEAD
+from app.repositories.ingest import DEAD, needs_review
 
 router = api_router()
 RECORDS_KEPT = 100                       # entries listed per folder, newest first
@@ -165,7 +165,9 @@ async def move_document(doc_id: uuid.UUID, payload: MoveIn,
     if payload.product_id is not None:
         meta["product"] = str(payload.product_id)
     meta["moved"] = {"by": ctx.actor, "at": datetime.now(UTC).isoformat(), "from": was}
-    meta.pop("review", None)                         # a person has placed it: nothing left to check
+    if needs_review(doc):
+        # a found paper waiting for someone to say where it goes: an Admin just did
+        meta.update({"review": "placed", "placed_by": f"moved by {ctx.actor}"})
     doc.meta = meta
     doc.updated_by = ctx.actor
     ctx.session.add(AuditLog(tenant_id=ctx.tenant_id, actor=ctx.actor, action="document.moved",

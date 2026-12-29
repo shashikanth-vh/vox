@@ -1709,14 +1709,17 @@ _ARCHIVE_MAX_BYTES = 200 * 1024 * 1024
 async def download_document_archive(
     entity_id: uuid.UUID, ctx: RequestContext = Depends(get_context),
 ) -> Any:
-    """One click for the whole file: current (non-superseded) documents, foldered
-    by section, bytes pulled from inline storage or the object store. A document
-    with no bytes on record is left out and counted in ``X-Skipped``."""
+    """One click for the whole file: current (non-superseded) documents, in the Data
+    Register's folders (release 414: "Customer Provided Info/Business Data/FY26/…"),
+    bytes pulled from inline storage or the object store. A document with no bytes on
+    record is left out and counted in ``X-Skipped``."""
     import io
     import zipfile
     from pathlib import PurePosixPath
 
+    from app.api.folders import company_products
     from app.models import Entity
+    from app.repositories import folders as _structure
 
     await _ensure_company_read(ctx, entity_id)
     ent = (await ctx.session.execute(select(Entity).where(
@@ -1729,6 +1732,7 @@ async def download_document_archive(
         Document.deleted_at.is_(None), Document.status != "Superseded")
         .order_by(Document.section, Document.uploaded_at))).scalars().all()
 
+    products = await company_products(ctx, entity_id)
     store = storage_mod.get_storage()
     buf = io.BytesIO()
     names: set[str] = set()
@@ -1752,7 +1756,8 @@ async def download_document_archive(
                 raise ValidationAppError(
                     "This company's file is over 200 MB — download the documents "
                     "individually.")
-            folder = re.sub(r"[\\/]+", "-", (d.section or "Other").strip()) or "Other"
+            folder = "/".join(re.sub(r"[\\/:*?\"<>|]+", "-", seg).strip() or "Other"
+                              for seg in _structure.place(d, products)["path"])
             leaf = PurePosixPath(d.original_filename or d.title or str(d.id)).name
             stem, suffix = (leaf.rsplit(".", 1) + [""])[:2] if "." in leaf else (leaf, "")
             name, n = f"{folder}/{leaf}", 2

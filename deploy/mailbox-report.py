@@ -114,6 +114,30 @@ SECTION = {"kyc": "Company KYC & Corporate Documents", "prom": "Promoters & Mana
            "cam": "Credit Appraisal & Approvals", "sanc_disb": "Sanctions, Agreements & Disbursements",
            "monitor": "Monitoring & Collections", "corr": "General Correspondence & Clarifications",
            "meet": "Meetings & Meeting Records", "comp": "Compliance & Bureau (retired)"}
+# The folders from release 414: a file moved or uploaded into one carries its code. A file
+# under an older code is shown with the older folder's name above (where it was filed).
+SECTION.update({
+    "kyc_borrower": "Borrower KYC", "kyc_guarantor": "Guarantor KYC", "kyc_promoter": "Promoter KYC",
+    "biz_profile": "Business Profile", "fin_stmt": "Financial Statements",
+    "debt_profile": "Debt Profile & Sanction Letters › Debt Profile",
+    "debt_sanction": "Debt Profile & Sanction Letters › Sanction Letters",
+    "proj_docs": "Project Documents & Agreements", "op_stock": "Operational Data › Stock Statements",
+    "op_bank": "Operational Data › Bank Statements", "op_gst": "Operational Data › GST Statements",
+    "op_supcust": "Operational Data › Supplier & Customer Data",
+    "op_orders": "Operational Data › Order Book", "cust_corr": "Customer Clarifications & Correspondence",
+    "in_vox": "VOX", "in_pulse": "PULSE", "in_probe": "Probe", "in_scoreme": "ScoreMe",
+    "in_bureau": "Bureau reports", "in_lender": "Lender & market inputs",
+    "in_other": "Other independent reports", "cipher_cam": "Cipher › CAM", "cipher_irg": "Cipher › IRG",
+    "cipher_chitti": "Cipher › Chitti", "lend_work": "Lending › Analyst Workings",
+    "lend_final": "Lending › Final Sanction Letter & CAM & Spreads",
+    "lend_agmt": "Lending › Agreements, CP/CS & Disbursement",
+    "lend_monitor": "Lending › Monitoring & Collections", "syn_work": "Syndication › Analyst Workings",
+    "syn_nda": "Syndication › NDA & Mandate", "syn_im": "Syndication › IM & Presentations",
+    "syn_subm": "Syndication › Lender-wise Submissions", "syn_query": "Syndication › Queries & Responses",
+    "am_dd": "Asset Monetisation › Due Diligence Docs", "am_nda": "Asset Monetisation › NDA & Mandate",
+    "am_teaser": "Asset Monetisation › Teaser & IM", "am_nbo": "Asset Monetisation › NBOs",
+    "am_binding": "Asset Monetisation › Binding Offers",
+})
 
 
 def ts(v: Any) -> str:

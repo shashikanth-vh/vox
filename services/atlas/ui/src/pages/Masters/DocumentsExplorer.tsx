@@ -75,7 +75,7 @@ function Status({ f }: { f: ExplorerFile }) {
   const e = f.entry;
   const [label, fg, bg] = e.status === 'Verified' ? ['Accepted', tokens.ok, tokens.okBg]
     : e.review === 'team-drive' ? ['On file · team Drive', tokens.ink, tokens.paper]
-      : e.review === 'placed' ? ['On file · placed by PRISM', tokens.ink, tokens.paper]
+      : e.review === 'placed' ? [e.placedBy?.startsWith('moved by') ? 'On file · moved here' : 'On file · placed by PRISM', tokens.ink, tokens.paper]
         : needsReview(e) ? ['Needs review', '#8A5D0F', '#FBEFD5'] : ['On file', tokens.ink, tokens.paper];
   return (
     <Box component="span" title={e.placedBy ? `Placed by ${e.placedBy}` : undefined}

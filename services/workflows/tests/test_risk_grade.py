@@ -566,3 +566,30 @@ def test_the_report_leads_with_coverage_flags_and_figures():
     assert "🔴 **BOI CC overdrawn**" in md and "| Revenue (₹ lakh) | 1,102.55 | 1,876.30 |" in md
     assert "| TOL / TNW | — | 3.40× |" in md and "| Unverified |" in md
     assert "W-1.pdf — on file but not read (no text)" in md
+
+
+def test_the_data_registers_new_folders_have_names_here():
+    """Release 414: a document can carry one of the new folders' codes. The IRG names the
+    folder each file it read came from, and takes a KYC paper's kind from its folder."""
+    import json
+    import pathlib
+
+    from app import risk_grade as rg
+
+    ui = pathlib.Path(__file__).resolve().parents[2] / "atlas/ui/src/services/folderTemplate.ts"
+    ts = ui.read_text(encoding="utf-8")
+    tpl = json.loads(ts[ts.index("{"):ts.rindex("}") + 1])
+    codes: set[str] = set()
+
+    def walk(items):
+        for it in items:
+            if "code" in it:
+                codes.add(it["code"])
+            walk(it.get("children", []))
+            walk(it.get("products", []))
+
+    walk(tpl["tops"])
+    assert set(rg.NEW_SECTION_NAMES) == codes
+    assert rg.section_name("op_bank") == "Operational Data › Bank Statements"
+    assert rg.section_name("bank") == "Banking & Existing Borrowings", "the older codes keep their names"
+    assert rg.kind_of("scan_0041.pdf", "kyc_promoter") == "KYC"

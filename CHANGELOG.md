@@ -119,6 +119,12 @@ to that release arrives with this upgrade. In order:
     under Cipher › IRG. Titles and dates only; each opens on its own screen. A CAM draft
     is a file in Cipher › CAM already. Cipher › Chitti is empty until Chitti saves answers
     (it does not yet).
+  - **Elsewhere.** "Download all" packs the zip in the new folders ("Customer Provided
+    Info/Business Data/FY26/Financial Statements/…"). The "already on file" notice, the IRG's
+    list of files read, the mailbox activity report (`deploy/mailbox-report.py`) and what
+    Chitti is told about a company's documents name the new folders. If
+    `WORKFLOWS_RISK_GRADE_DOC_SECTIONS` was set to folder names (the default is `all`), add
+    the new names for files uploaded from now on.
   - New routes: `GET /v1/documents/folders`, `GET /v1/entities/{id}/documents/places`,
     `GET /v1/entities/{id}/documents/records`, `POST /v1/documents/{id}/move`. Upload takes
     `fy`, `person`, `product_id`; a reader's ingest takes `meta.fy`, `meta.person`.

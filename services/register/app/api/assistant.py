@@ -485,9 +485,20 @@ def _slim_panorama(p: dict[str, Any], today: date) -> dict[str, Any]:
     for key in ("syndication", "asset_monetisation"):
         for r in p.get(key, []):
             r.pop("ladder", None)
+    from app.repositories import folders
+
+    def folder(d: dict[str, Any]) -> str | None:
+        """The Data Register folder a document is in, by name (release 414) — not its code."""
+        if not d.get("section"):
+            return None
+        _top, leaf = folders.leaf_of(d.get("section"), d.get("slot_key"),
+                                     d.get("original_filename") or d.get("title"),
+                                     d.get("subject_type"), d.get("doc_type"))
+        return folders.LEAVES[leaf]["title"] if leaf in folders.LEAVES else folders.UNSORTED.get(leaf, leaf)
+
     docs = p.get("documents", [])
-    p["documents"] = [{k: d.get(k) for k in ("title", "section", "doc_type", "uploaded_at", "uploaded_by")}
-                      for d in docs[:10]]
+    p["documents"] = [{**{k: d.get(k) for k in ("title", "doc_type", "uploaded_at", "uploaded_by")},
+                       "section": folder(d)} for d in docs[:10]]
     p["documents_total"] = len(docs)
     anchor = dict(p.get("anchor") or {})
     for k in ("pan", "gstin", "tags", "promoter_group_code"):

@@ -64,14 +64,15 @@ function ReviewPill({ e, req }: { e?: DocEntry; req: boolean }) {
       : e.status === 'Verified' ? ['Accepted', tokens.ok, tokens.okBg]
         : e.status === 'Rejected' ? ['Rejected', tokens.bad, tokens.badBg]
           : e.review === 'team-drive' ? ['On file · team Drive', tokens.ink, tokens.paper]
-            : e.review === 'placed' ? ['On file · placed by PRISM', tokens.ink, tokens.paper]
+            : e.review === 'placed' ? [e.placedBy?.startsWith('moved by') ? 'On file · moved here' : 'On file · placed by PRISM', tokens.ink, tokens.paper]
             : needsReview(e) ? ['Needs review', '#8A5D0F', '#FBEFD5']
             : ['On file', tokens.ink, tokens.paper];
   const why = e?.keptAsZip && e.status !== 'Verified' && e.status !== 'Rejected'
     ? `PRISM could not open this zip (${e.keptAsZip}). Open it yourself and upload what is inside, or accept it as it is.`
     : undefined;
   const how = e?.review === 'placed'
-    ? `PRISM put this here by ${e.placedBy || 'its name and folders'}. Move it or reject it if it is wrong.`
+    ? (e.placedBy?.startsWith('moved by') ? `A person put this here (${e.placedBy}).`
+      : `PRISM put this here by ${e.placedBy || 'its name and folders'}. An Admin can move it if it is wrong.`)
     : !why && e && needsReview(e) && !e.keptAsZip
       ? 'Neither its name nor what it says told PRISM where it belongs: choose its place.' : undefined;
   return (

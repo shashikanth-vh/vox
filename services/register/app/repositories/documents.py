@@ -134,17 +134,6 @@ def _object_key(
     return f"{tenant_id}/{subject_type}/{subject_id}/{uuid.uuid4().hex}-{safe}"
 
 
-# Kannan's thirteen folders (adopted 4 Dec 2026), by the Data Register's short codes.
-_SECTION_TITLES = {"kyc": "Company KYC & Corporate Documents", "prom": "Promoters & Management",
-                   "ops": "Business & Operations", "fin": "Financial Statements & Tax",
-                   "bank": "Banking & Existing Borrowings", "proj": "Projects, Assets & Security",
-                   "deal": "Funding Requests & Transactions", "work": "Analyst Workings",
-                   "cam": "Credit Appraisal & Approvals",
-                   "sanc_disb": "Sanctions, Agreements & Disbursements",
-                   "monitor": "Monitoring & Collections", "corr": "General Correspondence & Clarifications",
-                   "meet": "Meetings & Meeting Records"}
-
-
 async def _refuse_duplicate(session: AsyncSession, tenant_id: uuid.UUID, subject_type: str,
                             subject_id: uuid.UUID, subject: Any, checksum: str,
                             content_key: str | None = None) -> None:
@@ -167,7 +156,10 @@ async def _refuse_duplicate(session: AsyncSession, tenant_id: uuid.UUID, subject
         .order_by(Document.created_at.asc()).limit(1))).scalar_one_or_none()
     if hit is None:
         return
-    where = _SECTION_TITLES.get(hit.section or "", hit.section or "the register")
+    from app.repositories import folders
+
+    # the folder it is in, as the Data Register names it now (release 414)
+    where = " › ".join(folders.place(hit)["path"][-2:]) if hit.section else "the register"
     when = hit.uploaded_at.strftime("%d %b %Y") if hit.uploaded_at else ""
     raise ConflictError(
         ("This file is already on file as" if hit.checksum == checksum else

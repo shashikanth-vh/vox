@@ -117,6 +117,32 @@ SECTION_NAMES = {"kyc": "Company KYC & Corporate Documents", "prom": "Promoters 
                  "sanction, agreements & disbursement": "Sanctions, Agreements & Disbursements",
                  "comp": "Financial Statements & Tax",
                  "compliance & bureau": "Financial Statements & Tax"}
+# The Data Register's folders from release 414 (the Register's app/repositories/folders.py):
+# a document uploaded into, or moved to, one of them carries its code. Older codes above
+# stay valid. A test checks this list against the structure the Register generates.
+NEW_SECTION_NAMES = {
+    "kyc_borrower": "Borrower KYC", "kyc_guarantor": "Guarantor KYC", "kyc_promoter": "Promoter KYC",
+    "biz_profile": "Business Profile", "fin_stmt": "Financial Statements",
+    "debt_profile": "Debt Profile & Sanction Letters › Debt Profile",
+    "debt_sanction": "Debt Profile & Sanction Letters › Sanction Letters",
+    "proj_docs": "Project Documents & Agreements", "op_stock": "Operational Data › Stock Statements",
+    "op_bank": "Operational Data › Bank Statements", "op_gst": "Operational Data › GST Statements",
+    "op_supcust": "Operational Data › Supplier & Customer Data",
+    "op_orders": "Operational Data › Order Book", "cust_corr": "Customer Clarifications & Correspondence",
+    "in_vox": "VOX", "in_pulse": "PULSE", "in_probe": "Probe", "in_scoreme": "ScoreMe",
+    "in_bureau": "Bureau reports", "in_lender": "Lender & market inputs",
+    "in_other": "Other independent reports", "cipher_cam": "Cipher › CAM", "cipher_irg": "Cipher › IRG",
+    "cipher_chitti": "Cipher › Chitti", "lend_work": "Lending › Analyst Workings",
+    "lend_final": "Lending › Final Sanction Letter & CAM & Spreads",
+    "lend_agmt": "Lending › Agreements, CP/CS & Disbursement",
+    "lend_monitor": "Lending › Monitoring & Collections", "syn_work": "Syndication › Analyst Workings",
+    "syn_nda": "Syndication › NDA & Mandate", "syn_im": "Syndication › IM & Presentations",
+    "syn_subm": "Syndication › Lender-wise Submissions", "syn_query": "Syndication › Queries & Responses",
+    "am_dd": "Asset Monetisation › Due Diligence Docs", "am_nda": "Asset Monetisation › NDA & Mandate",
+    "am_teaser": "Asset Monetisation › Teaser & IM", "am_nbo": "Asset Monetisation › NBOs",
+    "am_binding": "Asset Monetisation › Binding Offers",
+}
+SECTION_NAMES.update(NEW_SECTION_NAMES)
 
 
 # PULSE says GOOD / BAD / UGLY / POLICY; the rubric's news lines use the radar's colours.
@@ -234,7 +260,8 @@ _KIND_OF_TEXT = (("bank statement", r"prism ledger summary|statement of account|
 # AND sanction letters, and calling a letter a statement would vouch for bank data that is
 # not there. "Financial Statements & Tax" now holds GST returns and ITRs too (Kannan's
 # folders, Dec 2026), so it no longer vouches for financial statements on its own.
-_SECTION_KIND = {"kyc": "KYC", "prom": "KYC"}
+_SECTION_KIND = {"kyc": "KYC", "prom": "KYC",
+                 "kyc_borrower": "KYC", "kyc_guarantor": "KYC", "kyc_promoter": "KYC"}
 
 
 def kind_of(name: str, section: str = "", text: str = "") -> str | None:
