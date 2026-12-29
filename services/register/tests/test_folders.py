@@ -21,8 +21,9 @@ DEALS = {"Lending": [{"id": "L1", "started": datetime(2026, 11, 12)}], "Syndicat
 
 def _d(section, slot, name, meta=None, st="Entity", sid="e", doc_type=None):
     when = datetime(2026, 12, 4)
-    return SimpleNamespace(section=section, slot_key=slot, original_filename=name, title=name, meta=meta or {},
-              subject_type=st, subject_id=sid, uploaded_at=when, created_at=when, doc_type=doc_type)
+    return SimpleNamespace(section=section, slot_key=slot, original_filename=name, title=name,
+                           meta=meta or {}, subject_type=st, subject_id=sid, uploaded_at=when,
+                           created_at=when, doc_type=doc_type)
 
 
 def test_the_structure_is_the_one_proposed_with_cipher_added():
@@ -153,3 +154,14 @@ async def test_documents_are_in_the_new_structure_and_an_admin_moves_one(client:
         assert r.status_code == 422, (bad, r.text)
     r = await client.get("/v1/documents/folders", headers=ADMIN)
     assert r.status_code == 200 and len(r.json()["tops"]) == 3
+
+
+def test_the_screens_copy_of_the_structure_is_the_registers():
+    """ATLAS keeps a generated copy (it also runs with no Register, in demo mode)."""
+    from pathlib import Path
+
+    ui = Path(__file__).resolve().parents[2] / "atlas" / "ui" / "src" / "services" / "folderTemplate.ts"
+    if not ui.exists():
+        pytest.skip("the UI is not in this checkout")
+    assert ui.read_text(encoding="utf-8") == folders.ui_copy(), (
+        "regenerate: python -m app.repositories.folders > services/atlas/ui/src/services/folderTemplate.ts")

@@ -1148,6 +1148,10 @@ def _document_routes(path_prefix: str, subject_type: str) -> None:
                       is_required: bool = Form(default=False),
                       status: str = Form(default="On File"),
                       notes: str | None = Form(default=None),
+                      fy: str | None = Form(default=None, description="The year folder it was put in (FY26)"),
+                      person: str | None = Form(default=None, description="Promoter KYC: whose paper"),
+                      product_id: uuid.UUID | None = Form(default=None,
+                                                          description="Evam Workings: which deal"),
                       ctx: RequestContext = Depends(get_context)) -> Any:
         await _ensure_subject_scope(ctx, "upload_remove_documents", subject_type, subject_id)
         obj = await store_and_register(
@@ -1157,6 +1161,20 @@ def _document_routes(path_prefix: str, subject_type: str) -> None:
             section=section, title=title, doc_type=doc_type, is_required=is_required,
             status=status, notes=notes,
         )
+        # Release 414: the year, person or deal folder the person put it in is their choice
+        # (PRISM reads these for itself only when nobody said).
+        from app.repositories import folders as _folders
+
+        chosen: dict[str, Any] = {}
+        if fy and _folders._fy_year(fy.strip().upper().replace(" ", "")):
+            chosen["fy"] = _folders.fy_label(_folders._fy_year(fy.strip().upper().replace(" ", "")) or 0)
+        if person and person.strip():
+            chosen["person"] = " ".join(person.split())[:120]
+        if product_id is not None:
+            chosen["product"] = str(product_id)
+        if chosen:
+            obj.meta = {**(obj.meta or {}), **chosen}
+            await ctx.session.flush()
         response.headers["ETag"] = f'"{obj.version}"'
         return s.DocumentRead.model_validate(obj)
 
@@ -1232,6 +1250,10 @@ def _READER_SLOT() -> Any:  # noqa: N802 - reads as the condition it is
 # plus its two "not sorted yet" folders.
 READER_SECTIONS = {"kyc", "prom", "ops", "fin", "bank", "proj", "deal", "work", "cam", "sanc_disb",
                    "monitor", "corr", "meet", "From email", "From Drive"}
+# ... and, from release 414, the new structure's own folders (app.repositories.folders).
+from app.repositories import folders as _reader_folders  # noqa: E402
+
+READER_SECTIONS |= set(_reader_folders.LEAVES)
 
 
 def _reader_or_overseer(ctx: RequestContext) -> None:

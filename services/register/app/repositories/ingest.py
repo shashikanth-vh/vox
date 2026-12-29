@@ -57,6 +57,12 @@ READER_ROWS: dict[str, set[str]] = {
     "monitor": {"stock", "cov", "collect"},
 }
 
+# Release 414: the new structure's own folders are codes too (app.repositories.folders),
+# each with the rows that now live in it. A reader may file under either.
+from app.repositories import folders as _folders  # noqa: E402
+
+READER_ROWS.update({leaf: {k for k, _, _ in _folders.ROWS.get(leaf, [])} for leaf in _folders.LEAVES})
+
 
 def reader_slot(base: str, section: str | None, row: str | None) -> str:
     """The slot for a reader's document: on ``row`` when that row is in ``section``."""

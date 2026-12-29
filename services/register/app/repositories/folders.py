@@ -394,8 +394,10 @@ def place(doc: Any, products: dict[str, list[dict[str, Any]]] | None = None) -> 
         path.append(info["group"])
     path.append(info["title"])
     if info["by"] == "person":
+        # a paper whose person nobody read stays in the folder itself, beside the people's folders
         out["person"] = str(meta.get("person") or meta.get("person_read") or "").strip() or None
-        path.append(out["person"] or "Name not read")
+        if out["person"]:
+            path.append(out["person"])
     out["path"] = path
     return out
 
@@ -424,5 +426,22 @@ def template() -> dict[str, Any]:
         "unsorted": {"key": "unsorted", "title": TOPS["unsorted"],
                      "children": [{"code": k, "title": v} for k, v in UNSORTED.items()]},
         "other": {"key": "other", "title": TOPS["other"]},
-        "old": sorted(OLD_CODES),
+        # the folders used until release 413: where a file with no row is, by its old code
+        "old": {code: _OLD[code][1] for code in sorted(OLD_CODES)},
     }
+
+
+def ui_copy() -> str:
+    """The structure as the screens' own copy (``services/atlas/ui/src/services/folderTemplate.ts``):
+    ``python -m app.repositories.folders > …/folderTemplate.ts``."""
+    import json
+
+    return ("// GENERATED from services/register/app/repositories/folders.py (folders.template()).\n"
+            "// Do not edit by hand: the Register's tests fail when this copy differs from it.\n"
+            "// Regenerate: python -m app.repositories.folders > this file (see that module).\n"
+            "export const FOLDER_TEMPLATE = " + json.dumps(template(), indent=1, ensure_ascii=False)
+            + " as const;\n")
+
+
+if __name__ == "__main__":  # pragma: no cover
+    print(ui_copy(), end="")
