@@ -91,7 +91,9 @@ LOG="$BACKUPS/deploy-$STAMP.log"
 
 # ── output ───────────────────────────────────────────────────────────────────
 c_red=$'\033[31m'; c_grn=$'\033[32m'; c_ylw=$'\033[33m'; c_dim=$'\033[2m'; c_off=$'\033[0m'
-say()  { printf '%s\n' "$*" | tee -a "$LOG" >&2; }
+# A line is for the log and for the terminal. Failing to PRINT one is never a reason to
+# stop a deploy (see "the terminal may go away" at the foot of this file).
+say()  { printf '%s\n' "$*" | tee -a "$LOG" >&2 || true; }
 step() { say ""; say "${c_grn}▸ $*${c_off}"; }
 warn() { say "${c_ylw}! $*${c_off}"; }
 die()  { say "${c_red}✗ $*${c_off}"; exit 1; }
@@ -1487,6 +1489,21 @@ fi
 exec 9>"$LOCK"
 flock -n 9 || die "another deploy is running (lock: $LOCK)"
 trap 'say "${c_red}✗ aborted at line $LINENO${c_off} — log: $LOG"' ERR
+
+# THE TERMINAL MAY GO AWAY. On a busy box the document-store backup alone runs for an
+# hour, and an SSH session that drops in that time takes the terminal with it. The next
+# line this script printed could then not be written, `set -e` took that for a failure,
+# and the upgrade stopped after its backups with nothing built — twice ("aborted at line
+# 86 / 292", staging, 30 Dec 2026; the box stayed on the old release). So a hangup is
+# ignored, and everything printed — this script's lines and the build's — goes through
+# `tee`, which keeps a copy beside the log and carries on when the terminal is gone.
+# Look at that copy to see how far a run you were cut off from has got:
+#     tail -f backups/deploy-<stamp>.console.log
+trap '' HUP PIPE
+if [[ -t 1 || -t 2 ]] && mkdir -p "$BACKUPS" 2>/dev/null; then
+  CONSOLE="${LOG%.log}.console.log"
+  exec > >(trap - ERR; tee -a "$CONSOLE" || true) 2> >(trap - ERR; tee -a "$CONSOLE" >&2 || true)
+fi
 
 case "${1:-}" in
   fresh)      shift; cmd_fresh "$@" ;;

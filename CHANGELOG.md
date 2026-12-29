@@ -61,6 +61,21 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **Deploy: an upgrade no longer dies when its terminal goes away (release 423).** On staging
+  two upgrades (420, 422) stopped after their backups with nothing built, and the box
+  stayed on 418. The log ended `✗ aborted at line 86` / `line 292` straight after "11G
+  written and verified". The document-store backup had taken over an hour on a box at
+  full load; the SSH session the upgrade was started from dropped in that time; the next
+  line the script printed could not be written to the dead terminal; and `set -e` took the
+  failed print for a failed step. Reproduced here by taking the terminal away mid-run.
+  `prism-deploy.sh` now ignores a hangup, never treats a failed print as a failure, and
+  sends everything printed (its own lines and the build's) through `tee`, which keeps a
+  copy in `backups/deploy-<stamp>.console.log` and carries on without a terminal. To see
+  how far a run you were cut off from has got: `tail -f` that file.
+  **The script on the server is the old one until an upgrade succeeds**: take the new one
+  out of the zip first (`unzip -o -j prism_fixes423.zip prism/deploy/prism-deploy.sh -d
+  ~/prism_staging/`).
+
 - **Register: the background reading of files no longer holds every processor (release 422).**
   On staging the server sat at 100% CPU for hours after each upgrade. Since 401 the
   Register reads every file on record in the background (its fingerprint; from 410 its
