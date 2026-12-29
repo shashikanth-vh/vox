@@ -204,6 +204,12 @@ def test_a_speech_capture_gets_the_long_upstream_window():
     assert _timeout_for(s, "/pulse/v1/news/sweep") == 300.0
     # The agents' reports open every cited link before filing; a batch outlasts 60 s.
     assert _timeout_for(s, "/pulse/v1/news/bot/mcp") == 300.0
+    # A smaller copy of a long scan, and a company's documents as one zip, are made while
+    # the browser waits — but no other Register call gets the long window.
+    assert _timeout_for(s, "/v1/documents/0b7c/smaller") == 300.0
+    assert _timeout_for(s, "/v1/entities/0b7c/documents/archive") == 300.0
+    assert _timeout_for(s, "/v1/documents/0b7c/content") == 60.0
+    assert _timeout_for(s, "/v1/entities/0b7c/documents") == 60.0
     assert _timeout_for(s, "/pulse/v1/news/bot/findings") == 300.0
     assert _timeout_for(s, "/pulse/v1/news/monitor/recheck") == 300.0
     # A generative DocRAG answer waits on the Sarvam chat model.

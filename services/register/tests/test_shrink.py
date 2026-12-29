@@ -176,3 +176,51 @@ async def _smaller_copy(client: AsyncClient, scan: bytes) -> None:
         f"/v1/entities/{eid}/documents/archive", headers=ADMIN, params={"under": "Evam Workings"}
     )
     assert r.status_code == 404
+
+
+def _scan_at(quality: int, pages: int = 4) -> bytes:
+    made = [_page(20 + n) for n in range(pages)]
+    out = io.BytesIO()
+    made[0].save(out, "PDF", save_all=True, append_images=made[1:], quality=quality, resolution=150)
+    return out.getvalue()
+
+
+def test_a_scan_already_saved_small_is_still_brought_down():
+    """Release 420. Most scans arrive compressed already: the gentle steps make none of
+    their pictures smaller, and the next steps must still be tried (it used to stop there
+    and draw the pages again, or give up)."""
+    scan = _scan_at(38)
+    got = shrink(scan, "s.pdf", len(scan) // 2)
+    assert got["reached"] and got["how"] == "its pictures were made smaller"
+
+
+def test_the_work_stops_when_its_time_is_up_and_what_was_made_comes_back(scan):
+    import time
+
+    began = time.monotonic()
+    got = shrink(scan, "s.pdf", 50 * KB, seconds=0)
+    assert time.monotonic() - began < 5 and got["data"] == scan and not got["reached"]
+    # with time, the same file is made smaller in a few seconds, not a minute
+    began = time.monotonic()
+    assert shrink(scan, "s.pdf", 400 * KB)["reached"] and time.monotonic() - began < 30
+
+
+def test_a_page_stored_as_a_bitmap_is_made_smaller_too():
+    import zlib
+
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import NameObject
+
+    page = _page(31)
+    src = io.BytesIO()
+    page.save(src, "PDF", resolution=150)
+    writer = PdfWriter(clone_from=PdfReader(src))
+    image = next(iter(writer.pages[0]["/Resources"]["/XObject"].values())).get_object()
+    image._data = zlib.compress(page.tobytes())  # as some scanners write a page: not a JPEG
+    image[NameObject("/Filter")] = NameObject("/FlateDecode")
+    out = io.BytesIO()
+    writer.write(out)
+    bitmap = out.getvalue()
+    got = shrink(bitmap, "b.pdf", len(bitmap) // 3)
+    assert got["reached"] and got["how"] == "its pictures were made smaller"
+    assert len(PdfReader(io.BytesIO(got["data"])).pages) == 1

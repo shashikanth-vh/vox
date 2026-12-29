@@ -61,6 +61,25 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **Documents: "Download smaller" no longer ends in HTTP 502 (release 420).** On staging a
+  27-page scanned audit report (2.4 MB) answered "The smaller copy could not be made (HTTP
+  502)". The copy was being made, but slowly: every page's picture was taken out, re-saved
+  and put back, once for each size tried, and the gateway stops waiting for the Register
+  after 60 seconds. Three changes:
+  - **Several times quicker.** Each picture is re-saved where it sits in the file, read at
+    a reduced scale, and the size to start from is found on a sample of the file's own
+    pictures instead of trying every size on every page. The same kind of file: 15 to 27
+    seconds before, about 3.5 now.
+  - **A time cap.** One file gets 40 seconds; what was made by then comes back (marked
+    as not reaching the size when it did not), so the answer always arrives.
+  - **A longer wait for these two routes.** The gateway and nginx give
+    `/v1/documents/{id}/smaller` and `/v1/entities/{id}/documents/archive` their long
+    window (a whole company at a size is minutes of work). **nginx must be reloaded** for
+    its part (`deploy/nginx/nginx.conf`).
+  Also: a scan whose pictures were already compressed could fall straight to having its
+  pages drawn again, or come back unchanged; the next sizes are now tried. Pages stored as
+  bitmaps (not JPEG) are made smaller too.
+
 - **Masters → Documents: the Overview (release 419).** A company now opens on one screen
   laid out as the team drew it: **Customer Provided Info** (Company Record as a tree, with
   each promoter's folder; Business Data as a grid, its folders down the side and the

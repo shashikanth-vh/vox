@@ -359,8 +359,10 @@ export const documentsService = {
           : `${name}: ${sizeText(was)} made ${sizeText(blob.size)} — the smallest PRISM could make it, still over ${sizeText(maxKb * 1024)}.`;
       return { ok: true, note };
     } catch (e: any) {
-      return { ok: false, error: errText(e?.response?.data)
-        || `The smaller copy could not be made (HTTP ${e?.response?.status ?? 'no response'}).` };
+      const status = e?.response?.status;
+      return { ok: false, error: status === 502 || status === 504 || !status
+        ? 'Making the smaller copy took too long and was stopped. Try again, or ask for a larger size.'
+        : `The smaller copy could not be made (HTTP ${status}).` };
     }
   },
 

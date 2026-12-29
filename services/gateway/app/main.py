@@ -13,6 +13,7 @@ No ``X-User-Email``  → forward unchanged (machine caller; Register applies its
 
 from __future__ import annotations
 
+import re
 from contextlib import asynccontextmanager
 from urllib.parse import unquote
 
@@ -105,9 +106,17 @@ _SLOW_PATHS = ("/vocx/v1/capture_audio", "/vocx/v1/capture", "/vocx/v1/vox/captu
 _STREAM_PATHS = frozenset({"/orchestrator/v1/studio/chat"})
 
 
+# A company's documents as one zip, and a smaller copy of one (release 418): the Register
+# reads every file, and re-draws scanned pages to make them fit a size. A long scan, or a
+# whole company, takes longer than the short budget — which turned a download that was
+# being made into "HTTP 502". Exactly these two routes; every other Register call still
+# fails fast.
+_SLOW_ROUTES = re.compile(r"^/v1/(documents/[^/]+/smaller|entities/[^/]+/documents/archive)$")
+
+
 def _timeout_for(settings, full_path: str) -> float:  # noqa: ANN001
     """The upstream timeout for this path — the default, or the long one for a capture."""
-    if any(full_path.startswith(p) for p in _SLOW_PATHS):
+    if any(full_path.startswith(p) for p in _SLOW_PATHS) or _SLOW_ROUTES.match(full_path):
         return max(settings.upstream_timeout_s, settings.slow_upstream_timeout_s)
     return settings.upstream_timeout_s
 
