@@ -61,6 +61,13 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **ATLAS: an upgrade shows at once (release 421).** After an upgrade a browser could go on
+  showing the previous screens until a hard refresh: the page that names each release's
+  script files was served with no caching rule, so the browser kept it by its own guess.
+  It is now always asked for again (`Cache-Control: no-cache` on `index.html`; the hashed
+  script files stay cached). One hard refresh (Ctrl+Shift+R) is still needed the first
+  time, to drop the copy the browser already holds.
+
 - **Documents: "Download smaller" no longer ends in HTTP 502 (release 420).** On staging a
   27-page scanned audit report (2.4 MB) answered "The smaller copy could not be made (HTTP
   502)". The copy was being made, but slowly: every page's picture was taken out, re-saved
