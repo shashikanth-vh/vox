@@ -1231,7 +1231,42 @@ async def ingest_entity_document(
         source_ref=source_ref, item_key=item_key, account=account, section=section,
         title=title, meta=meta_d if isinstance(meta_d, dict) else {}, row=(row or "").strip() or None)
     return {"outcome": out["outcome"], "source_id": str(out["source_id"]),
-            "document": s.DocumentRead.model_validate(out["document"]).model_dump(mode="json")}
+            "document": s.DocumentRead.model_validate(out["document"]).model_dump(mode="json"),
+            # the first page's words (a scan's by OCR), only for a new file nothing placed:
+            # the reader has the model read them (release 416)
+            **({"head": out["head"]} if out.get("head") else {})}
+
+
+@router.get("/v1/documents/{doc_id}/head", tags=["Documents"],
+            summary="Reader: the words of a found document's first page (a scan's by OCR)")
+async def found_document_head(doc_id: uuid.UUID, ctx: RequestContext = Depends(get_context)) -> Any:
+    """For a document in a reader's own slot only. The Register reads the first page the
+    way it does to name a file — a scanned page and a photo by OCR — so the reader's
+    model can place a file the reader itself found no words in. ``place``: where that
+    page's kind goes by rule, when it says (the Register's own pass does the same)."""
+    from app.models import Entity
+    from app.repositories import dedupe
+    from app.repositories import folders as _structure
+    from app.repositories.documents import analyse_file
+    from app.repositories.ingest import HEAD_KEPT
+
+    _reader_or_overseer(ctx)
+    d = (await ctx.session.execute(select(Document).where(
+        Document.tenant_id == ctx.tenant_id, Document.id == doc_id,
+        Document.deleted_at.is_(None), _READER_SLOT()))).scalar_one_or_none()
+    if d is None:
+        raise NotFoundError(f"document '{doc_id}' not found.")
+    blob = await dedupe._bytes_of(d)
+    if blob is None:
+        return {"id": str(d.id), "head": "", "place": None}
+    name = d.original_filename or d.title
+    head = str((await analyse_file(blob, name, read_pictures=True)).get("head") or "")
+    ent = await ctx.session.get(Entity, d.entity_id) if d.entity_id else None
+    companies = [x for x in ((ent.display_name, ent.legal_name) if ent else ()) if x]
+    hit = _structure.page_place(head, companies,
+                                sheet=str(name or "").lower().endswith((".xlsx", ".xlsm", ".xls", ".csv")))
+    return {"id": str(d.id), "head": head[:HEAD_KEPT],
+            "place": {"section": hit[0], "row": hit[1], "kind": hit[2]} if hit else None}
 
 
 def _doc_name(d: Any, src: Any) -> str:

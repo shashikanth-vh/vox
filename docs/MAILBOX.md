@@ -282,6 +282,25 @@ that, from 414:
   and the name is learnt as before.
 - Files already on record are not sorted again at the upgrade.
 
+**The order a found file is placed in (release 417).** It stays in "To be sorted" only
+when none of these says where it belongs:
+
+1. its name and its Drive folders (the rules further down, and what a reviewer chose
+   before for that kind of name);
+2. the model's reading of the file's own words (`app/docs/content.py`);
+3. what its first page IS, by the Register's rules (`folders.KIND_PLACE`, on the kinds
+   `naming.KINDS` recognises; a scan's page and a photo are read by OCR). A paper that is
+   the company's or a person's (a return, a PAN card, a net worth certificate) goes by
+   whose name the page carries, and is not placed by rule when it carries none;
+4. for a file with no words of its own, the model's reading of the Register's OCR of its
+   first page (the ingest reply's `head`; `GET /v1/documents/{id}/head` for files filed
+   before).
+
+Files already waiting are gone through once: by the Register's background pass (step 3,
+`meta.place_v`), and by Pulse at its next start (steps 1, 3, 4; `PLACE_VERSION = 416`;
+files it read before and could not place are read again). A file an Admin moved, or one a
+person accepted or rejected, is left where it is.
+
 **What PRISM itself made.** Filed VOX conversations, PULSE alerts and IRG versions are
 listed in their folders above the files (`GET /v1/entities/{id}/documents/records`):
 title and date, and the source link of an alert. A CAM draft is a file in Cipher › CAM.

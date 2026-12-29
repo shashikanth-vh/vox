@@ -370,6 +370,75 @@ async def test_documents_filed_before_go_onto_rows_and_the_unsorted_are_read_onc
     assert again["read"] == 0 and len(model.asked) == 1, "each document is read once"
 
 
+@pytest.mark.asyncio
+async def test_an_unsorted_file_is_placed_by_its_name_then_its_first_page_then_the_model():
+    """Release 416. Only a file that neither its name, nor what its first page is, nor the
+    model's reading can place stays in "To be sorted" — and a scan is read too, from the
+    Register's OCR of its first page."""
+    def item(doc_id, name):
+        return {"id": doc_id, "name": name, "section": "From Drive", "row": None, "kind": "drive",
+                "company": []}
+
+    items = [item("n1", "Sanction Letter - Yes Bank.pdf"),      # the name PRISM gave it says it
+             item("r1", "scan_0007.pdf"),                       # its first page is a bank statement
+             item("m1", "IMG_2231.jpg"),                        # a photo: the model reads the OCR
+             item("m2", "scan_0009.pdf"),                       # has its own words: the model reads those
+             item("u1", "IMG_0001.jpg")]                        # says nothing anywhere
+    files = {"m1": b"\xff\xd8", "u1": b"\xff\xd8", "r1": b"\xff\xd8",
+             "m2": _pdf(["VALUATION OF PLANT AND MACHINERY", "prepared for the lenders"])}
+    pages = {"r1": {"head": "STATEMENT OF ACCOUNT", "place": {"section": "op_bank", "row": "bs12",
+                                                               "kind": "Bank Statement"}},
+             "m1": {"head": "Probe42 company report master data and charges", "place": None},
+             "m2": {"head": "VALUATION OF PLANT AND MACHINERY", "place": None},
+             "u1": {"head": "", "place": None}}
+    moved: list[dict[str, Any]] = []
+    asked: list[str] = []
+
+    async def found(tenant, after):
+        return {"items": items, "next": None}
+
+    async def content(tenant, doc_id):
+        return files[doc_id]
+
+    async def head(tenant, doc_id):
+        return pages[doc_id]
+
+    async def move(tenant, moves):
+        moved.extend(moves)
+        return {"moved": len(moves)}
+
+    class Model:
+        provider = "sarvam"
+
+        async def ask_json(self, prompt, ask, **k):
+            asked.append(ask)
+            if "Probe42" in ask:
+                return {"section": "in_probe", "row": None, "confidence": 0.9}
+            if "VALUATION" in ask:
+                return {"section": "in_other", "row": None, "confidence": 0.8}
+            return {"section": None, "confidence": 0.1}
+
+    memo: dict[str, Any] = {}
+    stats = await place_found("EVAM", found, content, move, Model(), memo=memo, head=head)
+    got = {m["id"]: (m["section"], m["row"], m["placed"]) for m in moved}
+    assert got["n1"] == ("bank", "sanc", "its name and folders")
+    assert got["r1"] == ("op_bank", "bs12", "its first page (Bank Statement)")
+    assert got["m1"] == ("in_probe", None, "read the document")
+    assert got["m2"] == ("in_other", None, "read the document")
+    assert "u1" not in got and stats["kept"] == 1, "nothing says what it is: it waits for a person"
+    # the model was asked only where the name and the first page's kind did not say,
+    # and never about a file with no words at all
+    assert len(asked) == 2 and not any("STATEMENT OF ACCOUNT" in a for a in asked)
+
+    # a Register that cannot be asked (an older one): the file's own words are still read
+    async def no_head(tenant, doc_id):
+        raise RuntimeError("404")
+
+    moved.clear()
+    await place_found("EVAM", found, content, move, Model(), memo={}, head=no_head)
+    assert {m["id"] for m in moved} == {"n1", "m2"}
+
+
 @pytest.mark.parametrize("text,row,want", [
     ("Audited FY25.pdf", "af3", ("2024-04", "2025-03")),
     ("FY 2024-25 Balance sheet", None, ("2024-04", "2025-03")),

@@ -61,6 +61,36 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **Fewer files in "To be sorted": placed by name, then by what the file says (release 417).**
+  A found file (mail, Drive) is placed in this order, and stays in "To be sorted" only when
+  none of the steps can say where it belongs:
+  1. **its name and its Drive folders** (the readers' rules, a reviewer's earlier choice);
+  2. **the model's reading of its words**, when the file has words (unchanged);
+  3. **what its first page is** — new. The Register reads the first page of every file (a
+     scanned page and a photo by OCR, as it does to name a file) and knows some seventy
+     kinds of paper: "STATEMENT OF ACCOUNT" goes to Bank Statements, a balance sheet to
+     Financial Statements, a GSTR-3B to GST Statements, a sanction letter to Sanction
+     Letters (Evam's own to the lending line), a valuation to Other independent reports, an
+     Aadhaar or passport to Promoter KYC. A return, PAN card or net worth certificate goes
+     to the company's folder or the person's by whose name is on it; when the page does not
+     say whose, it is not placed by rule. No model call;
+  4. **the model's reading of a scan** — new. For a file with no words of its own (a scan,
+     a photo) the Register hands back the words it read by OCR and the model places it.
+  A file placed this way is on file as "placed by PRISM", shows in Review queue → Documents
+  placed by PRISM with how it was placed ("its first page (Bank Statement)"), and an Admin
+  can move it.
+  - **Files already in "To be sorted" are gone through once after the upgrade.** The
+    Register's background pass asks each one's first page (no model). Pulse then reads
+    again every unsorted file it could not place before, now against the new folders and
+    with scans included: one model call each, at most 600 per start of Pulse, continuing
+    at the next start.
+  - A file an Admin moved, or one a person accepted or rejected, is never placed again.
+    "Other folders" (folders people made) are left alone.
+  - Fixed on the way: a company's name on a form was read as a person ("Name: Acme Steels
+    Private Limited" made a Promoter KYC folder), and so was a father's name on a PAN card.
+  - New route for the readers: `GET /v1/documents/{id}/head`. The ingest reply carries
+    `head` for a new file nothing placed. Deploy the Register and Pulse together.
+
 - **Data Register: the new folder structure (releases 414 to 416).** The structure the team and
   Kannan proposed, with Cipher added, replaces the thirteen folders on every screen:
   **Customer Provided Info** (Company Record: Borrower KYC, Guarantor KYC, Promoter KYC by

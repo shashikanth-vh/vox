@@ -29,7 +29,9 @@ from app.docs.resort import _is_company_folder
 
 log = logging.getLogger("pulse.docs")
 
-PLACE_VERSION = 391        # bump when the rows or the rules change enough to place again (391: periods)
+# bump when the rows or the rules change enough to place again (391: periods; 416: the new
+# folders, and scans read from the Register's OCR of their first page)
+PLACE_VERSION = 416
 UNSORTED = {None, "", "From email", "From Drive"}
 
 
@@ -139,15 +141,23 @@ def learn(lessons: dict[str, Any], filename: str, section: str, row: str | None,
 
 FoundFn = Callable[[str, str | None], Awaitable[dict[str, Any]]]
 ContentFn = Callable[[str, str], Awaitable[bytes]]
+HeadFn = Callable[[str, str], Awaitable[dict[str, Any]]]      # (tenant, id) -> {"head", "place"}
 MoveFn = Callable[[str, list[dict[str, Any]]], Awaitable[dict[str, Any]]]
 
 
 async def place_found(tenant: str, found: FoundFn, content: ContentFn, move: MoveFn, extractor: Any,
                       *, memo: dict[str, Any] | None = None, read_limit: int = 600,
-                      batch: int = 300, lessons: dict[str, Any] | None = None) -> dict[str, int]:
+                      batch: int = 300, lessons: dict[str, Any] | None = None,
+                      head: HeadFn | None = None) -> dict[str, int]:
     """Put what the readers filed before onto its rows, and sort the unsorted by what
     they say. ``memo`` remembers documents already read (by id) so a later run never
-    asks the model about them again; ``read_limit`` caps the documents read per run."""
+    asks the model about them again; ``read_limit`` caps the documents read per run.
+
+    An unsorted file is placed in this order (release 416): its name and folders; what its
+    first page IS, by the Register's rules; the model's reading of its words — the
+    Register's OCR of the first page when the file itself has no words (a scan, a photo).
+    Only a file none of these can place stays in "To be sorted". ``head`` asks the
+    Register for the first page."""
     memo = memo if memo is not None else {}
     stats = {"seen": 0, "rows": 0, "sorted": 0, "on_file": 0, "periods": 0, "read": 0, "unread": 0,
              "kept": 0, "errors": 0}
@@ -173,7 +183,7 @@ async def place_found(tenant: str, found: FoundFn, content: ContentFn, move: Mov
         name = str(it.get("name") or "")
         cur_sec, cur_row = it.get("section"), it.get("row")
         sec, row = placement(name, hints)
-        how = "name"
+        how, page_how = "name", ""
         lesson = (lessons or {}).get(name_signature(name) or "")
         if lesson and lesson.get("section") and cur_sec in UNSORTED:
             sec, row, how = lesson["section"], lesson.get("row"), "lesson"
@@ -185,9 +195,22 @@ async def place_found(tenant: str, found: FoundFn, content: ContentFn, move: Mov
                 continue
             else:
                 try:
-                    data = await content(tenant, it["id"])
-                    placed = await place_by_content(extractor, name, hints, text_of(data, name),
-                                                    company=", ".join(it.get("company") or []))
+                    placed = None
+                    first: dict[str, Any] = {}
+                    if head is not None:
+                        try:
+                            first = await head(tenant, it["id"]) or {}
+                        except Exception:  # noqa: BLE001 - an older Register: the file's own words only
+                            first = {}
+                    rule = first.get("place") or {}
+                    if rule.get("section"):
+                        placed = {"section": rule["section"], "row": rule.get("row"),
+                                  "how": f"its first page ({rule.get('kind') or 'what it is'})"}
+                    else:
+                        words = text_of(await content(tenant, it["id"]), name)
+                        placed = await place_by_content(
+                            extractor, name, hints, words if words.strip() else str(first.get("head") or ""),
+                            company=", ".join(it.get("company") or []))
                 except Exception as exc:  # noqa: BLE001 - one document never stops the rest
                     stats["errors"] += 1
                     log.warning("pulse_place_read_failed",
@@ -197,7 +220,8 @@ async def place_found(tenant: str, found: FoundFn, content: ContentFn, move: Mov
                 stats["read"] += 1
                 sec, row = (placed["section"], placed["row"]) if placed else (None, None)
                 memo[it["id"]] = [sec, row] if sec else None
-                how = "content"
+                page_how = str(placed.get("how") or "") if placed else ""
+                how = "page" if page_how.startswith("its first page") else "content"
         if sec is None:
             sec = cur_sec if cur_sec not in UNSORTED else None
             row = row_for(sec, name, hints) if sec else None
@@ -208,8 +232,8 @@ async def place_found(tenant: str, found: FoundFn, content: ContentFn, move: Mov
             # the folder is the re-sort's business (and a person may have moved it):
             # only the row is added here
             sec, row = cur_sec, row_for(cur_sec, name, hints)
-        placed_by = {"name": "its name and folders",
-                  "lesson": "a person's earlier choice"}.get(how, "read the document")
+        placed_by = {"name": "its name and folders", "lesson": "a person's earlier choice",
+                     "page": page_how}.get(how, "read the document")
         period = it.get("period") or period_for(row, name, hints)
         if period is None and row in COVERAGE_ROWS:
             key = f"p:{it['id']}"

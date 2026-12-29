@@ -32,6 +32,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, NotFoundError, ValidationAppError
+from app.db.base import AuditLog
 from app.models import Document, DocumentSource, Entity
 from app.repositories.documents import analyse_file, store_and_register
 
@@ -73,6 +74,48 @@ def reader_slot(base: str, section: str | None, row: str | None) -> str:
 
 
 FOUND_KINDS = ("email", "drive")
+PAGE_PLACE_VERSION = 1                 # of the first-page placing below
+HEAD_KEPT = 3500                       # characters of a first page handed back to a reader
+
+
+def waits_unsorted(doc: Any) -> bool:
+    """A found file in "To be sorted" that nobody has placed: loose in From e-mail / From
+    Drive, in a reader's own slot, not accepted, rejected or moved by a person."""
+    return ((doc.section or "") in _folders.UNSORTED and str(doc.slot_key or "").startswith("x_")
+            and doc.status in ("On File", "Pending") and not (doc.meta or {}).get("moved"))
+
+
+async def place_from_page(session: AsyncSession, tenant_id: uuid.UUID, doc: Any, head: str | None,
+                          meta: dict[str, Any], *, actor: str = "PRISM") -> str | None:
+    """Release 416: a found file that waits in "To be sorted" goes to the folder its FIRST
+    PAGE says it belongs in (a scan's page read by OCR): "STATEMENT OF ACCOUNT" → Bank
+    Statements, a balance sheet → Financial Statements. ``meta`` is the document's meta
+    being built (the caller stores it). Returns the folder, or None when the page does not
+    say — the file then waits for the model, and after it for a person."""
+    if not waits_unsorted(doc):
+        return None
+    meta["place_v"] = PAGE_PLACE_VERSION            # looked at: not tried again
+    companies: list[str] = []
+    if doc.entity_id is not None:
+        e = await session.get(Entity, doc.entity_id)
+        if e is not None:
+            companies = [x for x in (e.display_name, e.legal_name) if x]
+    name = doc.original_filename or doc.title or ""
+    hit = _folders.page_place(head, companies,
+                              sheet=name.lower().endswith((".xlsx", ".xlsm", ".xls", ".csv")))
+    if hit is None:
+        return None
+    leaf, row, kind = hit
+    was = {"section": doc.section, "slot_key": doc.slot_key}
+    doc.section, doc.slot_key = leaf, reader_slot(doc.slot_key or "", leaf, row)
+    if meta.get("review") != "team-drive":          # the team's own filing stays the team's
+        meta.update(review="placed", placed_by=f"its first page ({kind})")
+    session.add(AuditLog(tenant_id=tenant_id, actor=actor, action="document.resection",
+                         resource_type="documents", resource_id=str(doc.id),
+                         changes={"section": {"from": was["section"], "to": leaf},
+                                  "slot_key": {"from": was["slot_key"], "to": doc.slot_key},
+                                  "by": f"its first page ({kind})"}))
+    return leaf
 
 
 def found_by_reader(meta: dict[str, Any] | None) -> bool:
@@ -177,7 +220,7 @@ async def ingest_document(
         return {"outcome": "seen", "document": doc, "source_id": seen.id}
 
     # A damaged PDF is put right first (so its copies match), and what it says is read.
-    analysis = await analyse_file(data, filename)
+    analysis = await analyse_file(data, filename, read_pictures=not section)
     data = analysis["data"]
     checksum = hashlib.sha256(data).hexdigest()
 
@@ -277,7 +320,18 @@ async def ingest_document(
         filename=filename, content_type=content_type, slot_key=slot,
         section=(section or ("From Drive" if kind == "drive" else "From email"))[:80],
         title=(title or _stem(filename))[:300], allow_duplicate=True, analysis=analysis)
-    return await _link(doc, "new")
+    if not section:
+        # Neither its name, its folders nor the reader's own reading placed it: what its
+        # first page IS may (release 416). Still unplaced, the page's words go back to the
+        # reader, which has the model read them — that is how a scan gets read.
+        m = dict(doc.meta or {})
+        await place_from_page(session, tenant_id, doc, analysis.get("head"), m, actor=actor)
+        doc.meta = m
+        await session.flush()
+    out = await _link(doc, "new")
+    if waits_unsorted(doc) and analysis.get("head"):
+        out["head"] = str(analysis["head"])[:HEAD_KEPT]
+    return out
 
 
 async def duplicate_groups(session: AsyncSession, tenant_id: uuid.UUID, *,

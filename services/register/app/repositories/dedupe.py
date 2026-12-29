@@ -35,7 +35,15 @@ from app.db.base import AuditLog
 from app.models import Document, Entity
 from app.repositories import fingerprint, folders, naming
 from app.repositories.documents import _object_key, analyse_file
-from app.repositories.ingest import DEAD, READER_ROWS, found_by_reader, needs_review
+from app.repositories.ingest import (
+    DEAD,
+    PAGE_PLACE_VERSION,
+    READER_ROWS,
+    found_by_reader,
+    needs_review,
+    place_from_page,
+    waits_unsorted,
+)
 
 ALL_ROWS = set().union(*READER_ROWS.values())
 LOOSE = ("From email", "From Drive")
@@ -98,8 +106,13 @@ def _pending() -> Any:
                    naming.nameless_sql(func.coalesce(Document.original_filename, Document.title, "")))
     # release 414: a file with no period on record whose first page was never read for its year
     unplaced = and_(~Document.meta.has_key("fy_v"), ~Document.meta.has_key("period"))
+    # release 416: a found file still in "To be sorted" whose first page was never asked
+    # where it belongs
+    unsorted = and_(Document.section.in_(list(folders.UNSORTED)), Document.slot_key.like("x\\_%"),
+                    Document.status.in_(("On File", "Pending")), ~Document.meta.has_key("place_v"),
+                    ~Document.meta.has_key("moved"))
     return or_(Document.meta.is_(None), ~Document.meta.has_key("fp_v"),
-               Document.meta["fp_v"].as_integer() < v, unnamed, unplaced)
+               Document.meta["fp_v"].as_integer() < v, unnamed, unplaced, unsorted)
 
 
 async def pending_count(session: AsyncSession, tenant_id: uuid.UUID,
@@ -121,7 +134,8 @@ def _owed(d: Document) -> bool:
     """Not read at this version, or nameless and not yet named."""
     meta = d.meta or {}
     return (not _read(d) or naming.owed(d.original_filename or d.title, meta)
-            or ("fy_v" not in meta and "period" not in meta))
+            or ("fy_v" not in meta and "period" not in meta)
+            or (waits_unsorted(d) and "place_v" not in meta))
 
 
 async def read_one(session: AsyncSession, tenant_id: uuid.UUID, d: Document, *, actor: str = "PRISM") -> None:
@@ -132,11 +146,11 @@ async def read_one(session: AsyncSession, tenant_id: uuid.UUID, d: Document, *, 
     blob = await _bytes_of(d)
     if blob is None:
         meta.update(fp_v=fingerprint.FINGERPRINT_VERSION, fp_note="no bytes on record",
-                    name_v=naming.NAME_VERSION, fy_v=folders.READ_VERSION)
+                    name_v=naming.NAME_VERSION, fy_v=folders.READ_VERSION, place_v=PAGE_PLACE_VERSION)
         meta.pop("fp_try", None)
         d.meta = meta
         return
-    a = await analyse_file(blob, d.original_filename or d.title)
+    a = await analyse_file(blob, d.original_filename or d.title, read_pictures=waits_unsorted(d))
     try:
         await _repair_in_place(session, tenant_id, d, a, meta, actor)
     except Exception as exc:  # noqa: BLE001 - could not store the repaired copy: keep as is
@@ -159,6 +173,11 @@ async def read_one(session: AsyncSession, tenant_id: uuid.UUID, d: Document, *, 
     except Exception as exc:  # noqa: BLE001 - a name is a nicety: the file keeps its own
         meta["name_v"] = naming.NAME_VERSION
         meta["name_note"] = str(exc)[:200]
+    # a found file nobody could place: what its first page is may say where it goes
+    try:
+        await place_from_page(session, tenant_id, d, a.get("head"), meta, actor=actor)
+    except Exception as exc:  # noqa: BLE001 - it simply stays where it is
+        meta["place_note"] = str(exc)[:200]
     d.meta = meta
 
 
@@ -205,7 +224,7 @@ async def claim(session: AsyncSession, tenant_id: uuid.UUID, n: int = 10) -> lis
         tries = int(m.get("fp_try") or 0) + 1
         if tries > MAX_TRIES:
             m.update(fp_v=fingerprint.FINGERPRINT_VERSION, fp_note="could not be read",
-                     name_v=naming.NAME_VERSION, fy_v=folders.READ_VERSION)
+                     name_v=naming.NAME_VERSION, fy_v=folders.READ_VERSION, place_v=PAGE_PLACE_VERSION)
             m.pop("fp_claim", None)
         else:
             m.update(fp_try=tries, fp_claim=now.isoformat())

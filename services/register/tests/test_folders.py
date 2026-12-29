@@ -329,3 +329,134 @@ async def test_prisms_own_entries_are_listed_by_folder(client: AsyncClient):
     assert [x["title"] for x in rec["in_pulse"]] == ["Acme Steels wins a 40 MW order"]
     assert rec["in_pulse"][0]["note"] == "AMBER · PULSE" and rec["in_pulse"][0]["url"]
     assert rec["in_vox"] == [] and rec["cipher_irg"] == []
+
+
+# --------------------------------------------------------------------------- release 416
+ACME = ["Acme Steels Private Limited"]
+PAGES = {
+    "bank": "HDFC BANK LTD\nSTATEMENT OF ACCOUNT\nAccount No 5020001234\nFrom 01/04/2025 To 30/09/2025",
+    "sanction": "YES BANK LIMITED\nSANCTION LETTER\nDate: 12 March 2026\nM/s Acme Steels Private Limited",
+    "ours": "Evam Finance Private Limited\nSANCTION LETTER\nDate: 12 March 2026\nM/s Acme Steels",
+    "itr_company": ("INDIAN INCOME TAX RETURN ACKNOWLEDGEMENT\nAssessment Year 2024-25\n"
+                    "Name ACME STEELS PRIVATE LIMITED\nPAN AAACA1234B"),
+    "itr_person": ("INDIAN INCOME TAX RETURN ACKNOWLEDGEMENT\nAssessment Year 2024-25\n"
+                   "Name NAMITA BANKA\nAddr"),
+    "itr_whose": "INDIAN INCOME TAX RETURN ACKNOWLEDGEMENT\nAssessment Year 2024-25\nPAN AAACA1234B",
+    "pan_company": ("INCOME TAX DEPARTMENT GOVT. OF INDIA\nPermanent Account Number Card\nAAACA1234B\n"
+                    "ACME STEELS PRIVATE LIMITED\nDate of Incorporation/Formation 01/01/2010"),
+    "pan_person": ("INCOME TAX DEPARTMENT GOVT. OF INDIA\nPermanent Account Number Card\nABCPB1234K\n"
+                   "NAMITA BANKA\nFather's Name RAMESH BANKA\nDate of Birth 01/01/1980"),
+    "balance_sheet": ("ACME STEELS PRIVATE LIMITED\nBalance Sheet as at 31st March 2024\n"
+                      "Equity and liabilities"),
+    "gstr": "Form GSTR-3B\nYear 2024-25 Period March\nGSTIN 33AAACA1234B1Z5",
+    "valuation": "VALUATION REPORT\nof land and building at Hosur\nDate 01.02.2026",
+    "agreement": ("FACILITY AGREEMENT\nbetween Evam Finance and Acme Steels Private Limited "
+                  "dated 3 March 2026"),
+    "master_data": ("COMPANY MASTER DATA\nCIN U27100TN2010PTC000000\n"
+                    "Company Name ACME STEELS PRIVATE LIMITED"),
+    "letter": "Dear Sir,\nPlease find the details as discussed in our meeting.\nRegards",
+    "invoice": "TAX INVOICE\nInvoice No 123\nAcme Steels Private Limited",
+}
+
+
+@pytest.mark.parametrize("page,want", [
+    ("bank", ("op_bank", "bs12")), ("sanction", ("debt_sanction", "sanc")), ("ours", ("lend_final", "fsanc")),
+    # the company's own paper, or a person's: the page says whose
+    ("itr_company", ("fin_stmt", "itr")), ("itr_person", ("kyc_promoter", "pitr")),
+    ("pan_company", ("kyc_borrower", "pan")), ("pan_person", ("kyc_promoter", "dirkyc")),
+    ("balance_sheet", ("fin_stmt", "af3")), ("gstr", ("op_gst", "gstr")), ("valuation", ("in_other", None)),
+    ("agreement", ("proj_docs", "agmt")), ("master_data", ("in_probe", None)),
+    # not clear: whose return it is, a letter that is no kind of paper, a kind with no one folder
+    ("itr_whose", None), ("letter", None), ("invoice", None),
+])
+def test_what_a_first_page_is_says_where_it_goes(page, want):
+    got = folders.page_place(PAGES[page], ACME)
+    assert (got and got[:2]) == want
+
+
+def test_every_kind_placed_by_rule_names_a_real_folder_and_row():
+    from app.repositories import naming
+
+    kinds = {k[0] for k in naming.KINDS}
+    for kind, (leaf, row) in folders.KIND_PLACE.items():
+        assert kind in kinds, kind
+        assert leaf in folders.LEAVES and (row is None or folders.ROW_LEAF[row] == leaf), kind
+    for kind, (c_leaf, c_row, p_leaf, p_row) in folders._WHOSE.items():
+        assert kind in kinds, kind
+        for leaf, row in ((c_leaf, c_row), (p_leaf, p_row)):
+            assert leaf in folders.LEAVES and (row is None or folders.ROW_LEAF[row] == leaf), kind
+
+
+def test_the_person_on_a_form_is_not_their_father_and_never_a_company():
+    assert folders.read_page(PAGES["pan_person"]).get("person_read") is None
+    assert "person_read" not in folders.read_page(PAGES["itr_company"])
+    assert folders.read_page(PAGES["itr_person"])["person_read"] == "Namita Banka"
+
+
+async def test_a_found_file_nothing_placed_goes_by_its_first_page(client: AsyncClient):
+    """The order: its name and folders (the reader), then what its first page is (here),
+    then the model's reading (the reader again, with this page's words). Only a file none
+    of them can place stays in "To be sorted"."""
+    import json
+
+    eid = await _entity(client)
+
+    async def found(name, lines, ref, section=None):
+        data = {"kind": "email", "source_ref": ref, "account": "ravi@evamfinance.com",
+                "meta": json.dumps({})}
+        if section:
+            data["section"] = section
+        r = await client.post(f"/v1/entities/{eid}/documents/ingest", headers=ADMIN, data=data,
+                              files={"file": (name, _text_pdf(lines), "application/pdf")})
+        assert r.status_code == 201, r.text
+        return r.json()
+
+    statement = ["HDFC BANK LTD", "STATEMENT OF ACCOUNT", "Account No 5020001234 for the period",
+                 "From 01/04/2025 To 30/09/2025"]
+    stmt = await found("scan_0007.pdf", statement, "p-1")
+    d = stmt["document"]
+    assert d["section"] == "op_bank" and d["slot_key"].startswith("bs12~x_")
+    assert d["meta"]["review"] == "placed" and d["meta"]["placed_by"] == "its first page (Bank Statement)"
+    assert "head" not in stmt, "placed: the reader has nothing more to do"
+
+    letter = ["Dear Sir, please find the details as discussed in our meeting",
+              "we shall revert with the remaining points by next week, regards"]
+    odd = await found("scan_0008.pdf", letter, "p-2")
+    assert odd["document"]["section"] == "From email"
+    assert "details as discussed" in odd["head"], "its words go back to the reader, for the model"
+    assert odd["document"]["meta"]["place_v"] == 1
+
+    # the reader placed it by its name: the first page does not overrule that
+    named = await found("Sanction letter SBI.pdf", [*statement, "and one more line"], "p-3", section="bank")
+    assert named["document"]["section"] == "bank" and "head" not in named
+
+    # the reader's own door to a page (a scan's by OCR), for files filed before
+    r = await client.get(f"/v1/documents/{odd['document']['id']}/head", headers=ADMIN)
+    assert r.status_code == 200 and r.json()["place"] is None and "discussed" in r.json()["head"]
+    r = await client.get(f"/v1/documents/{stmt['document']['id']}/head", headers=ADMIN)
+    assert r.json()["place"] == {"section": "op_bank", "row": "bs12", "kind": "Bank Statement"}
+
+
+async def test_files_already_in_to_be_sorted_are_placed_by_the_background_pass(client: AsyncClient):
+    from app.repositories import fingerprint
+    from tests.test_duplicates import _legacy
+
+    eid = await _entity(client)
+    page = ["ACME STEELS PRIVATE LIMITED", "Balance Sheet as at 31st March 2024",
+            "Equity and liabilities shareholders funds share capital 1,00,000 reserves 23,45,678"]
+    # read before this release (fingerprint, year): never asked where they belong
+    src = {"sources": [{"kind": "drive"}], "fp_v": fingerprint.FINGERPRINT_VERSION, "fy_v": 1}
+    waiting = await _legacy(client, eid, _text_pdf(page), "Accounts scan.pdf", section="From Drive",
+                            slot="x_aaaa1111", meta=dict(src), ctype="application/pdf")
+    moved = await _legacy(client, eid, _text_pdf([*page, "another copy with one more line"]),
+                          "Accounts scan B.pdf", section="From Drive", slot="x_bbbb2222",
+                          ctype="application/pdf", meta={**src, "moved": {"by": "a@evamfinance.com"}})
+    r = await client.get(f"/v1/documents/duplicates/company/{eid}", headers=ADMIN)
+    assert r.json()["still_reading"] == 1, "only the one nobody placed"
+    r = await client.post("/v1/documents/duplicates/check", params={"entity_id": eid}, headers=ADMIN)
+    assert r.json()["read"] == 1 and r.json()["still_reading"] == 0
+    docs = await _docs(client, eid)
+    assert docs[waiting]["section"] == "fin_stmt" and docs[waiting]["slot_key"] == "af3~x_aaaa1111"
+    assert docs[waiting]["meta"]["placed_by"] == "its first page (Balance Sheet)"
+    assert docs[waiting]["meta"]["review"] == "placed"
+    assert docs[moved]["section"] == "From Drive", "a person put it there: left alone"

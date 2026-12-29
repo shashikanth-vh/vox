@@ -214,6 +214,12 @@ class AsyncRegisterClient:
             _handle(resp)          # raises the matching error
             return b""
 
+    async def found_head(self, doc_id: str, *, request_id: str | None = None) -> dict:
+        """The words of a found document's first page as the Register reads them (a scan's
+        and a photo's by OCR), and where that page's kind goes by rule when it says:
+        ``{"head": "…", "place": {"section", "row", "kind"} | None}``."""
+        return await self._send(_Plan("GET", f"/v1/documents/{doc_id}/head", request_id=request_id))
+
     async def placed_documents(self, *, since: str | None = None, limit: int = 500,
                                request_id: str | None = None) -> dict:
         """Documents a reader placed on file without a person's review, newest first:

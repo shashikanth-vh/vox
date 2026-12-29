@@ -362,6 +362,14 @@ def create_app() -> FastAPI:
                 t = app.state.mail_store.tenant(tenant)
                 if int(t.get("place_version") or 0) >= PLACE_VERSION:
                     continue
+                memo = t.setdefault("place_memo", {})
+                if t.get("place_memo_v") != PLACE_VERSION:
+                    # The rules changed: a file read before and NOT placed is read again
+                    # (416: against the new folders, and a scan from its OCR'd first page).
+                    # What was placed, and the periods read, are kept.
+                    for k in [k for k, v in memo.items() if v is None and not str(k).startswith("p:")]:
+                        memo.pop(k, None)
+                    t["place_memo_v"] = PLACE_VERSION
                 try:
                     stats = await place_found(
                         tenant,
@@ -369,7 +377,8 @@ def create_app() -> FastAPI:
                         lambda tn, doc_id: _tenant_client(app, tn).found_content(doc_id),
                         lambda tn, moves: _tenant_client(app, tn).resection_documents(moves),
                         getattr(app.state, "mail_extractor", None),
-                        memo=t.setdefault("place_memo", {}), lessons=t.get("place_lessons"))
+                        memo=memo, lessons=t.get("place_lessons"),
+                        head=lambda tn, doc_id: _tenant_client(app, tn).found_head(doc_id))
                 except Exception as exc:  # noqa: BLE001 - tried again at the next start
                     log.warning("pulse_place_found_failed",
                                 extra={"tenant": tenant, "error": f"{type(exc).__name__}: {exc}"[:300]})
@@ -1755,8 +1764,29 @@ def create_app() -> FastAPI:
         except Exception as exc:  # noqa: BLE001 - placing never stops a filing
             log.warning("pulse_place_failed", extra={"file": filename[:120],
                                                       "error": f"{type(exc).__name__}: {exc}"[:300]})
-        return await _tenant_client(app, tenant).ingest_document(
-            entity_id, content, filename, content_type=mime, **fields)
+        client = _tenant_client(app, tenant)
+        ans = await client.ingest_document(entity_id, content, filename, content_type=mime, **fields)
+        # Nothing placed it — not its name, its folders, the reading above, nor the Register's
+        # own look at its first page — and the Register hands that page's words back (a scan's
+        # by OCR). When the file itself had no words to read, the model reads these.
+        page = str((ans or {}).get("head") or "")
+        if page.strip() and not fields.get("section"):
+            try:
+                from app.docs.content import place_by_content, text_of
+
+                if not text_of(content, filename, mime).strip():
+                    placed = await place_by_content(getattr(app.state, "mail_extractor", None),
+                                                    filename, [], page)
+                    doc_id = str(((ans or {}).get("document") or {}).get("id") or "")
+                    if placed and doc_id:
+                        await client.resection_documents([{
+                            "id": doc_id, "section": placed["section"], "row": placed["row"],
+                            "placed": placed["how"]}])
+                        ans["document"].update(section=placed["section"])
+            except Exception as exc:  # noqa: BLE001 - it stays in "To be sorted": filed all the same
+                log.warning("pulse_place_scan_failed", extra={"file": filename[:120],
+                                                              "error": f"{type(exc).__name__}: {exc}"[:300]})
+        return ans
 
     async def _news_mail(tenant: str, message_id: str, sender: str,
                          text: str) -> dict[str, Any] | None:

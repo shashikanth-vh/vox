@@ -380,6 +380,17 @@ _NOT_PARTY_RX = re.compile(
 _PERSON_RX = re.compile(
     r"(?i:\bname\b\s*(?:of (?:the )?(?:assessee|deductee|employee|applicant|holder))?)\s*[:\-/]?\s*\n?\s*"
     r"((?:(?:mr|mrs|ms|shri|smt|dr)\.? )?[A-Z][A-Za-z.]{1,20}(?: [A-Z][A-Za-z.]{0,20}){1,3})\b")
+_RELATIVE_RX = re.compile(r"(father|husband|mother|guardian|spouse)(['\u2019]?s)?$", re.I)
+
+
+def person_match(text: str) -> re.Match[str] | None:
+    """The person a form names — not their father or husband ("Father's Name …")."""
+    for m in _PERSON_RX.finditer(text):
+        if not _RELATIVE_RX.search(text[max(0, m.start() - 14):m.start()].strip()):
+            return m
+    return None
+
+
 _NOT_PERSON = set("""of the and address father fathers date birth pan aadhaar number status assessment year
 form income tax department government india permanent account card signature male female gender name
 designation filed original revised return""".split())
@@ -432,7 +443,7 @@ def party(head: str, companies: list[str]) -> str | None:
         if _NOT_PARTY_RX.search(name) or len(_squash(name)) < 6:
             continue
         return None if _same_party(name, companies) else _title(name)
-    pm = _PERSON_RX.search(head[:HEAD_CHARS])
+    pm = person_match(head[:HEAD_CHARS])
     if pm:
         name = re.sub(r"^(mr|mrs|ms|shri|smt|dr)\.? ", "", " ".join(pm.group(1).split()), flags=re.I)
         words = name.split()
@@ -587,11 +598,11 @@ def suggest(head: str | None, companies: list[str] | None = None, *,
                 offset += len(ln) + 1
         if m and (best is None or (pos, order) < best[:2]):
             best = (pos, order, (name.format(*(g.upper() for g in m.groups() if g)) if "{" in name else name,
-                                 *kind[1:]))
+                                 *kind[1:], name))
     if best is None:
         h = None if sheet else heading(head, companies)
         return {"name": _clean(h), "how": "its heading"} if h else None
-    name, _, _, wants = best[2]
+    name, _, _, wants, kind_name = best[2]
     parts = [name]
     if "bank" in wants and (b := bank(flat, statement=name == "Bank Statement")):
         parts.append(b)
@@ -599,7 +610,8 @@ def suggest(head: str | None, companies: list[str] | None = None, *,
         parts.append(p)
     if when := period(flat, [w for w in wants if w in ("ay", "fy", "month", "range", "date")]):
         parts.append(when)
-    return {"name": _clean(" - ".join(parts)), "how": "what its first page says"}
+    # "kind": which of KINDS the page is (release 416: it also says which folder it goes in)
+    return {"name": _clean(" - ".join(parts)), "how": "what its first page says", "kind": kind_name}
 
 
 def unique(name: str, ext: str, taken: set[str]) -> str:

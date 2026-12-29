@@ -187,8 +187,8 @@ def section_for(filename: str, folders: list[str] | None = None) -> str | None:
     wins over the file name."""
     for name in reversed(folders or []):
         cleaned = _clean(name)
-        hit, leaf = _new_folder(cleaned, folders or [])
-        if hit:
+        named, leaf = _new_folder(cleaned, folders or [])
+        if named:
             if leaf is not None:
                 return leaf
             continue           # a level of the structure: the folder above, or the name, decides

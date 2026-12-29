@@ -384,12 +384,13 @@ def read_page(head: str | None) -> dict[str, Any]:
         out["fy_read"] = year
     lines = (head or "")[:naming.HEAD_CHARS].splitlines()
     text = "\n".join(" ".join(ln.split()) for ln in lines if ln.strip())
-    m = naming._PERSON_RX.search(text)
+    m = naming.person_match(text)
     if m:
         name = re.sub(r"^(mr|mrs|ms|shri|smt|dr)\.? ", "", " ".join(m.group(1).split()), flags=re.I)
         words = name.split()
         if (2 <= len(words) <= 4 and all(w.strip(".").isalpha() for w in words)
-                and not any(w.lower().strip(".") in naming._NOT_PERSON for w in words)):
+                and not any(w.lower().strip(".") in naming._NOT_PERSON for w in words)
+                and not naming._CORP_RX.search(name)):       # "Name: Acme Steels Private Limited"
             out["person_read"] = naming._title(name)
     return out
 
@@ -412,6 +413,97 @@ def year_of(meta: dict[str, Any] | None, received: datetime | None) -> tuple[int
     if y:
         return y, "page"
     return (fy_of(received), "received") if received else (None, "received")
+
+
+# --------------------------------------------------------------------------- by its first page
+# Release 416: a found file whose name and folders said nothing is placed by what its first
+# page IS (the kinds :mod:`naming` recognises — a scan's page is read by OCR). A kind not
+# listed here, or one whose owner cannot be told, places nothing: the file stays in "To be
+# sorted" for the model, then a person.
+_TAX = ("fin_stmt", "itr", "kyc_promoter", "pitr")           # the company's, else a person's
+KIND_PLACE: dict[str, tuple[str, str | None]] = {
+    "TDS Challan": ("fin_stmt", "stat"), "GST Payment Challan": ("fin_stmt", "stat"),
+    "PF / ESI Challan": ("fin_stmt", "stat"),
+    "GST Registration Certificate": ("kyc_borrower", "gst"),
+    "GSTR-3B": ("op_gst", "gstr"), "GSTR-1": ("op_gst", "gstr"), "GSTR-9": ("op_gst", "gstr"),
+    "GSTR-2A / 2B": ("op_gst", "gstr"),
+    "Aadhaar Card": ("kyc_promoter", "dirkyc"), "Passport": ("kyc_promoter", "dirkyc"),
+    "Driving Licence": ("kyc_promoter", "dirkyc"), "Voter ID": ("kyc_promoter", "dirkyc"),
+    "Cancelled Cheque": ("kyc_borrower", None),
+    "Certificate of Incorporation": ("kyc_borrower", "coi"),
+    "Memorandum of Association": ("kyc_borrower", "moa"), "Articles of Association": ("kyc_borrower", "moa"),
+    "Udyam Registration Certificate": ("kyc_borrower", None),
+    "Importer-Exporter Code": ("kyc_borrower", None),
+    "Shops & Establishments Certificate": ("kyc_borrower", None), "Factory Licence": ("kyc_borrower", None),
+    "Trade Licence": ("kyc_borrower", None), "Consent to Operate": ("proj_docs", "env"),
+    "Board Resolution": ("kyc_borrower", None), "Shareholding Pattern": ("kyc_borrower", "shp"),
+    "List of Directors": ("kyc_borrower", None), "MCA Master Data": ("in_probe", None),
+    "Company Profile": ("biz_profile", "profile"), "Notice of General Meeting": ("kyc_borrower", None),
+    "Form {0}-{1}": ("kyc_borrower", None),
+    "Independent Auditor's Report": ("fin_stmt", "af3"), "Directors' Report": ("fin_stmt", "af3"),
+    "Annual Report": ("fin_stmt", "af3"), "Financial Statements": ("fin_stmt", "af3"),
+    "Notes to Financial Statements": ("fin_stmt", "af3"), "Audited Financial Statements": ("fin_stmt", "af3"),
+    "Balance Sheet": ("fin_stmt", "af3"), "Profit & Loss Statement": ("fin_stmt", "af3"),
+    "Cash Flow Statement": ("fin_stmt", "af3"),
+    "Provisional Financial Statements": ("fin_stmt", "prov"), "Trial Balance": ("fin_stmt", "prov"),
+    "CMA Data": ("fin_stmt", "cma"), "Projected Financials": ("fin_stmt", "cma"),
+    "Debtors Ageing": ("op_stock", None), "Creditors Ageing": ("op_supcust", None),
+    "Stock Statement": ("op_stock", "stock"),
+    "Bank Statement": ("op_bank", "bs12"),
+    "Loan Statement of Account": ("debt_profile", "soa"), "Repayment Schedule": ("debt_profile", "soa"),
+    "No Dues Certificate": ("debt_profile", None), "CIBIL Consent Letter": ("kyc_borrower", "cibc"),
+    "Credit Rating Letter": ("in_other", None), "Term Sheet": ("in_lender", "ts"),
+    "Loan Agreement": ("proj_docs", "agmt"), "Deed of Hypothecation": ("proj_docs", "agmt"),
+    "Deed of Guarantee": ("proj_docs", "agmt"), "Demand Promissory Note": ("proj_docs", "agmt"),
+    "Valuation Report": ("in_other", None), "Title Search Report": ("in_other", None),
+    "Sale Deed": ("proj_docs", "land"), "Lease / Rent Agreement": ("proj_docs", "land"),
+    "Power Purchase Agreement": ("proj_docs", "ppa"), "Detailed Project Report": ("proj_docs", "dpr"),
+    "Insurance Policy": ("proj_docs", "security"),
+    "Purchase Order": ("op_orders", "orders"), "Work Order": ("op_orders", "orders"),
+    "Information Memorandum": ("syn_im", "im"), "Credit Appraisal Memorandum": ("lend_work", "camdoc"),
+    "Mandate Letter": ("syn_nda", "mand"),
+}
+# Papers that are the company's or a person's: which, decides the folder.
+_WHOSE = {"ITR-V Acknowledgement": _TAX, "Income Tax Return": _TAX, "Computation of Income": _TAX,
+          "Form 26AS": _TAX, "Tax Audit Report (Form 3CA-3CD)": _TAX, "Income Tax Intimation": _TAX,
+          "PAN Card": ("kyc_borrower", "pan", "kyc_promoter", "dirkyc"),
+          "Net Worth Certificate": ("fin_stmt", None, "kyc_promoter", "pnw"),
+          "Credit Bureau Report": ("in_bureau", None, "in_bureau", "pcibil")}
+
+
+def page_place(head: str | None, companies: list[str] | None = None,
+               sheet: bool = False) -> tuple[str, str | None, str] | None:
+    """``(folder, row, kind)`` for a first page, or None when the page does not say what it
+    is, or says a kind whose folder is not certain."""
+    from app.repositories import naming
+
+    said = naming.suggest(head, companies, sheet=sheet)
+    kind = (said or {}).get("kind")
+    if not kind:
+        return None
+    text = (head or "")[:naming.HEAD_CHARS]
+    if kind == "Sanction Letter":
+        # Evam's own sanction is its working; any other lender's is the customer's paper
+        ours = re.search(r"\bevam\b", text[:naming.TOP], re.I)
+        return ("lend_final", "fsanc", kind) if ours else ("debt_sanction", "sanc", kind)
+    if kind in _WHOSE:
+        c_leaf, c_row, p_leaf, p_row = _WHOSE[kind]
+        who = naming.party(text, []) or ""                 # whoever the page names, the company included
+        company = bool(who and (naming._CORP_RX.search(who) or naming._same_party(who, companies or [])))
+        if not company and kind == "PAN Card":
+            company = bool(re.search(r"date of (incorporation|formation)", text, re.I))
+        person = bool(read_page(head).get("person_read")) or bool(
+            re.search(r"date of birth|father'?s name|\bs/o\b|\bd/o\b|\bw/o\b", text, re.I))
+        if company:
+            return c_leaf, c_row, kind
+        if person:
+            return p_leaf, p_row, kind
+        # a bureau report is a bureau report whoever it is on; the others wait
+        return (c_leaf, c_row, kind) if c_leaf == p_leaf else None
+    if kind in KIND_PLACE:
+        leaf, row = KIND_PLACE[kind]
+        return leaf, row, kind
+    return None
 
 
 # --------------------------------------------------------------------------- where it is

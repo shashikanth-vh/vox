@@ -116,14 +116,15 @@ async def register_document(
     return await _repo.create(session, tenant_id, actor, data)
 
 
-async def analyse_file(data: bytes, filename: str | None) -> dict[str, Any]:
-    """:func:`fingerprint.analyse` off the event loop (reading a big PDF takes a moment)."""
+async def analyse_file(data: bytes, filename: str | None, *, read_pictures: bool = False) -> dict[str, Any]:
+    """:func:`fingerprint.analyse` off the event loop (reading a big PDF takes a moment).
+    ``read_pictures``: read a photo's words too (a file waiting to be sorted, release 416)."""
     import asyncio
 
     from app.repositories import naming
 
     return await asyncio.to_thread(fingerprint.analyse, data, filename,
-                                   nameless=naming.says_nothing(filename))
+                                   nameless=read_pictures or naming.says_nothing(filename))
 
 
 def _object_key(
