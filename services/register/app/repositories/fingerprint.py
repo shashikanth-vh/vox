@@ -246,6 +246,15 @@ OCR_PAGES = 3                         # pages of a scan whose numbers are read (
 _NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
 
 
+def _ocr_env() -> dict[str, str]:
+    """OCR on ONE processor thread. Left to itself tesseract starts a thread per core for
+    each page, and two files read at once took every core of the box for hours after an
+    upgrade (release 422) — while being no quicker for it."""
+    import os
+
+    return {**os.environ, "OMP_THREAD_LIMIT": "1"}
+
+
 def _ocr(image_bytes: bytes) -> str | None:
     """The words OCR reads off one picture; ``None`` where no OCR engine is installed."""
     import shutil
@@ -256,7 +265,8 @@ def _ocr(image_bytes: bytes) -> str | None:
         return None
     try:
         return subprocess.run([exe, "stdin", "stdout", "--psm", "6", "-l", "eng"], input=image_bytes,  # noqa: S603 - fixed argv, the bytes go in on stdin
-                              capture_output=True, timeout=90, check=False).stdout.decode("utf-8", "ignore")
+                              capture_output=True, timeout=90, check=False,
+                              env=_ocr_env()).stdout.decode("utf-8", "ignore")
     except Exception:  # noqa: BLE001 - a picture OCR cannot read has no words
         return ""
 
@@ -278,8 +288,8 @@ def _ocr_numbers(doc: Any, picks: list[int], texts: list[str] | None = None) -> 
             buf = io.BytesIO()
             im.save(buf, "PNG")
             text = subprocess.run([exe, "stdin", "stdout", "--psm", "6", "-l", "eng"], input=buf.getvalue(),  # noqa: S603 - fixed argv, the page goes in on stdin
-                                  capture_output=True, timeout=90,
-                                  check=False).stdout.decode("utf-8", "ignore")
+                                  capture_output=True, timeout=90, check=False,
+                                  env=_ocr_env()).stdout.decode("utf-8", "ignore")
         except Exception:  # noqa: BLE001 - a page OCR cannot read: no numbers for it
             text = ""
         if texts is not None:

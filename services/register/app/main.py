@@ -100,8 +100,9 @@ async def _dedupe_loop(interval_s: int) -> None:
     from app.models.system import Tenant
     from app.repositories import dedupe
 
+    pause_s = max(0, int(get_settings().dedupe_pause_ms)) / 1000
     await asyncio.sleep(90)
-    log.info("dedupe_started", extra={"every_s": interval_s})
+    log.info("dedupe_started", extra={"every_s": interval_s, "pause_s": pause_s})
     while True:
         try:
             sm = get_sessionmaker()
@@ -110,42 +111,50 @@ async def _dedupe_loop(interval_s: int) -> None:
                     select(Tenant.id, Tenant.code).where(Tenant.is_active.is_(True)))).all()
             for tid, code in tenants:
                 read = folded = 0
-                while True:
-                    # take the next few files (committed first: a file that stops the
-                    # reader is tried three times, then left), then read each on its own
-                    async with sm() as session:
-                        await session.execute(text("SELECT set_config('app.current_tenant', :tid, true)"),
-                                              {"tid": str(tid)})
-                        got = (await session.execute(text(
-                            "SELECT pg_try_advisory_xact_lock(hashtextextended(:k, 0))"),
-                            {"k": f"dedupe:{tid}"})).scalar()
-                        if not got:
-                            break                      # another worker is claiming for this tenant
-                        ids = await dedupe.claim(session, tid, 10)
+                # ONE reader for the whole service (release 422): every worker process runs
+                # this loop, and each read a file at the same time as the others — every
+                # core at 100% for hours after an upgrade. The others leave it and look
+                # again at the next interval.
+                async with dedupe.one_runner(f"dedupe-run:{tid}") as mine:
+                    if not mine:
+                        continue
+                    while True:
+                        # take the next few files (committed first: a file that stops the
+                        # reader is tried three times, then left), then read each on its own
+                        async with sm() as session:
+                            await session.execute(text("SELECT set_config('app.current_tenant', :tid, true)"),
+                                                  {"tid": str(tid)})
+                            got = (await session.execute(text(
+                                "SELECT pg_try_advisory_xact_lock(hashtextextended(:k, 0))"),
+                                {"k": f"dedupe:{tid}"})).scalar()
+                            if not got:
+                                break                      # another worker is claiming for this tenant
+                            ids = await dedupe.claim(session, tid, 10)
+                            if not ids:
+                                folded = await dedupe.tidy(session, tid)
+                            await session.commit()
                         if not ids:
-                            folded = await dedupe.tidy(session, tid)
-                        await session.commit()
-                    if not ids:
-                        break
-                    for did in ids:
-                        try:
-                            async with sm() as session:
-                                await session.execute(
-                                    text("SELECT set_config('app.current_tenant', :tid, true)"),
-                                    {"tid": str(tid)})
-                                d = await session.get(Document, did)
-                                if d is not None and dedupe._owed(d):
-                                    await dedupe.read_one(session, tid, d)
-                                    await session.commit()
-                            read += 1
-                        except Exception as exc:  # noqa: BLE001 - this file is retried later
-                            log.warning("dedupe_read_failed",
-                                        extra={"document": str(did), "error": str(exc)[:300]})
-                    if read and read % 200 < len(ids):
-                        log.info("dedupe_progress", extra={"tenant": code, "read": read})
-                    await asyncio.sleep(0.2)
-                if read or folded:
-                    log.info("dedupe_pass", extra={"tenant": code, "read": read, "folded": folded})
+                            break
+                        for did in ids:
+                            try:
+                                async with sm() as session:
+                                    await session.execute(
+                                        text("SELECT set_config('app.current_tenant', :tid, true)"),
+                                        {"tid": str(tid)})
+                                    d = await session.get(Document, did)
+                                    if d is not None and dedupe._owed(d):
+                                        await dedupe.read_one(session, tid, d)
+                                        await session.commit()
+                                read += 1
+                                await asyncio.sleep(pause_s)   # people's requests are served in between
+                            except Exception as exc:  # noqa: BLE001 - this file is retried later
+                                log.warning("dedupe_read_failed",
+                                            extra={"document": str(did), "error": str(exc)[:300]})
+                        if read and read % 200 < len(ids):
+                            log.info("dedupe_progress", extra={"tenant": code, "read": read})
+                        await asyncio.sleep(0.2)
+                    if read or folded:
+                        log.info("dedupe_pass", extra={"tenant": code, "read": read, "folded": folded})
         except Exception as exc:  # noqa: BLE001 - one bad pass never kills the service
             log.warning("dedupe_failed", extra={"error": str(exc)})
         await asyncio.sleep(max(60, interval_s))

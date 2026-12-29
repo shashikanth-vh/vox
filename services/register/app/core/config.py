@@ -71,6 +71,11 @@ class Settings(BaseServiceSettings):
     # repairs damaged PDFs) and folds same-content copies; then it looks again every
     # dedupe_interval_s (0 = off; Tools → Review queue → Duplicates "Check now" still works).
     dedupe_interval_s: int = 1800
+    # Release 422: the pass reads ONE file at a time for the whole service (it used to be
+    # one per worker process, each with a thread per core for OCR, which held every core
+    # at 100% for hours after an upgrade), and rests this long after each file so that
+    # people's requests are served between them. 0 = no rest.
+    dedupe_pause_ms: int = 250
 
     # ---- Tracxn (the Company-360 market feed) ----------------------------
     # Empty token = not configured: the panorama financials endpoint answers

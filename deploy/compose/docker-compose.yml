@@ -143,6 +143,11 @@ services:
       # A container captures its environment at CREATION: recreate, do not restart.
       REGISTER_LMS_ENABLED: "${LMS_ENABLED:-false}"
       REGISTER_WEB_CONCURRENCY: "4"
+      # The background reading of files (fingerprint, first page, OCR of scans): one reader
+      # for the whole service, resting this long after each file (release 422). Set the
+      # interval to 0 in .env to turn the background pass off.
+      REGISTER_DEDUPE_INTERVAL_S: "${REGISTER_DEDUPE_INTERVAL_S:-1800}"
+      REGISTER_DEDUPE_PAUSE_MS: "${REGISTER_DEDUPE_PAUSE_MS:-250}"
       REGISTER_DB_POOL_SIZE: "20"
       REGISTER_LOG_JSON: "true"
       # Object storage — put document bytes in MinIO (the Register auto-creates the bucket).

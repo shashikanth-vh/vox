@@ -21,12 +21,14 @@ Tools → Review queue → Duplicates:
 
 from __future__ import annotations
 
+import contextlib
 import uuid
 from collections import defaultdict
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any, cast
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
@@ -200,6 +202,29 @@ async def fingerprint_some(session: AsyncSession, tenant_id: uuid.UUID, *, limit
             break
     await session.flush()
     return n
+
+
+@contextlib.asynccontextmanager
+async def one_runner(key: str) -> AsyncIterator[bool]:
+    """``True`` for the one caller that may run a background pass named ``key`` now; every
+    other caller — another worker process of this service — gets ``False`` and leaves it.
+
+    The Register runs several worker processes and each starts the same loops. Reading a
+    file (and OCR of its scanned pages) is a processor's worth of work, so four workers
+    reading at once is four processors' worth: on a small server, all of them, for as long
+    as there are files to read. The lock is held on a connection of its own, outside any
+    transaction, until the pass ends (or the process does)."""
+    from app.db.session import get_engine
+
+    async with get_engine().connect() as raw:
+        conn = await raw.execution_options(isolation_level="AUTOCOMMIT")
+        got = bool((await conn.execute(text("SELECT pg_try_advisory_lock(hashtextextended(:k, 0))"),
+                                       {"k": key})).scalar())
+        try:
+            yield got
+        finally:
+            if got:
+                await conn.execute(text("SELECT pg_advisory_unlock(hashtextextended(:k, 0))"), {"k": key})
 
 
 CLAIM_MINUTES = 15

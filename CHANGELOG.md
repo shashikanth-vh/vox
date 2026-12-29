@@ -61,6 +61,22 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **Register: the background reading of files no longer holds every processor (release 422).**
+  On staging the server sat at 100% CPU for hours after each upgrade. Since 401 the
+  Register reads every file on record in the background (its fingerprint; from 410 its
+  first page for a name; from 414 for its year; from 417 for its folder), and a scanned
+  page is read by OCR. Two things multiplied that work:
+  - every worker process of the Register (four by default) ran the reading loop, and each
+    read a file at the same time as the others. **Now one reader for the whole service**
+    (a database lock held for the length of a pass; the other workers leave it);
+  - OCR started a thread per core for each page. **Now one thread** (`OMP_THREAD_LIMIT=1`
+    for the OCR program only), which is as quick for a page.
+  The reader also rests a quarter of a second after each file (`REGISTER_DEDUPE_PAUSE_MS`,
+  default 250; 0 = no rest), so people's requests are served in between. The pass takes
+  longer to finish than before — it is one processor's work, not four — and nothing waits
+  for it: a file not yet read is where its folder code says, in the year it came.
+  `REGISTER_DEDUPE_INTERVAL_S=0` still turns the background pass off altogether.
+
 - **ATLAS: an upgrade shows at once (release 421).** After an upgrade a browser could go on
   showing the previous screens until a hard refresh: the page that names each release's
   script files was served with no caching rule, so the browser kept it by its own guess.
