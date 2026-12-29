@@ -61,6 +61,17 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **Masters → Documents: the Overview (release 419).** A company now opens on one screen
+  laid out as the team drew it: **Customer Provided Info** (Company Record as a tree, with
+  each promoter's folder; Business Data as a grid, its folders down the side and the
+  financial years across), **Evam Intelligence** (each folder with what goes in it, Cipher
+  included) and **Evam Workings** (year, deal, its folders). Every folder is shown, empty
+  ones faint, each with how many files it holds and how many wait for review; "To be
+  sorted" and "Other folders" sit below when they hold something. Pressing a folder or a
+  grid cell opens it. The other views (Icons, List, Columns, Gallery) are a press away and
+  the choice is remembered; everyone sees the Overview first once. Screens only: no change
+  to the Register.
+
 - **Documents: a smaller copy to send, and Management may move files (release 418).**
   - **Download at a size.** A bank's upload page or mailbox takes files up to a size, so a
     download can now ask for one: *Largest size of each file* — 5 MB, 2 MB, 1 MB, 500 KB or

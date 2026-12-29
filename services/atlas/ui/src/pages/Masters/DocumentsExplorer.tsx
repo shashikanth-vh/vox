@@ -5,6 +5,7 @@ import {
   useMediaQuery, useTheme,
 } from '@mui/material';
 import GridViewIcon from '@mui/icons-material/GridView';
+import SpaceDashboardOutlinedIcon from '@mui/icons-material/SpaceDashboardOutlined';
 import ViewListIcon from '@mui/icons-material/ViewList';
 import ViewColumnIcon from '@mui/icons-material/ViewColumn';
 import ViewCarouselIcon from '@mui/icons-material/ViewCarousel';
@@ -27,6 +28,7 @@ import { TOP, buildTree, countTree, keyOf, rowName, within, type FolderNode } fr
 import DataRegisterDialog from '../Deals/DataRegisterDialog';
 import { PreviewPane } from '../../components/documents/FileView';
 import { DownloadSizeDialog } from '../../components/documents/DownloadSize';
+import { BoardView } from './DocumentsBoard';
 import { tokens } from '../../theme';
 
 /**
@@ -283,19 +285,23 @@ function PreviewDrawer({ file, onClose, onDownload, onOpenRegister, onChanged, o
  * Like a desktop file manager: Icons, List (folders open in place), Columns (folders ›
  * files › the file) and Gallery (one file large, the rest in a strip). The choice is
  * remembered on this browser. */
-type View = 'icons' | 'list' | 'columns' | 'gallery';
-const VIEW_KEY = 'prism.explorer.view';
+type View = 'board' | 'icons' | 'list' | 'columns' | 'gallery';
+// Overview (the whole Data Register on one screen, release 419) is what a company opens on
+// until a person chooses another view; the key is new so that everyone sees it once.
+const VIEW_KEY = 'prism.explorer.view.2';
 const readView = (): View => {
-  try { const v = localStorage.getItem(VIEW_KEY); return v === 'list' || v === 'columns' || v === 'gallery' ? v : 'icons'; }
-  catch { return 'icons'; }
+  try { const v = localStorage.getItem(VIEW_KEY); return v === 'icons' || v === 'list' || v === 'columns' || v === 'gallery' ? v : 'board'; }
+  catch { return 'board'; }
 };
 type Tile = { k: string; t: string };
 type Counts = Record<string, { n: number; review: number }>;
 const newestFirst = (a: ExplorerFile, b: ExplorerFile) => b.uploadedAt.localeCompare(a.uploadedAt);
 const folderColor = (k: string, empty: boolean) => (empty ? tokens.muted : within(k, TOP.unsorted) ? tokens.am : '#E0A82E');
 
-function ViewSwitch({ view, onChange, columns = true }: { view: View; onChange: (v: View) => void; columns?: boolean }) {
+function ViewSwitch({ view, onChange, columns = true, board = true }: {
+  view: View; onChange: (v: View) => void; columns?: boolean; board?: boolean }) {
   const opts: [View, string, JSX.Element][] = [
+    ...(board ? [['board', 'Overview', <SpaceDashboardOutlinedIcon fontSize="small" />] as [View, string, JSX.Element]] : []),
     ['icons', 'Icons', <GridViewIcon fontSize="small" />], ['list', 'List', <ViewListIcon fontSize="small" />],
     ...(columns ? [['columns', 'Columns', <ViewColumnIcon fontSize="small" />] as [View, string, JSX.Element]] : []),
     ['gallery', 'Gallery', <ViewCarouselIcon fontSize="small" />]];
@@ -724,7 +730,7 @@ export default function DocumentsExplorer() {
                 {search.isLoading ? 'Searching…' : `${search.data?.items.length ?? 0} file(s)${debouncedQ ? ` matching “${debouncedQ}”` : ''}${needsOnly ? ' waiting for review' : ''}, across all companies you can see`}
                 {search.data && !search.data.complete ? ' — showing the newest; narrow the search to see the rest' : ''}
               </Typography>
-              <ViewSwitch view={shown === 'columns' ? 'list' : shown} onChange={setView} columns={false} />
+              <ViewSwitch view={shown === 'columns' || shown === 'board' ? 'list' : shown} onChange={setView} columns={false} board={false} />
             </Stack>
             {search.error && <Alert severity="error" sx={{ fontSize: 12.5, mb: 1 }}>{String((search.error as Error).message)}</Alert>}
             {!!search.data?.items.length && (shown === 'icons' ? <IconsView files={search.data.items} withCompany onOpen={setOpen} />
@@ -784,6 +790,18 @@ export default function DocumentsExplorer() {
               <GalleryView files={folder ? [...folderFiles].sort(newestFirst) : [...fileList].sort(newestFirst)}
                 onOpen={setOpen} onDownload={(f) => void download(f)} />
             )}
+            {shown === 'board' && !folder && fileList && (
+              <>
+                <BoardView tree={tree} counts={perFolder} onFolder={(k) => { setFolder(k); setInFolderQ(''); }} />
+                {(fileList.length > 0) && (
+                  <Box sx={{ mt: 2 }}>
+                    <Typography sx={{ fontSize: 13, fontWeight: 700, mb: 0.75 }}>Latest files</Typography>
+                    <FileTable files={[...fileList].sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt)).slice(0, 8)}
+                      onOpen={setOpen} onDownload={(f) => void download(f)} />
+                  </Box>
+                )}
+              </>
+            )}
             {shown === 'icons' && !folder && fileList && (
               <>
                 <IconsView tiles={tiles} counts={perFolder} onFolder={(k) => setFolder(k)} onOpen={setOpen} />
@@ -797,7 +815,7 @@ export default function DocumentsExplorer() {
               </>
             )}
 
-            {folder && fileList && shown === 'icons' && (
+            {folder && fileList && (shown === 'icons' || shown === 'board') && (
               <>
                 {node?.leaf?.examples && <Typography sx={{ fontSize: 12.5, color: tokens.muted, mb: 1 }}>{node.leaf.examples}</Typography>}
                 {(ownFiles.length > 0 || inFolderQ) && (
