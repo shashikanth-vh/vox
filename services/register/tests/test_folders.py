@@ -620,8 +620,11 @@ def test_a_company_evam_only_syndicates_for_has_no_lending_folder():
     assert leaf("monitor", "x_1", "99745522_Repayment_Schedule_DT_07.04.2026.pdf", only_syn) == "debt_profile"
     assert leaf("monitor", "x_1", "454823561_RTR_Old_term_loan.pdf", only_syn) == "debt_profile"
     assert leaf("work", "x_1", "KFS_Inframat.xlsm", only_syn) == "syn_work"
-    # nothing the name explains: it stays, under "Lending – not started"
-    assert leaf("sanc_disb", "x_1", "WCTL_Drawdown Letter_Inframat.doc", only_syn) == "lend_final"
+    # release 426: nothing is left under "Lending – not started" — the drawdown letter goes
+    # with the other lender's sanction it draws on
+    assert leaf("sanc_disb", "x_1", "WCTL_Drawdown Letter_Inframat.doc", only_syn) == "debt_sanction"
+    assert leaf("sanc_disb", "x_1", "IBL_CAD_2026-27_20260708_193330123.pdf", only_syn) == "debt_sanction"
+    assert leaf("monitor", "x_1", "GODREJ PAYMENTS-06.10.2026.xlsx", only_syn) == "debt_profile"
     # a company with a lending line is unchanged — and so is anything a person placed
     assert leaf("sanc_disb", "x_1", "Sanction Letter - 03 Aug 2026.pdf", DEALS) == "lend_final"
     assert leaf("work", "x_1", "KFS.xlsm", DEALS) == "lend_work"
@@ -674,3 +677,123 @@ async def test_a_persons_tax_paper_filed_with_the_companys_moves_to_that_person(
                "Address Plot 10, IDA Pashamylaram, Medak", "Status Pvt Company Form Number ITR-6"]
     c = await found("ACME ITR ACK FY2324.pdf", company, "w-2", "fin")
     assert c["section"] == "fin" and c["meta"]["whose_v"] == 1, "the company's own stays"
+
+
+# --------------------------------------------------------------------------- release 426
+# The file-by-file review of two companies on staging: whose paper a file is, from its name.
+SRI_PEOPLE = ["Chandra Sekhar Reddy Gadi", "Gadi Chandra Sekhar Reddy", "Srinivas Chakravarthy Mikkilineni",
+              "Venkata Paruchuri Ravindra", "Rajasekhar Yarlagadda"]
+SRI_CO = ["Srichakra Polyplast (India) Pvt. Ltd."]
+
+
+def test_one_person_has_one_name_however_it_was_written():
+    from app.repositories import persons
+
+    alias = persons.canonical([*SRI_PEOPLE, "Ajay Kumar Talwar", "Ajay K Talwar", "Namrata Talwar"])
+    assert alias["Gadi Chandra Sekhar Reddy"] == alias["Chandra Sekhar Reddy Gadi"]
+    assert alias["Ajay K Talwar"] == "Ajay Kumar Talwar"
+    assert alias["Namrata Talwar"] == "Namrata Talwar", "a shared surname is not the same person"
+    assert not persons.same("Sandhya Chhabra", "Vineet Chhabra")
+
+
+@pytest.mark.parametrize("name,who", [
+    ("GCSR ITR Computation FY2324.pdf", "Chandra Sekhar Reddy Gadi"),          # initials
+    ("MSC PAN.pdf", "Srinivas Chakravarthy Mikkilineni"),
+    ("PVR IT Ack FY2324.pdf", "Venkata Paruchuri Ravindra"),
+    ("M Srinivas FY2324 ITR Ack.pdf", "Srinivas Chakravarthy Mikkilineni"),    # a name and an initial
+    ("PV Ravindra ITR Ack FY2425.pdf", "Venkata Paruchuri Ravindra"),
+    ("Y Rajsekhar Computation 2024-25.pdf", "Rajasekhar Yarlagadda"),          # misspelt
+    ("Aadhaar Card - Chandrasekhar Reddy.jpg", "Chandra Sekhar Reddy Gadi"),   # run together
+    ("Aadhaar Card - Ravindra.jpg", "Venkata Paruchuri Ravindra"),             # one name, nobody else's
+    ("YRS Adhaar PAN.pdf", None),                                              # not his initials
+    ("SCPPIPL PAN CARD NEW.pdf", None), ("Pancard - SRC.pdf", None),           # the company's
+    ("IT Computation FY25.pdf", None), ("004 Directors Aadhar & Pan Proofs with sign.pdf", None),
+    ("Copy of Data required - Srichakra Polyplast (2).xlsx", None),
+])
+def test_the_person_a_files_name_means(name, who):
+    from app.repositories import persons
+
+    known = sorted(set(persons.canonical(SRI_PEOPLE).values()))
+    got = persons.match(name, known, SRI_CO)
+    assert (got and persons.canonical([*SRI_PEOPLE])[got]) == (who and persons.canonical(SRI_PEOPLE)[who])
+
+
+@pytest.mark.parametrize("name,who", [
+    ("AJAY_KUMAR_TALWAR_PAN_CARD_new.pdf", "Ajay Kumar Talwar"),
+    ("Computation-Sandhya Chhabra's _2023-2024.pdf", "Sandhya Chhabra"),
+    ("Namrata_Talwar_New_PAN_Card.PDF", "Namrata Talwar"),
+    ("Namrata_Madam_Aadhar_Card.pdf", None), ("MSC PAN.pdf", None),             # one name, or initials
+    ("YRS Networth Data as on 31Mar2026.pdf", None), ("Networth_Format 2025.docx", None),
+    ("Family Tree_Inframat.docx", None), ("Detail Sheet.xlsx", None), ("Directors_KYC.rar", None),
+])
+def test_a_persons_name_spelt_out_in_a_files_name(name, who):
+    from app.repositories import persons
+
+    assert persons.from_name(name, ["Inframat Alloys Private Limited"]) == who
+
+
+def test_a_promoters_papers_go_under_that_person_by_the_files_name():
+    """Loose beside the folder "Ajay Kumar Talwar" sat AJAY_KUMAR_TALWAR_PAN_CARD_new.pdf (its
+    scan reads badly); with the company's financial statements, "GCSR ITR Computation"; in
+    Borrower KYC, "MSC PAN" and "PVR PAN Adhaar"."""
+    docs = [_d("prom", "pnw~x_1", "Net worth.pdf", {"person_read": n}) for n in SRI_PEOPLE]
+    people = folders.people_of(docs, SRI_CO)
+
+    def where(section, slot, name, meta=None, **kw):
+        got = folders.place(_d(section, slot, name, meta, **kw), DEALS, people)
+        return got["leaf"], got.get("person")
+
+    gadi = people["alias"]["Gadi Chandra Sekhar Reddy"]
+    assert where("prom", "dirkyc~x_1", "GCSR Aadhar and PAN.pdf") == ("kyc_promoter", gadi)
+    ravindra = "Venkata Paruchuri Ravindra"
+    assert where("prom", "dirkyc~x_1", "Aadhaar Card - Ravindra.jpg") == ("kyc_promoter", ravindra)
+    assert where("prom", "pnw~x_1", "YRS Networth Data as on 31Mar2026.pdf") == ("kyc_promoter", None)
+    # the name read off the page still comes first, and both spellings are one folder
+    assert where("prom", "pnw~x_1", "x.pdf", {"person_read": "Chandra Sekhar Reddy Gadi"})[1] == gadi
+    # filed with the company's by its name: a person's
+    assert where("fin", "itr~x_1", "GCSR ITR Computation FY2324.pdf") == ("kyc_promoter", gadi)
+    read = {"person_read": "Gadi Chandra Sekhar Reddy"}
+    assert where("fin", "itr~x_1", "document (3).pdf", read)[0] == "fin_stmt", "not a tax paper by its name"
+    assert where("fin", "itr~x_1", "ITR ack.pdf", read) == ("kyc_promoter", gadi)
+    assert where("kyc", "pan~x_1", "MSC PAN.pdf") == ("kyc_promoter", "Srinivas Chakravarthy Mikkilineni")
+    assert where("kyc", "pan~x_1", "PVR PAN Adhaar.pdf") == ("kyc_promoter", ravindra)
+    # an Aadhaar is never a company's, even when the name does not say whose it is
+    assert where("kyc", "x_1", "YRS Adhaar PAN.pdf") == ("kyc_promoter", None)
+    # the company's own stay, and so does what a person filed or accepted
+    assert where("kyc", "pan~x_1", "SCPPIPL PAN CARD NEW.pdf")[0] == "kyc_borrower"
+    assert where("fin", "itr~x_1", "SCPPIPL ITR ACK FY2324 AY2425.pdf")[0] == "fin_stmt"
+    misread = {"person_read": "Srichakra Polyplast"}
+    assert where("fin", "itr~x_1", "IT Computation FY25.pdf", misread)[0] == "fin_stmt"
+    assert where("kyc", "pan", "MSC PAN.pdf")[0] == "kyc_borrower", "a person's upload"
+    assert where("kyc", "pan~x_1", "MSC PAN.pdf", {"moved": {"by": "a"}})[0] == "kyc_borrower"
+    # nobody known yet: a full name in the file's name is enough
+    nobody = folders.people_of([], ["Inframat Alloys Private Limited"])
+    got = folders.place(_d("prom", "dirkyc~x_1", "AJAY_KUMAR_TALWAR_PAN_CARD_new.pdf"), DEALS, nobody)
+    assert got["person"] == "Ajay Kumar Talwar" and got["path"][-1] == "Ajay Kumar Talwar"
+    # a caller that did not ask (no people): as before
+    assert folders.place(_d("kyc", "pan~x_1", "MSC PAN.pdf"), DEALS)["leaf"] == "kyc_borrower"
+
+
+def test_a_computation_is_the_assessees_whatever_bank_it_names():
+    person = ("COMPUTATION OF INCOME\nName of the Assessee : M Srinivas Chakravarthy\n"
+              "Father's Name : M.Rama Subba Rao\nStatus : Resident\n"
+              "Address : #8-3-677/14 , Yellareddy Guda Hyderabad\n"
+              "Bank Details : United Bank of India A/c No: 1473010035389\nComputation of Total Income")
+    company = ("COMPUTATION OF INCOME\nName of the Assessee : Srichakra Polyplast (India) Private Limited\n"
+               "Status : Private Limited Company\nPrevious Period ended : March 31st 2025\n"
+               "Assessment Year : 2025 - 2026\nPAN Number : AAOCS6150Q\nComputation of Total Income")
+    assert folders.page_place(person, SRI_CO)[:2] == ("kyc_promoter", "pitr")
+    assert folders.page_place(company, SRI_CO)[:2] == ("fin_stmt", "itr")
+    assert "person_read" not in folders.read_page(company), "a company is not a person"
+
+
+def test_queries_and_board_papers_from_the_review():
+    no_syn = {"Lending": [{"id": "L1", "started": datetime(2026, 8, 1)}], "Syndication": [],
+              "AssetMonetisation": []}
+    with_syn = {"Lending": [], "Syndication": [{"id": "S1", "started": datetime(2026, 9, 3)}]}
+    q = _d("syn_query", "cquery~x_1", "Revert IndusInd.docx")
+    assert folders.place(q, with_syn)["leaf"] == "syn_query"
+    assert folders.place(q, no_syn)["leaf"] == "cust_corr", "no syndication: the customer's correspondence"
+    assert folders.leaf_of("meet", "x_1", "Srichakra Godrej BR on Letterhead 2.pdf")[1] == "kyc_borrower"
+    assert folders.leaf_of("meet", "x_1", "Discussion_INFRAMET.docx")[1] == "in_vox"
+    assert folders.leaf_of("bank", "x_1", "Debtors ageing (as on 31.03.2026) Bank.xlsx")[1] == "op_stock"

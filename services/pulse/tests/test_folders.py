@@ -18,7 +18,8 @@ from app.docs.resort import resort, target_section
     ("Promoter CIBIL.pdf", [], "prom"), ("Networth Certificate_Self Vijay sir.pdf", [], "prom"),
     ("x.pdf", ["02 Promoters & Management"], "prom"),
     # 03 Business & Operations
-    ("Company profile.pdf", [], "ops"), ("Work order.pdf", [], "ops"), ("Top 10 customers.xlsx", [], "ops"),
+    ("Company profile.pdf", [], "ops"), ("Work order.pdf", [], "ops"),
+    ("Top 10 customers.xlsx", [], "op_supcust"),      # a sure name: straight to its own folder
     ("x.pdf", ["03 Business & Operations"], "ops"),
     # 04 Financial Statements & Tax
     ("Audited FY25.pdf", [], "fin"), ("GSTR-3B Mar26.pdf", [], "fin"), ("TDS paid.xlsx", [], "fin"),
@@ -37,7 +38,8 @@ from app.docs.resort import resort, target_section
     ("Financial model v4.xlsx", [], "work"), ("BSA report HDFC.pdf", [], "work"),
     ("x.pdf", ["08 Analyst Workings"], "work"),
     # 09 Credit Appraisal & Approvals
-    ("Acme CAM.pdf", [], "cam"), ("Credit queries response.docx", [], "cam"),
+    ("Acme CAM.pdf", [], "cam"),
+    ("Credit queries response.docx", [], "syn_query"),  # queries and replies: one home
     ("x.pdf", ["09 Credit Appraisal & Approvals"], "cam"),
     # 10 Sanctions, Agreements & Disbursements
     ("Loan agreement executed.pdf", [], "sanc_disb"), ("Disbursement request.pdf", [], "sanc_disb"),

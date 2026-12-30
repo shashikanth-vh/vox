@@ -695,6 +695,19 @@ the Data Register shows **E-mail** / **Drive** tags on each file with every plac
 seen on hover. A person uploading a file the company already holds is told where it is
 ("already on file as … in Financials") instead of creating a second copy.
 
+### Whose paper it is (release 426)
+
+Under Promoter KYC a paper goes into its person's folder. The person is, in this order: the
+one a person chose (`meta.person`); the one the file's name means among the people already
+known for the company, or a full name spelt out in it (`persons.match`, `persons.from_name`);
+the name read off its first page (`meta.person_read`). Spellings of one person are one folder
+(`persons.canonical`). "Known" are the names on the company's promoter, guarantor and tax
+papers only — a first page of anything else yields "names" such as "HDFC Bank" or "Mobile No".
+
+A reader-filed PAN, return or computation in the company's folders whose name means a known
+person, and any Aadhaar or passport, is shown in Promoter KYC (`folders._whose_by_name`). A
+person's upload, and a file a person moved or accepted, stay where they are.
+
 ### Everyone connected at once (release 425)
 
 With every analyst's mailbox and Drive connected, one paper is seen many times: in each

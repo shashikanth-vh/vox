@@ -47,6 +47,20 @@ async def company_products(ctx: RequestContext, entity_id: uuid.UUID) -> dict[st
     return out
 
 
+async def company_people(ctx: RequestContext, entity_id: uuid.UUID, docs: Any = None) -> dict[str, Any]:
+    """The people the company's papers are about, and its own names (release 426): what
+    :func:`folders.place` needs to put a paper under the person its file name says."""
+    from app.models import Entity
+
+    ent = await ctx.session.get(Entity, entity_id)
+    names = [x for x in ((ent.display_name, ent.legal_name) if ent is not None else ()) if x]
+    if docs is None:
+        docs = (await ctx.session.execute(select(Document).options(dedupe._light()).where(
+            Document.tenant_id == ctx.tenant_id, Document.entity_id == entity_id,
+            Document.deleted_at.is_(None), Document.status.notin_(DEAD)))).scalars().all()
+    return folders.people_of(docs, names)
+
+
 @router.get("/v1/documents/folders", tags=["Documents"],
             summary="The Data Register's folder structure")
 async def folder_structure(ctx: RequestContext = Depends(get_context)) -> Any:
@@ -61,12 +75,13 @@ async def document_places(entity_id: uuid.UUID, ctx: RequestContext = Depends(ge
     docs = (await ctx.session.execute(select(Document).options(dedupe._light()).where(
         Document.tenant_id == ctx.tenant_id, Document.entity_id == entity_id,
         Document.deleted_at.is_(None), Document.status.notin_(DEAD)))).scalars().all()
+    people = await company_people(ctx, entity_id, docs)
     return {
         "entity_id": str(entity_id),
         "products": [{"kind": kind, "id": str(p["id"]), "title": folders.product_label(kind, p["started"]),
                       "fy": folders.fy_label(folders.fy_of(p["started"])) if p["started"] else None}
                      for kind, items in products.items() for p in items],
-        "places": {str(d.id): folders.place(d, products) for d in docs},
+        "places": {str(d.id): folders.place(d, products, people) for d in docs},
     }
 
 
@@ -192,4 +207,5 @@ async def move_document(doc_id: uuid.UUID, payload: MoveIn,
                              changes={"from": was, "to": {"section": doc.section, "slot_key": doc.slot_key}}))
     await ctx.session.flush()
     products = await company_products(ctx, doc.entity_id) if doc.entity_id else {}
-    return {"id": str(doc.id), "place": folders.place(doc, products)}
+    people = await company_people(ctx, doc.entity_id) if doc.entity_id else None
+    return {"id": str(doc.id), "place": folders.place(doc, products, people)}

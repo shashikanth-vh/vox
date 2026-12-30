@@ -61,6 +61,44 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **Documents: a file-by-file review of placement, and what it changed (release 426).** All
+  661 files of two companies on staging were judged against the folder each sat in: 425
+  right, 236 not (wrong folder, wrong year, no person, unsorted, or not placeable). The
+  rules behind the mistakes:
+  - **Whose paper it is, from the file's name** (`app/repositories/persons.py`). A promoter's
+    papers go under that person — but only the name read off the page was used, so
+    "AJAY_KUMAR_TALWAR_PAN_CARD_new.pdf" sat loose beside the folder "Ajay Kumar Talwar".
+    The file's own name is now read: spelt out, misspelt ("CHHARBA"), run together
+    ("Chandrasekhar"), one name with initials ("M Srinivas", "PV Ravindra"), or initials alone
+    ("GCSR", "MSC", "PVR") matched to the people the company's papers are known to be about.
+    One person has one folder however the name was written ("Ajay K Talwar" / "Ajay Kumar
+    Talwar"). A name that could mean two people means nobody. Worked out when the folders are
+    shown; nothing stored changes.
+  - **A person's paper filed with the company's.** A PAN, return or computation named after a
+    known person ("MSC PAN" in Borrower KYC, "GCSR ITR Computation" in Financial Statements)
+    and any Aadhaar or passport (a company has none) show in Promoter KYC. On the page, a
+    computation is the assessee's: "Father's Name" and "Date of Birth" make it a person's
+    even when the page goes on to name a bank. A company is no longer read as a "person"
+    ("Srichakra Polyplast" from "Srichakra Polyplast (India) Private Limited").
+  - **The word that says what the paper is, before a looser one.** "Debtors ageing … Bank" is
+    not debt, "Top 10 Customer and Suppliers List-Bank" not banking, "Siemens
+    Financial-CHECKLIST of Docs required" not a financial statement. Named outright, and moved
+    once where a reader had filed them elsewhere (PULSE `PLACE_VERSION` 426): debtors and
+    creditors ageing, top customers and suppliers, sales and purchase registers, order book,
+    stock-statement formats, a bank's statement ("… Bank stmt 01Apr2025 to 31Mar2026", "UBOI
+    01.04.25 to 22.03.2026"), TAN, board resolutions, drawdown and RTGS letters, the loan's
+    own documents (facility agreement, guarantee deeds, DPN, letter of continuity, indemnity,
+    UDC — with the agreements), a purchase or supply agreement, a family tree.
+  - **Queries and replies in one place.** "Reverts", "Queries", "Reply" lay in five folders
+    (Bureau reports, Customer Clarifications, Debt Profile, Lender-wise Submissions, Analyst
+    Workings). They are the lender's queries and the company's answers: Syndication › Queries
+    & Responses, or the customer's correspondence when the company has no syndication.
+  - **No lending line: nothing under "Lending – not started".** Every paper a reader filed
+    there shows with the company's own debt papers (sanction and drawdown letters, repayment
+    schedules) or under its syndication (workings).
+  Left for a person, and listed in the review: suppliers' quotations filed as the company's
+  profile, another company's paper, files whose name and page say nothing, and seven `.rar`
+  archives — PRISM opens `.zip` only, so the papers inside a `.rar` are not in the register.
 - **Documents: a company's files past the first 200 were not shown (release 425).** Seen in a
   recording of staging: the company list said 372 documents for Srichakra and the screen
   showed 193; Inframat 290 against 174; a company with 216 showed exactly 200. The list of a

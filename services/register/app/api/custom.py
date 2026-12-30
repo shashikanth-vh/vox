@@ -1765,7 +1765,7 @@ async def download_document_archive(
     import zipfile
     from pathlib import PurePosixPath
 
-    from app.api.folders import company_products
+    from app.api.folders import company_people, company_products
     from app.models import Entity
     from app.repositories import folders as _structure
     from app.repositories import shrink as _shrink
@@ -1783,6 +1783,7 @@ async def download_document_archive(
         .order_by(Document.section, Document.uploaded_at))).scalars().all()
 
     products = await company_products(ctx, entity_id)
+    people = await company_people(ctx, entity_id, rows)
     store = storage_mod.get_storage()
     buf = io.BytesIO()
     names: set[str] = set()
@@ -1791,7 +1792,7 @@ async def download_document_archive(
     too_big = 0
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for d in rows:
-            path = _structure.place(d, products)["path"]
+            path = _structure.place(d, products, people)["path"]
             if only and path[:len(only)] != only:
                 continue
             blob: bytes | None = d.inline_content

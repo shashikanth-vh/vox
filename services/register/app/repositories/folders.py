@@ -202,6 +202,7 @@ _OLD: dict[str, tuple[list[tuple[str, str]], str]] = {
              (r"customer|supplier|buyer|vendor|debtor|creditor", "op_supcust")], "biz_profile"),
     "fin": ([(r"gstr|gst return|gst statement", "op_gst")], "fin_stmt"),
     "bank": ([(r"consent", "kyc_borrower"), (_BUREAU, "in_bureau"), (r"sanction", "debt_sanction"),
+              (r"(debtors?|receivables?|\bdrs\b) ?age?ing|\b(sr|sundry) ?(drs|debtors)\b", "op_stock"),
               (r"debt profile|outstanding|\bsoa\b|repayment|track record|exposure|bal(ance)? confirmation|"
                r"\b(tl|wctl|gecl|term loan)\b|loan a ?c\b|loan account", "debt_profile"),
               (r"statement|\bstmn?ts?\b|\bcc\b|\bca\b|\bod\b|\beefc\b|current a ?c\b|"
@@ -221,7 +222,7 @@ _OLD: dict[str, tuple[list[tuple[str, str]], str]] = {
                   "lend_final"),
     "monitor": ([(r"stock|debtor|ageing|aging", "op_stock")], "lend_monitor"),
     "corr": ([], "cust_corr"),
-    "meet": ([], "in_vox"),
+    "meet": ([(r"\bbr\b|board resolution|minutes of .{0,40}board", "kyc_borrower")], "in_vox"),
     # the CAM workflow's own shelf for a finalised draft
     "sanction": ([], "cipher_cam"),
 }
@@ -447,9 +448,13 @@ def read_page(head: str | None) -> dict[str, Any]:
     if m:
         name = re.sub(r"^(mr|mrs|ms|shri|smt|dr)\.? ", "", " ".join(m.group(1).split()), flags=re.I)
         words = name.split()
+        # "Name: Acme Steels Private Limited", and "Srichakra Polyplast (India) Private Limited"
+        # cut at the bracket (release 426: a company's computation gave it a "person")
+        after = text[m.end(1):m.end(1) + 40]
         if (2 <= len(words) <= 4 and all(w.strip(".").isalpha() for w in words)
                 and not any(w.lower().strip(".") in naming._NOT_PERSON for w in words)
-                and not naming._CORP_RX.search(name)):       # "Name: Acme Steels Private Limited"
+                and not naming._CORP_RX.search(name)
+                and not re.match(r"[\s(,]*(india\W*)?(private|pvt|limited|ltd|llp)\b", after, re.I)):
             out["person_read"] = naming._title(name)
     return out
 
@@ -553,6 +558,18 @@ def page_place(head: str | None, companies: list[str] | None = None,
             company = bool(re.search(r"date of (incorporation|formation)", text, re.I))
         person = bool(read_page(head).get("person_read")) or bool(
             re.search(r"date of birth|father'?s name|\bs/o\b|\bd/o\b|\bw/o\b", text, re.I))
+        # Release 426: "Name of the Assessee : M Srinivas Chakravarthy  Father's Name : …  Bank
+        # Details : United Bank of India" — the bank was read as the party and the promoter's
+        # computation filed as the company's. Whose return it is, is the assessee; a father's
+        # name or a date of birth is a person's, whatever company the page goes on to name.
+        assessee = re.search(r"name of (?:the )?assessee\s*:?\s*(.{3,90}?)\s*(?:father|status|pan\b|address|"
+                             r"date of|residen|assessment|previous|$)", " ".join(text.split()), re.I)
+        if assessee:
+            company = bool(naming._CORP_RX.search(assessee.group(1))
+                           or naming._same_party(assessee.group(1), companies or []))
+            person = person or not company
+        elif person and not (who and naming._CORP_RX.search(who) and kind == "PAN Card"):
+            company = company and bool(re.search(r"date of (incorporation|formation)", text, re.I))
         if company:
             return c_leaf, c_row, kind
         if person:
@@ -570,9 +587,12 @@ def page_place(head: str | None, companies: list[str] | None = None,
 # schedule OUR monitoring. For a company Evam only syndicates for (no lending line), those
 # papers are the company's own debt papers and the workings belong to the syndication —
 # not to a "Lending – not started" folder (release 424, from Inframat on staging).
+# Release 426: every paper, not only the ones whose name explains itself — Evam is not the
+# lender, so a "final sanction" paper can only be the other lender's (its sanction, and the
+# drawdown and RTGS letters that go with it) and a "monitoring" paper the company's own loan.
 _NO_LENDING: dict[str, list[tuple[str, str]]] = {
-    "lend_final": [(r"sanction|\bsl\b|addendum", "debt_sanction")],
-    "lend_monitor": [(r"repayment|\brtr\b|track record|schedule|\bsoa\b|\brrr\b", "debt_profile")],
+    "lend_final": [(r"", "debt_sanction")],
+    "lend_monitor": [(r"", "debt_profile")],
     "lend_work": [(r"", "syn_work")],
 }
 
@@ -604,7 +624,91 @@ def product_label(kind: str, started: datetime | None) -> str:
     return f"{title} – {started:%b %Y}" if started else f"{title} – not started"
 
 
-def place(doc: Any, products: dict[str, list[dict[str, Any]]] | None = None) -> dict[str, Any]:
+def _readers(doc: Any) -> bool:
+    """A file a reader filed that no person has since moved or accepted."""
+    slot = str(doc.slot_key or "")
+    return ((slot.startswith("x_") or "~x_" in slot) and not (doc.meta or {}).get("moved")
+            and getattr(doc, "status", None) != "Verified")
+
+
+_PERSONAL_ID_RX = re.compile(r"a{1,2}dh?a{1,2}r|passport|voter ?id|driving licen", re.I)
+_PAN_RX = re.compile(r"\bpan\b|pan ?card", re.I)
+_TAX_PAPER_RX = re.compile(r"\bitr\b|\bit ?(ack|return)|acknowledg|computation|\b26 ?as\b|income.?tax|"
+                           r"\breturn\b|net ?worth", re.I)
+
+
+def people_of(docs: Any, company: list[str] | None = None) -> dict[str, Any]:
+    """The people a company's papers are known to be about — the names read off its pages and
+    the ones a person gave — for :func:`place`: ``{"known", "alias", "company"}``."""
+    from app.repositories import persons
+
+    raw: list[str] = []
+    for d in docs:
+        meta = d.meta or {}
+        if meta.get("person"):                          # a person said so
+            raw.append(str(meta["person"]))
+        read = str(meta.get("person_read") or "")
+        if not read or not _a_persons_name(read, company or []):
+            continue
+        # A "name" is read off every first page, and most pages are not about a person
+        # ("HDFC Bank", "Mobile No", "Working Capital Demand Loan" were all read as people on
+        # staging). Only a promoter's or guarantor's paper, or a tax paper, says who is who.
+        name = getattr(d, "original_filename", None) or getattr(d, "title", None) or ""
+        leaf = leaf_of(getattr(d, "section", None), getattr(d, "slot_key", None), name)[1]
+        if leaf in ("kyc_promoter", "kyc_guarantor") or (
+                leaf == "fin_stmt" and _TAX_PAPER_RX.search(re.sub(r"[_\-.]+", " ", name))):
+            raw.append(read)
+    alias = persons.canonical(raw)
+    return {"known": sorted(set(alias.values())), "alias": alias, "company": list(company or [])}
+
+
+_NOT_A_NAME = frozenset("""bank banks limited ltd private pvt llp loan loans no number mobile percentage
+category series party branch gst gstin gstn invoice finance financial funding reasons reason material
+paper demand capital working facility institution equity inventory channel beneficiary buyer seller
+credit debit days total amount account statement certificate details nagar road street india""".split())
+
+
+def _a_persons_name(name: str, company: list[str]) -> bool:
+    words = re.findall(r"[A-Za-z]+", name)
+    return (2 <= len(words) <= 5 and not any(w.lower() in _NOT_A_NAME for w in words)
+            and not _is_company(name, company))
+
+
+def _is_company(name: str, company: list[str]) -> bool:
+    from app.repositories import naming
+
+    return bool(naming._CORP_RX.search(name) or naming._same_party(name, company))
+
+
+def _whose_by_name(leaf: str, doc: Any, name: str | None, people: dict[str, Any] | None) -> str | None:
+    """Release 426 — a person's paper filed with the COMPANY's, told by its name: an Aadhaar
+    or passport (a company has none), and a PAN, return or computation named after someone
+    known ("MSC PAN", "GCSR ITR Computation") or whose page was made out to a person. Returns
+    the person ("" when it is a person's but the name does not say whose), or None."""
+    if leaf not in ("kyc_borrower", "fin_stmt") or not _readers(doc):
+        return None
+    from app.repositories import persons
+
+    text = re.sub(r"[_\-.]+", " ", name or "")
+    known = (people or {}).get("known") or []
+    company = (people or {}).get("company") or []
+    who = persons.match(name, known, company) if known else None
+    if leaf == "kyc_borrower":
+        if _PERSONAL_ID_RX.search(text):
+            return who or ""
+        return who if (who and _PAN_RX.search(text)) else None
+    if not _TAX_PAPER_RX.search(text):
+        return None
+    read = str((doc.meta or {}).get("person_read") or "")
+    if who:
+        return who
+    if read and people is not None and _a_persons_name(read, company):
+        return (people.get("alias") or {}).get(read, read)
+    return None
+
+
+def place(doc: Any, products: dict[str, list[dict[str, Any]]] | None = None,
+          people: dict[str, Any] | None = None) -> dict[str, Any]:
     """Where ``doc`` is in the structure: ``{"top", "leaf", "path": [folder names], …}``.
 
     ``products``: the company's deals by kind — ``{"Lending": [{"id", "started"}], …}``,
@@ -613,6 +717,13 @@ def place(doc: Any, products: dict[str, list[dict[str, Any]]] | None = None) -> 
     name = doc.original_filename or doc.title
     top, leaf = leaf_of(doc.section, doc.slot_key, name, doc.subject_type, doc.doc_type)
     top, leaf = _without_lending(top, leaf, doc, name, products)
+    if leaf == "syn_query" and products is not None and not products.get("Syndication") and _readers(doc):
+        # a lender's queries and the replies, for a company with no syndication: the
+        # customer's correspondence (release 426)
+        top, leaf = LEAVES["cust_corr"]["top"], "cust_corr"
+    whose = _whose_by_name(leaf, doc, name, people)
+    if whose is not None:
+        top, leaf = LEAVES["kyc_promoter"]["top"], "kyc_promoter"
     out: dict[str, Any] = {"top": top, "leaf": leaf, "row": row_of(doc.slot_key)}
     if top == "unsorted":
         out["path"] = [TOPS[top], UNSORTED[leaf]]
@@ -656,8 +767,25 @@ def place(doc: Any, products: dict[str, list[dict[str, Any]]] | None = None) -> 
         path.append(info["group"])
     path.append(info["title"])
     if info["by"] == "person":
-        # a paper whose person nobody read stays in the folder itself, beside the people's folders
-        out["person"] = str(meta.get("person") or meta.get("person_read") or "").strip() or None
+        # A person chose; else the name read off the page; else (release 426) the person the
+        # file's own NAME says — a known one it matches, or a full name spelt out in it. One
+        # person has one folder however the name was written. A paper that names nobody stays
+        # in the folder itself, beside the people's folders.
+        from app.repositories import persons
+
+        alias = (people or {}).get("alias") or {}
+        company = (people or {}).get("company") or []
+        said = str(meta.get("person") or "").strip()
+        read = str(meta.get("person_read") or "").strip()
+        if read and not _a_persons_name(read, company):
+            read = ""
+        who = said or whose or read
+        if not who and people is not None:
+            who = (persons.match(name, people.get("known") or [], company)
+                   or persons.from_name(name, company) or "")
+            if who:
+                who = next((k for k in people.get("known") or [] if persons.same(k, who)), who)
+        out["person"] = alias.get(who, who) or None
         if out["person"]:
             path.append(out["person"])
     out["path"] = path

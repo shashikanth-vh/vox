@@ -89,7 +89,7 @@ AM = ["Evam Workings", "FY27", "Asset Monetisation – Dec 2026"]
     ("SBI.pdf", [*DEBT26, "Sanction Letters"], ("debt_sanction", "sanc")),
     ("April.pdf", [*DATA, "2025-26", "Operational Data", "GST Statements"], ("op_gst", "gstr")),
     ("Top 10.xlsx", [*OPS25, "Supplier & Customer Data"], ("op_supcust", "cust")),
-    ("Orders.xlsx", [*OPS25, "Order Book"], ("op_orders", None)),
+    ("Orders.xlsx", [*OPS25, "Order Book"], ("op_orders", "orders")),
     # a level of the structure names no folder: the file's own name decides (here: nothing)
     ("scan1.pdf", OPS25, (None, None)),
     ("Acme.pdf", ["Evam Intelligence", "Probe"], ("in_probe", None)),
@@ -542,8 +542,8 @@ SRI = ["Srichakra Polyplast", "Srichakra Polyplast (India) Pvt. Ltd."]
     ("OFAC declaration (1).docx", SRI, ("kyc", None)),
     ("SHP-26-06-2026.pdf", SRI, ("kyc", "shp")),
     ("Share Holders Pattern.pdf", SRI, ("kyc", "shp")),
-    ("TAN- srichakra Reclamations..pdf", SRI, ("kyc", None)),
-    ("Srichakra Godrej BR on Letterhead.pdf", SRI, ("kyc", None)),
+    ("TAN- srichakra Reclamations..pdf", SRI, ("kyc_borrower", None)),
+    ("Srichakra Godrej BR on Letterhead.pdf", SRI, ("kyc_borrower", None)),
     ("Factory permission approval document.pdf", None, ("kyc_borrower", None)),
     # what we asked the customer for
     ("Documents Asked.docx", SRI, ("cust_corr", None)),
@@ -611,7 +611,7 @@ async def test_a_filed_paper_whose_name_says_outright_what_it_is_moves_there():
              # the team's own folder
              item("c4", "GrevoroPlatforms-cancelcheque.pdf", "debt_profile", kind="drive",
                   path="Root/Srichakra/Debt Profile/GrevoroPlatforms-cancelcheque.pdf"),
-             item("c5", "BR - Srichakra Polyplast.docx", "sanc_disb"),                    # only a hint
+             item("c5", "Company deck Dec 2026.pdf", "sanc_disb"),                        # only a hint
              # its period was read off its page before (the day it was filed)
              item("g1", "GSTR3B_36AAOCS6150Q1ZJ_032025.pdf", "fin", row="gstr",
                   period={"from": "2025-04", "to": "2025-04"})]
@@ -632,5 +632,57 @@ async def test_a_filed_paper_whose_name_says_outright_what_it_is_moves_there():
     assert got["c1"] == ("op_supcust", None, "what its name says it is")
     assert got["c2"] == ("in_other", None, "what its name says it is")
     assert "c3" not in got and "c4" not in got
-    assert got.get("c5", ("sanc_disb",))[0] == "sanc_disb"
+    assert got.get("c5", ("sanc_disb",))[0] == "sanc_disb", "a deck is a profile by its name: not certain"
     assert {m["id"]: m.get("period") for m in moved}["g1"] == {"from": "2025-03", "to": "2025-03"}
+
+
+# --------------------------------------------------------------------------- release 426
+# From the file-by-file review of the same two companies: the word that says what the paper
+# is comes before a looser one ("Bank", "Financial", "Debt") elsewhere in its name.
+INFRA = ["Inframat Alloys Private Limited"]
+
+
+@pytest.mark.parametrize("name,want", [
+    ("Debtors ageing (as on 31.03.2026) Bank.xlsx", ("op_stock", None)),
+    ("Debtors Ageing.docx", ("op_stock", None)),
+    ("sr drs as on 31Mar2026.xlsx", ("op_stock", None)),
+    ("creditors ageing (2025-26)(11.05.26).xls", ("op_supcust", None)),
+    ("Top 10 Customer and Suppliers List-Bank.xlsx", ("op_supcust", "cust")),
+    ("top 10 Suppliers FY26.xlsx", ("op_supcust", "cust")),
+    ("Purchase Register.xlsx", ("op_supcust", None)),
+    ("Sale Register.xlsx", ("op_supcust", None)),
+    ("001 Srichakra - Order Book.xlsx", ("op_orders", "orders")),
+    ("SS_Format_new_fro_LT_10_crores-July-2026_Bank.xls", ("op_stock", "stock")),
+    ("Siemens Financial-CHECKLIST of Docs required (002).docx", ("cust_corr", None)),
+    # a lender's queries and the replies: one home, whatever else the name mentions
+    ("CIBIL Querries with Revert.docx", ("syn_query", "cquery")),
+    ("Revert IndusInd.docx", ("syn_query", "cquery")),
+    ("Inframat Reply.docx", ("syn_query", "cquery")),
+    ("Queries (3).docx", ("syn_query", "cquery")),
+    # the loan's documents and the company's contracts
+    ("Facilty Agreement-Srichakra Polyplast India Pvt Ltd[4].pdf", ("sanc_disb", "agmt")),
+    ("Deed of Personal Guarantee-P V Ravindra.docx", ("sanc_disb", "agmt")),
+    ("18.SRC- RIL Product Purchase Agreement - Executed.pdf", ("proj_docs", "ppa")),
+    ("PDL CC cheque.pdf", ("op_supcust", None)),
+    ("Family Tree_Inframat.docx", ("kyc_promoter", None)),
+    ("IAPL PBS as on 31.03.2026.pdf", ("fin", "prov")),
+    ("Summary GST-R.xlsx", ("fin", "gstr")),
+    ("UBOI 01.04.25 to 22.03.2026 779001010050059.xlsx", ("bank", "bs12")),
+    ("INFRAMAT ALLOYS 1800KVA & 2000KVA CUMMINS QUOTE (CAQM).pdf", ("proj", None)),
+    ("Details of CWIP & Machiney Parts.xls", ("proj", None)),
+    ("009 HDFC Bank stmt 01Apr2025 to 31Mar2026 pwd 46816627.pdf", ("bank", "bs12")),
+    # a loan's statement, not the bank account's
+    ("TL 12 cr Stmt for fy26 for BC SCPPIPL CSB BAnk.pdf", ("bank", "soa")),
+    ("TAN- srichakra Reclamations..pdf", ("kyc_borrower", None)),
+    ("BR - Srichakra Polyplast India Pvt Ltd (2).docx", ("kyc_borrower", None)),
+    ("WCTL_Inframat_RTGS.docx", ("sanc_disb", "disb")),
+    ("CC Limit Loading_PF_Inframat.docx", ("sanc_disb", "disb")),
+    # and what must not change
+    ("Debt Profile 31.03.2026.xlsx", ("bank", None)),
+    ("HDFC Bank Sanction Letter DT. 13.10.2026.pdf", ("bank", "sanc")),
+    ("Inframat_Stock_Statement-Oct-25.xls", ("monitor", "stock")),
+])
+def test_names_from_the_file_by_file_review(name, want):
+    from app.docs.classify import placement
+
+    assert placement(name, None, INFRA) == want

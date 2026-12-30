@@ -59,15 +59,20 @@ _RULES: list[tuple[str, str]] = [
              r"\b(cc|od|ca|eefc)\b.{0,10}\b(inr|usd|eur|gbp)\b|\beefc\b|current a/?c\b|current account|"
              r"\b(tl|wctl|gecl|term loan)\b.{0,40}\b(stmts?|statements?)\b|loan a/?c\b|loan account|"
              r"\b(hdfc|icici|sbi|axis|kotak|idfc|indusind|federal|canara|pnb|rbl|yes|bob|"
-             r"union|indian|boi|uco|idbi|csb|hsbc|dcb)\b.{0,30}\bstatements?\b|\bsoa\b|bank|"
+             r"union|indian|boi|uco|idbi|csb|hsbc|dcb|uboi|ubi)\b.{0,30}\bstatements?\b|\bsoa\b|bank|"
+             # a bank's name and a span of dates: "UBOI 01.04.25 to 22.03.2026 7790…" (426)
+             r"\b(hdfc|icici|sbi|axis|kotak|idfc|indusind|federal|canara|pnb|rbl|boi|uco|idbi|csb|hsbc|"
+             r"dcb|uboi|ubi)\b.{0,12}\d{1,2}[ ./]\d{1,2}[ ./]\d{2,4} to \d|"
              r"sanction letter|sanction|"
              r"loan ?(statement|outstanding)|repayment|emi|overdraft|\bod\b|\bcc limit|"
-             r"cash credit|debt|borrowing|lender|\bnoc\b|\blien\b|cibil|crif|bureau|experian|equifax"),
+             r"cash credit|\bdebts?\b|borrowing|lender|\bnoc\b|\blien\b|cibil|crif|bureau|experian|"
+             r"equifax"),
     # 04 — the company's numbers and taxes
     ("fin", r"financial|audited|audit report|balance ?sheet|\bbs\b|p ?& ?l|p ?and ?l|pnl|"
-            r"profit|provisional|\bitr\b|income tax|26 ?as|cma|projection|forecast|"
+            r"profit|provisional|\bpbs\b|\bitr\b|income tax|26 ?as|cma|projection|forecast|"
             r"\bmis\b|ledger|trial balance|revenue|cash ?flows?|form 3c[abd]|tax audit|computation|"
-            r"gst ?returns?|gstr|\btds\b|tds return|tax ?documents?|statutory|epf|esic|\btax\b"),
+            r"gst ?returns?|gstr|gst ?r\b|gst summary|summary gst|\btds\b|tds return|tax ?documents?|"
+            r"statutory|epf|esic|\btax\b"),
     # 01 — the company's identity and corporate records
     ("kyc", r"kyc|\bpan\b|pan ?card|\btan\b|certificate of incorporation|"
             r"\bcoi\b|incorporation|\bmoa\b|\baoa\b|memorandum|articles of association|"
@@ -82,6 +87,7 @@ _RULES: list[tuple[str, str]] = [
             r"operat|capacity|production|process"),
     # 06 — the project, the assets and the security
     ("proj", r"\bdpr\b|project report|project|technical|ppa|offtake|land|lease (deed|agreement)|"
+             r"cwip|machiner?y|quot(e|ation)s?|"
              r"land lease|lease deed|environment|clearance|epc|engineering|site|capex|quotation|"
              r"feasibility|\bsld\b|single line diagram|\bga\b ?layout|layout|pvsyst|approval letters?|"
              r"property papers?|title deed|\bie\b ?report|valuation|security documents?|mortgage|asset"),
@@ -173,7 +179,7 @@ def _clean(s: str) -> str:
 # credit note, "Factory permission approval" is not an approval of ours. From the Srichakra
 # and Inframat files on staging (Dec 2026). (pattern, folder, row); the first match wins.
 # A Drive folder the team made still speaks before the name, as everywhere else.
-_CHEQUE_RX = re.compile(r"cancel+(l?ed)?\s*(cheque|chq|check)s?", re.I)
+_CHEQUE_RX = re.compile(r"cancel+(l?ed)?\s*(cheque|chq|check)s?|\bcc ?(cheque|chq)\b", re.I)
 _SURE: list[tuple[re.Pattern[str], str, str | None]] = [
     (re.compile(rx, re.I), leaf, row) for rx, leaf, row in [
     (r"credit rating|rating rationale|\bratings?\b(?!.{0,12}\b(model|grade|sheet)\b)|"
@@ -181,10 +187,36 @@ _SURE: list[tuple[re.Pattern[str], str, str | None]] = [
     (r"legal ?(report|opinion)|title search|\btsr\b", "in_other", None),
     (r"bal(ance)?\.? ?confirmation", "debt_profile", "soa"),
     (r"\bdcco\b", "debt_sanction", "sanc"),
-    (r"documents? (asked|required|pending|needed)|data required|docs? pending|"
-     r"pending (docs?|documents?)|information required", "cust_corr", None),
+    (r"(documents?|docs?) (asked|required|pending|needed)|data required|"
+     r"pending (docs?|documents?)|information required|check ?list of doc", "cust_corr", None),
     (r"factory (licen[cs]e|permission)|trade licen[cs]e|shops? (and|&) establishments?",
      "kyc_borrower", None),
+    # Release 426 — from the file-by-file review of two companies on staging.
+    # "Debtors ageing … Bank" is not the company's debt, "Top 10 Customer and Suppliers
+    # List-Bank" not its banking: the word that says what the paper is comes first.
+    (r"(debtors?|receivables?) ?age?ing|\b(sr|sundry) ?(drs|debtors)\b|book ?debts", "op_stock", None),
+    (r"(creditors?|payables?) ?age?ing|\b(sr|sundry) ?(crs|creditors)\b", "op_supcust", None),
+    (r"top ?\d* ?(customers?|suppliers?|buyers?|vendors?)|(customers?|suppliers?) (list|concentration)",
+     "op_supcust", "cust"),
+    (r"(sales?|purchases?) ?(register|summary)", "op_supcust", None),
+    (r"order ?book", "op_orders", "orders"),
+    (r"\bss format\b", "op_stock", "stock"),
+    # a lender's queries and the company's replies, wherever they were mailed from: one home
+    # (the Register shows them with the customer's correspondence when there is no syndication)
+    (r"\bquer+(y|ies)\b|\breverts?\b|\brepl(y|ies)\b", "syn_query", "cquery"),
+    # the loan's own documents are agreements, whoever's deal folder the mail came through
+    (r"facili?ty agreement|loan agreement|deed of (hypothecation|(personal )?guarantee)|"
+     r"demand promissory|\bdpn\b|letter of continuity|power of attorney|\bindemnity\b|"
+     r"\budcs?\b|undated cheques?", "sanc_disb", "agmt"),
+    (r"(purchase|supply|offtake|off take|sale|lease|service) agreement", "proj_docs", "ppa"),
+    (r"family tree", "kyc_promoter", None),
+    # a bank's statement by its name, wherever a reader had put it ("009 HDFC Bank stmt
+    # 01Apr2025 to 31Mar2026" sat in Debt Profile, "UBOI 01.04.25 to 22.03.2026" in workings)
+    (r"bank ?(stmn?ts?|statements?)\b|"
+     r"\b(hdfc|icici|sbi|axis|kotak|idfc|indusind|federal|canara|pnb|rbl|boi|uco|idbi|csb|hsbc|dcb|"
+     r"uboi|ubi)\b.{0,12}\d{1,2}[ ./]\d{1,2}[ ./]\d{2,4} to \d", "bank", "bs12"),
+    (r"\btan\b|\bbr\b|board resolution", "kyc_borrower", None),
+    (r"\brtgs\b|drawdown (letter|request)|limit loading", "sanc_disb", "disb"),
 ]]
 _PAN_RX = re.compile(r"\bpan ?card\b|\bpan\b", re.I)
 _PARTY_NOISE_RX = re.compile(
@@ -326,13 +358,13 @@ ROWS: dict[str, list[tuple[str, str]]] = {
              ("dirkyc", r"kyc|\bpan\b|pan ?card|a{1,2}dh?a{1,2}r|passport|voter|driving licen|\bdin\b|"
                         r"director|promoter|"
                         r"photo|address proof|identity")],
-    "ops": [("orders", r"work ?orders?|\bloa\b|letter of award|purchase orders?|\bpo\b|\bwo\b"),
-            ("cust", r"customers?|order ?book|debtors?|clientele|receivables? ageing|sales ledger"),
+    "ops": [("orders", r"work ?orders?|\bloa\b|letter of award|purchase orders?|\bpo\b|\bwo\b|order ?book"),
+            ("cust", r"customers?|debtors?|clientele|receivables? ageing|sales ledger"),
             ("profile", r"profile|deck|presentation|pitch|brochure|overview|about us")],
-    "fin": [("gstr", r"gstr|gst ?(returns?|statements?)|\b3b\b|\br1\b"),
+    "fin": [("gstr", r"gstr|gst ?(returns?|statements?|summary|r\b)|summary gst|\b3b\b|\br1\b"),
             ("itr", r"\bitr\b|income tax return|computation|26 ?as|form 3c[abd]|tax audit"),
             ("cma", r"\bcma\b|projections?|forecast|projected"),
-            ("prov", r"provisional|unaudited|\bmis\b|management accounts|trial balance|\bytd\b"),
+            ("prov", r"provisional|\bpbs\b|unaudited|\bmis\b|management accounts|trial balance|\bytd\b"),
             ("stat", r"statutory|\btds\b|\bepf\b|\bpf\b|\besic?\b|professional tax|challan"),
             ("af3", r"audited|audit report|annual report|financial statements?|balance ?sheet|\bafs\b|"
                     r"p ?& ?l|profit|financials?")],
@@ -343,6 +375,7 @@ ROWS: dict[str, list[tuple[str, str]]] = {
              ("rtr", r"track record|\brtr\b|repayment (track|history)"),
              ("sanc", r"sanction"),
              ("bs12", r"bank ?statements?|statement of account|ac+(oun)?t\.? ?statement|\bstatements?\b|"
+                      r"\d{1,2}[ ./]\d{1,2}[ ./]\d{2,4} to \d|"
                       r"\bstmts?\b|\bstmnts?\b|\b(cc|od|ca|eefc)\b.{0,10}\b(inr|usd|eur|gbp)\b|\beefc\b|"
                       r"current a/?c\b|current account")],
     "proj": [("dpr", r"\bdpr\b|project report|feasibility|techno.?economic"),
@@ -360,7 +393,8 @@ ROWS: dict[str, list[tuple[str, str]]] = {
     "cam": [("cquery", r"quer(y|ies)|clarifications?|responses?"),
             ("capprove", r"approvals?|committee|\bic\b|minutes"),
             ("camdoc", r"\bcam\b|credit appraisal|credit memo|credit note")],
-    "sanc_disb": [("disb", r"disburs|drawdown|draw ?down|\butr\b|transfer advice|release"),
+    "sanc_disb": [("disb", r"disburs|drawdown|draw ?down|\butr\b|\brtgs\b|limit loading|transfer advice|"
+                           r"release"),
                   ("cpcs", r"conditions? (precedent|subsequent)|\bcps?\b|\bcs\b|compliance|"
                            r"pre.?disbursement"),
                   ("agmt", r"agreement|deed|executed|signed|hypothecation|guarantee|\bnach\b|\bpdc\b|"

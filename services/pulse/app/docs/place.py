@@ -31,7 +31,7 @@ log = logging.getLogger("pulse.docs")
 
 # bump when the rows or the rules change enough to place again (391: periods; 416: the new
 # folders, and scans read from the Register's OCR of their first page)
-PLACE_VERSION = 424
+PLACE_VERSION = 426
 UNSORTED = {None, "", "From email", "From Drive"}
 
 
