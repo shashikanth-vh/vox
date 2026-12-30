@@ -22,7 +22,7 @@ import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from app.docs.classify import ROWS, _clean, folder_hints, placement, row_for
+from app.docs.classify import ROWS, _clean, folder_hints, folders_say, placement, row_for, sure_for
 from app.docs.content import place_by_content, text_of
 from app.docs.period import COVERAGE_ROWS, period_of
 from app.docs.resort import _is_company_folder
@@ -31,7 +31,7 @@ log = logging.getLogger("pulse.docs")
 
 # bump when the rows or the rules change enough to place again (391: periods; 416: the new
 # folders, and scans read from the Register's OCR of their first page)
-PLACE_VERSION = 416
+PLACE_VERSION = 424
 UNSORTED = {None, "", "From email", "From Drive"}
 
 
@@ -182,7 +182,10 @@ async def place_found(tenant: str, found: FoundFn, content: ContentFn, move: Mov
         hints = _hints(meta, it.get("company"))
         name = str(it.get("name") or "")
         cur_sec, cur_row = it.get("section"), it.get("row")
-        sec, row = placement(name, hints)
+        sec, row = placement(name, hints, it.get("company"))
+        # what the name says outright moves a file a reader filed elsewhere (release 424) —
+        # unless the team's own Drive folder placed it, or a person accepted it where it is
+        sure = None if folders_say(hints) else sure_for(name, it.get("company"))
         how, page_how = "name", ""
         lesson = (lessons or {}).get(name_signature(name) or "")
         if lesson and lesson.get("section") and cur_sec in UNSORTED:
@@ -229,12 +232,18 @@ async def place_found(tenant: str, found: FoundFn, content: ContentFn, move: Mov
             stats["kept"] += 1
             continue
         if sec != cur_sec and cur_sec not in UNSORTED and how == "name":
-            # the folder is the re-sort's business (and a person may have moved it):
-            # only the row is added here
-            sec, row = cur_sec, row_for(cur_sec, name, hints)
-        placed_by = {"name": "its name and folders", "lesson": "a person's earlier choice",
+            if sure and sure[0] == sec and it.get("status") != "Verified":
+                how = "sure"
+            else:
+                # the folder is the re-sort's business (and a person may have moved it):
+                # only the row is added here
+                sec, row = cur_sec, row_for(cur_sec, name, hints)
+        placed_by = {"name": "its name and folders", "sure": "what its name says it is",
+                     "lesson": "a person's earlier choice",
                      "page": page_how}.get(how, "read the document")
-        period = it.get("period") or period_for(row, name, hints)
+        # the name's own dates come first: a period read off the page before may be the day
+        # the paper was filed or printed (a March GSTR-3B is filed in April)
+        period = period_of(name, row=row) or it.get("period") or period_for(row, name, hints)
         if period is None and row in COVERAGE_ROWS:
             key = f"p:{it['id']}"
             if key in memo:

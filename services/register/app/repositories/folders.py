@@ -38,7 +38,7 @@ of that kind. An admin's Move can set any of them.
 from __future__ import annotations
 
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 # --------------------------------------------------------------------------- the folders
@@ -202,8 +202,10 @@ _OLD: dict[str, tuple[list[tuple[str, str]], str]] = {
              (r"customer|supplier|buyer|vendor|debtor|creditor", "op_supcust")], "biz_profile"),
     "fin": ([(r"gstr|gst return|gst statement", "op_gst")], "fin_stmt"),
     "bank": ([(r"consent", "kyc_borrower"), (_BUREAU, "in_bureau"), (r"sanction", "debt_sanction"),
-              (r"debt profile|outstanding|\bsoa\b|repayment|track record|exposure", "debt_profile"),
-              (r"statement|\bcc\b|\bca\b|\bod\b|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*"
+              (r"debt profile|outstanding|\bsoa\b|repayment|track record|exposure|bal(ance)? confirmation|"
+               r"\b(tl|wctl|gecl|term loan)\b|loan a ?c\b|loan account", "debt_profile"),
+              (r"statement|\bstmn?ts?\b|\bcc\b|\bca\b|\bod\b|\beefc\b|current a ?c\b|"
+               r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*"
                r"[-_ ]?\d{2,4}\b", "op_bank")], "debt_profile"),
     "proj": ([(r"valuation|\btev\b|techno.?economic viability|\blie\b|lender.?s? (independent )?engineer|"
               r"legal opinion|title search|\btsr\b|technical due diligence|independent", "in_other")],
@@ -228,7 +230,11 @@ _OLD: dict[str, tuple[list[tuple[str, str]], str]] = {
 _OLD["lend_agmt"] = _OLD["sanc_disb"]
 OLD_CODES = set(_OLD) - {"sanction", "lend_agmt"}
 # Reports others made about the company, whatever older folder they were filed under.
-_ANY_OLD: list[tuple[str, str]] = [(r"\bprobe ?(42)?\b", "in_probe"), (r"score ?me", "in_scoreme")]
+_ANY_OLD: list[tuple[str, str]] = [
+    (r"\bprobe ?(42)?\b", "in_probe"), (r"score ?me", "in_scoreme"),
+    # release 424: a rating is a report someone else made, not a working of ours
+    (r"credit rating|rating rationale|\bratings?\b(?!.{0,12}\b(model|grade|sheet)\b)|"
+     r"\bd ?& ?b\b.{0,6}report|dun (and|&) bradstreet", "in_other")]
 # Rows whose folder depends on which deal the paper belongs to.
 _BY_PRODUCT = {
     ("mand", "AssetMonetisation"): "am_nda", ("im", "AssetMonetisation"): "am_teaser",
@@ -313,6 +319,11 @@ def read_fy(head: str | None) -> int | None:
     text = " ".join((head or "")[:naming.HEAD_CHARS].translate(naming._QUOTES).split())
     if not text:
         return None
+    # An ITR acknowledgement prints "Assessment Year" and the year apart, and its filing
+    # date is in the NEXT financial year.
+    m = re.search(r"income tax return acknowledgement.{0,400}?\b(20\d{2})\s?-\s?(\d{2})\b", text, re.I)
+    if m and int(m.group(2)) == (int(m.group(1)) + 1) % 100:
+        return int(m.group(1))
     for want in ("ay", "fy", "range", "month", "date"):
         year = fy_from_words(naming.period(text, [want]))
         if year and 2000 <= year <= date.today().year + 6:
@@ -322,52 +333,100 @@ def read_fy(head: str | None) -> int | None:
 
 _NAME_MONTH = r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*"
 _NAME_RX: list[tuple[str, re.Pattern[str]]] = [(kind, re.compile(rx, re.I)) for kind, rx in [
-    ("ay", r"\bA\.?Y\.?\s?(20\d{2})\s?-\s?(\d{2,4})\b"),
+    ("ay", r"\b(?:A\.?Y\.?|assessment year)\s?(20\d{2}|\d{2})\s?-\s?(\d{2,4})\b"),
+    ("ay", r"\bA\.?Y\.?\s?(\d{2})(\d{2})\b"),
     ("span", r"\bF\.?Y\.?\s?(20\d{2}|\d{2})\s?-\s?(20\d{2}|\d{2})\b"),
+    ("span", r"\bF\.?Y\.?\s?(\d{2})(\d{2})\b"),
     ("fy", r"\bF\.?Y\.?\s?'?(20\d{2}|\d{2})\b"),
     ("span", r"\b(20\d{2})\s?-\s?(\d{2})\b"),
     ("date", r"\b(\d{1,2})[./-](\d{1,2})[./-](20\d{2}|\d{2})\b"),
+    ("date", r"(?<!\d)(0[1-9]|[12]\d|3[01])(0[1-9]|1[0-2])(20\d{2})(?!\d)"),          # "BC 31032026"
     ("month", r"\b" + _NAME_MONTH + r"[\s'’,-]{0,2}(20\d{2}|\d{2})\b"),
 ]]
+_GST_MONTH_RX = re.compile(r"(?<!\d)(0[1-9]|1[0-2])(20\d{2})(?!\d)")           # "GSTR3B_<GSTIN>_032025"
 
 
-def fy_from_name(name: str | None) -> int | None:
+def fy_from_name(name: str | None, sure: bool = False) -> int | None:
     """The financial year a file's own NAME says: "BS FY 2024-25" → 2025, "FY23" → 2023,
     "AY 2024-25" → 2024, "Debt Profile 31.03.2026" → 2026, "GSTR3B April 2026" → 2027,
-    "Stock Mar-25" → 2025. A range of years gives the last. A bare "2025" says nothing."""
+    "Stock Mar-25" → 2025. A range gives its end ("01Apr26 to 19Aug2026" → 2027, "FY24 FY25
+    FY26" → 2026). A bare "2025" says nothing.
+
+    Release 424, from names on staging: dates run together ("31Mar2026", "BC 31032026"),
+    a day after the month ("Aug03,2026" is 3 August 2026, not August 2003), "FY2324",
+    "Assessment year 23-24", a GST return's month ("GSTR3B_<GSTIN>_032025" is March 2025),
+    and a period beside the day the statement was downloaded ("…_03062026 Oct 25 to March
+    26": the period). A statement "to 1st Apr26" ends with March.
+
+    ``sure``: only a year the name states beyond doubt — not a tax paper's bare "2023-24",
+    which is the assessment year in one office and the financial year in the next."""
     stem = re.sub(r"\.[A-Za-z0-9]{1,6}$", "", name or "")
     text = re.sub(r"[_]+", " ", stem.translate({0x2013: "-", 0x2014: "-", 0x2F: "-"}))
+    text = re.sub(r"\b" + _NAME_MONTH + r"\.?\s?(\d{1,2})\s?,\s?(20\d{2})\b", r"\2 \1 \3", text, flags=re.I)
+    text = re.sub(r"(?<=\d)(?=" + _NAME_MONTH + r"[\s'’,-]{0,2}(?:20\d{2}|\d{2})\b)", " ", text, flags=re.I)
 
     def full(y: str) -> int:
         return int(y) if len(y) == 4 else 2000 + int(y)
 
+    def known(y: int | None) -> int | None:
+        return y if y and 2015 <= y <= date.today().year + 3 else None
+
+    if re.search(r"gstr|\bgst\b", text, re.I):
+        g = _GST_MONTH_RX.search(text)
+        if g:
+            return known(fy_of(date(int(g.group(2)), int(g.group(1)), 1)))
+    # a year said as a year
     for kind, rx in _NAME_RX:
+        if kind in ("date", "month"):
+            continue
         hits = list(rx.finditer(text))
         if not hits:
             continue
-        m = hits[-1] if kind in ("span", "fy") else hits[0]
+        m = hits[-1]                       # several years named: the last
         year: int | None = None
-        try:
-            if kind == "ay":
-                year = full(m.group(1))
-            elif kind == "span":
-                first, second = full(m.group(1)), full(m.group(2)[-2:])
-                year = second if second == first + 1 else None
-                # a tax paper is named by its assessment year: "ITR 2024-25" is for FY 2023-24
-                if year and not re.match(r"F", m.group(0), re.I) and re.search(
-                        r"\bitr\b|income tax|assessment|\b26 ?as\b", text, re.I):
-                    year -= 1
-            elif kind == "fy":
-                year = full(m.group(1))
-            elif kind == "date":
-                year = fy_of(date(full(m.group(3)), int(m.group(2)), int(m.group(1))))
-            else:
-                year = fy_of(date(full(m.group(2)), _MONTHS.index(m.group(1).lower()[:3]) + 1, 1))
-        except ValueError:
-            year = None
-        if year and 2015 <= year <= date.today().year + 3:
+        if kind == "ay":
+            first, second = full(m.group(1)), full(m.group(2)[-2:])
+            year = first if second == first + 1 else None
+        elif kind == "span":
+            first, second = full(m.group(1)), full(m.group(2)[-2:])
+            year = second if second == first + 1 else None
+            # a tax paper is named by its assessment year: "ITR 2024-25" is for FY 2023-24
+            if year and not re.match(r"F", m.group(0), re.I) and re.search(
+                    r"\bitr\b|income tax|assessment|\b26 ?as\b", text, re.I):
+                if sure:
+                    return None
+                year -= 1
+        else:
+            year = full(m.group(1))
+        if known(year):
             return year
-    return None
+    # a date, or a range of dates (its end)
+    days: list[tuple[int, int, date]] = []
+    for kind, rx in _NAME_RX:
+        if kind not in ("date", "month"):
+            continue
+        for m in rx.finditer(text):
+            try:
+                if kind == "date":
+                    d = date(full(m.group(3)), int(m.group(2)), int(m.group(1)))
+                else:
+                    first_day = re.search(r"(?<!\d)0?1(st)?\s*$", text[:m.start()], re.I)
+                    month = _MONTHS.index(m.group(1).lower()[:3]) + 1
+                    d = date(full(m.group(2)), month, 1 if first_day else 28)
+            except ValueError:
+                continue
+            days.append((m.start(), m.end(), d))
+    if not days:
+        return None
+    days.sort()
+    for (_, a_end, a), (b_start, _, b) in zip(days, days[1:], strict=False):
+        between = text[a_end:b_start]
+        if re.fullmatch(r"\s*(to|till|until|upto|-)\s*(\d{1,2}(st|nd|rd|th)?\s*)?", between, re.I):
+            last = max(a, b)
+            if (last.month, last.day) == (4, 1):
+                last -= timedelta(days=1)
+            return known(fy_of(last))
+    return known(fy_of(days[0][2]))
 
 
 READ_VERSION = 1                     # of what is read off a first page for the folders
@@ -507,6 +566,39 @@ def page_place(head: str | None, companies: list[str] | None = None,
 
 
 # --------------------------------------------------------------------------- where it is
+# The older folders assumed Evam was the lender: "sanction" was OUR sanction, a repayment
+# schedule OUR monitoring. For a company Evam only syndicates for (no lending line), those
+# papers are the company's own debt papers and the workings belong to the syndication —
+# not to a "Lending – not started" folder (release 424, from Inframat on staging).
+_NO_LENDING: dict[str, list[tuple[str, str]]] = {
+    "lend_final": [(r"sanction|\bsl\b|addendum", "debt_sanction")],
+    "lend_monitor": [(r"repayment|\brtr\b|track record|schedule|\bsoa\b|\brrr\b", "debt_profile")],
+    "lend_work": [(r"", "syn_work")],
+}
+
+
+def _without_lending(top: str, leaf: str, doc: Any, name: str | None,
+                     products: dict[str, list[dict[str, Any]]] | None) -> tuple[str, str]:
+    """Where a paper filed under a lending folder goes for a company with no lending line.
+    Only what a READER filed (mail, Drive) is re-homed — never a person's upload, a paper a
+    person moved or accepted, or one tied to a lending deal."""
+    slot = str(doc.slot_key or "")
+    if (leaf not in _NO_LENDING or products is None or products.get("Lending")
+            or not (slot.startswith("x_") or "~x_" in slot)
+            or doc.subject_type == "Lending" or (doc.meta or {}).get("moved")
+            or getattr(doc, "status", None) == "Verified"):
+        return top, leaf
+    if row_of(slot) == "fsanc":                      # "Final sanction letter": another lender's here
+        return LEAVES["debt_sanction"]["top"], "debt_sanction"
+    text = re.sub(r"[_\-.]+", " ", (name or "").lower())
+    for rx, to in _NO_LENDING[leaf]:
+        if to == "syn_work" and not products.get("Syndication"):
+            continue
+        if re.search(rx, text):
+            return LEAVES[to]["top"], to
+    return top, leaf
+
+
 def product_label(kind: str, started: datetime | None) -> str:
     title = PRODUCTS[kind][0]
     return f"{title} – {started:%b %Y}" if started else f"{title} – not started"
@@ -520,6 +612,7 @@ def place(doc: Any, products: dict[str, list[dict[str, Any]]] | None = None) -> 
     meta = doc.meta or {}
     name = doc.original_filename or doc.title
     top, leaf = leaf_of(doc.section, doc.slot_key, name, doc.subject_type, doc.doc_type)
+    top, leaf = _without_lending(top, leaf, doc, name, products)
     out: dict[str, Any] = {"top": top, "leaf": leaf, "row": row_of(doc.slot_key)}
     if top == "unsorted":
         out["path"] = [TOPS[top], UNSORTED[leaf]]
@@ -543,11 +636,18 @@ def place(doc: Any, products: dict[str, list[dict[str, Any]]] | None = None) -> 
         path += [fy_label(year) if year else "Year not known", product_label(kind, started)]
     elif info["by"] == "fy":
         year, how = year_of(meta, received)
-        if how == "received":
-            # neither its text nor a period said: its own name often does ("BS FY 2024-25.pdf")
-            named = fy_from_name(name)
+        if how in ("page", "received"):
+            # No person and no period said. Its own NAME comes before what was read off its
+            # first page (release 424): a page carries other dates too — the day a GSTR-3B
+            # was filed, the day a deposit matures — and a name that states a date means it.
+            named = fy_from_name(name, sure=how == "page")
             if named:
                 year, how = named, "name"
+            elif (how == "page" and received and year and year > fy_of(received)
+                  and not re.search(r"project|cma|forecast|budget|plan", name or "", re.I)):
+                # a year that has not begun, on a paper that is not a projection: a maturity
+                # or due date was read. The year it came is the safer shelf.
+                year, how = fy_of(received), "received"
         out["fy"], out["fy_from"] = (fy_label(year) if year else None), how
         path += [info["area"], fy_label(year) if year else "Year not known"]
     elif info["area"]:

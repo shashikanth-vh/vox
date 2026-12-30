@@ -243,8 +243,13 @@ Admin's Move and a reviewer's move write.
 
 - *The year* (Business Data). A person's choice (an upload into a year's folder, an
   Admin's Move) comes first. Else the period PRISM read (bank statements, GST returns,
-  accounts). Else the year on the first page. Else the year the file's own name says. Else
-  the year it was received — the screen then says "the paper does not say its year".
+  accounts). Else the year the file's own name states ("31Mar2026", "01Apr26 to 19Aug2026",
+  "GSTR3B_<GSTIN>_032025", "FY2324"; release 424 — before 424 the first page came first, and
+  a March GSTR-3B went by its April filing date). Else the year on the first page — unless
+  that year has not begun and the paper is not a projection. Else the year it was received —
+  the screen then says "the paper does not say its year". A tax paper's bare "2023-24" is not
+  taken from the name while the page says a year: offices differ on whether it is the
+  assessment year.
 - *The person* (Promoter KYC). The name read on the paper, or the one a person gave. A
   paper with no name read stays in Promoter KYC itself.
 - *The deal* (Evam Workings). The lending line, syndication or asset sale the document was
@@ -300,6 +305,25 @@ Files already waiting are gone through once: by the Register's background pass (
 `meta.place_v`), and by Pulse at its next start (steps 1, 3, 4; `PLACE_VERSION = 416`;
 files it read before and could not place are read again). A file an Admin moved, or one a
 person accepted or rejected, is left where it is.
+
+**Release 424 — what a cross-check of staging added.**
+
+- *A name that says outright what the paper is* (`classify.sure_for`): a cancelled cheque,
+  a credit rating or D&B report, a balance confirmation, a DCCO letter, "Documents asked /
+  Data required", a factory licence. It places the file whatever looser word the name also
+  has ("ICICI" in a supplier's cheque), and — once, at `PLACE_VERSION = 424` — moves a file a
+  reader had filed elsewhere, unless the team's own Drive folder placed it or a person
+  accepted or moved it. A cancelled cheque naming the company (or nobody) is its bank proof
+  (Borrower KYC); one naming another party goes to Supplier & Customer Data.
+- *Whose paper* (`ingest.whose_from_page`): a return, computation or PAN the name filed with
+  the company's is moved to Promoter KYC, under the person, when its first page is made out
+  to a person. New files at ingest; files already there by the background reader, once
+  (`meta.whose_v`).
+- *No lending line*: for a company with no lending deal, a sanction letter, repayment
+  schedule or RTR filed under the older folders shows with the company's debt papers, and an
+  analyst working under its Syndication, instead of "Lending – not started".
+- *Periods* are re-read from the name first at that pass, so a period taken from a page's
+  filing date before is corrected.
 
 **A smaller copy, to send (release 418).** *Download smaller…* on a file, *Download folder*
 and *Download all* ask for the largest size of each file. The Register answers with a copy

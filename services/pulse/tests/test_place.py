@@ -494,3 +494,143 @@ async def test_new_documents_carry_their_period_from_the_name_or_their_words():
                            _pdf(["Account Statement", "Period: 01-Oct-2025 to 31-Mar-2026"]), "Statement.pdf",
                            "application/pdf", None)
     assert f["row"] == "bs12" and f["meta"]["period"] == {"from": "2025-10", "to": "2026-03"}
+
+
+# --------------------------------------------------------------------------- release 424
+# From the Srichakra Polyplast and Inframat files downloaded from staging (Dec 2026).
+SRI = ["Srichakra Polyplast", "Srichakra Polyplast (India) Pvt. Ltd."]
+
+
+@pytest.mark.parametrize("name,company,want", [
+    # a cancelled cheque: the company's own is its bank proof, another party's is a supplier's
+    ("Srichakra Cancelled Cheque.pdf", SRI, ("kyc_borrower", None)),
+    ("Cancelled_cheque_IAPL.PDF", ["Inframat Alloys Private Limited"], ("kyc_borrower", None)),
+    ("Cancelled cheque.pdf", SRI, ("kyc_borrower", None)),
+    ("BIOCRUXINDIA-CANCELCHEQUE_20261010034847.163_X.jpeg", SRI, ("op_supcust", None)),
+    ("BuoyancyCancelledcheque-ICICI_20261010034307.642_X.pdf", SRI, ("op_supcust", None)),
+    ("NPSCancelCheque_20261010034802.701_X.jpeg", SRI, ("op_supcust", None)),
+    ("Poddar Cancelled chq or account details .png", SRI, ("op_supcust", None)),
+    ("Poddar Cancelled chq.png", None, ("kyc_borrower", None)),   # no company known: as before
+    # ratings and reports others made
+    ("Srichakra_polyplast_Credit_Rating.pdf", SRI, ("in_other", None)),
+    ("Care Rating_SRC_Ecotex_(India)_Private_Limited.pdf", SRI, ("in_other", None)),
+    ("inframat rating.pdf", None, ("in_other", None)),
+    ("5.D&B Report_March 2025.pdf", SRI, ("in_other", None)),
+    ("7dc90eda-f4a8-4c20-b357-a0d0ad238294_LegalReport.xlsx", SRI, ("in_other", None)),
+    # the company's debt papers
+    ("ICICI Balance Confirmation Mar26.pdf", SRI, ("debt_profile", "soa")),
+    ("Northern ARC Dec25 18Cr Bal Confirmation.pdf", SRI, ("debt_profile", "soa")),
+    ("11.DCCO Extension Letter from UBI.pdf", SRI, ("debt_sanction", "sanc")),
+    ("TL 12 cr Stmt for fy26 for BC SCPPIPL CSB BAnk.pdf", SRI, ("bank", "soa")),
+    ("HDFC GECL 451985727 - SOA.pdf", SRI, ("bank", "soa")),
+    # bank statements, however they are abbreviated
+    ("HDFC Bank Stmt 01Apr26 to 19Aug2026.pdf", SRI, ("bank", "bs12")),
+    ("CSB CC INR 01Apr2025 to 31Mar2026.pdf", SRI, ("bank", "bs12")),
+    ("EEFC USD ICICI Apr25 to Mar26.pdf", SRI, ("bank", "bs12")),
+    ("Current Ac No 56 - Apr_25 to Sep_25.pdf", SRI, ("bank", "bs12")),
+    ("009 CC stmt for FY26 for BC SCPPIPL csb bank.pdf", SRI, ("bank", "bs12")),
+    # identity papers, as people spell them
+    ("YRS Adhaar Card.pdf", SRI, ("prom", "dirkyc")),
+    ("PVR PAN Adhaar.pdf", SRI, ("prom", "dirkyc")),
+    ("Pancard - SRC.pdf", SRI, ("kyc", "pan")),
+    ("SCPPIPL PAN CARD NEW.pdf", SRI, ("kyc", "pan")),            # initials: the page decides
+    ("PAN-Srichakra Reclamations Revised 08082025.pdf", SRI, ("kyc", "pan")),
+    ("pancard - Rajasekhar.pdf", SRI, ("prom", "dirkyc")),        # a person's name: that person's
+    ("Pancard - Srinivas Chakravarthy.jpg", SRI, ("prom", "dirkyc")),
+    ("Pancard - Srinivas Chakravarthy.jpg", None, ("kyc", "pan")),  # no company known: as before
+    ("Acct_Statement_XXXXXXXX5554_03062026 62005059.pdf", SRI, ("bank", "bs12")),
+    ("OFAC declaration (1).docx", SRI, ("kyc", None)),
+    ("SHP-26-06-2026.pdf", SRI, ("kyc", "shp")),
+    ("Share Holders Pattern.pdf", SRI, ("kyc", "shp")),
+    ("TAN- srichakra Reclamations..pdf", SRI, ("kyc", None)),
+    ("Srichakra Godrej BR on Letterhead.pdf", SRI, ("kyc", None)),
+    ("Factory permission approval document.pdf", None, ("kyc_borrower", None)),
+    # what we asked the customer for
+    ("Documents Asked.docx", SRI, ("cust_corr", None)),
+    ("Copy of Data required - Srichakra Polyplast (2).xlsx", SRI, ("cust_corr", None)),
+    ("Doc Pending.docx", SRI, ("cust_corr", None)),
+    # loan documentation
+    ("Demand Promissory Note-Borrower.docx", SRI, ("sanc_disb", "agmt")),
+    ("DPN Letter of Continuity-Co Borrower.docx", SRI, ("sanc_disb", "agmt")),
+    ("UDC Covering Letter-Borrower.docx", SRI, ("sanc_disb", "agmt")),
+    ("Power of Attorney DOH - Stamp Paper.docx", SRI, ("sanc_disb", "agmt")),
+    # and what must not change
+    ("Risk rating model.xlsx", None, ("work", "spreads")),
+    ("Operating manual.pdf", None, ("ops", None)),
+])
+def test_names_seen_on_staging(name, company, want):
+    from app.docs.classify import placement
+
+    assert placement(name, None, company) == want
+
+
+def test_the_teams_own_drive_folder_still_speaks_before_the_name():
+    from app.docs.classify import folders_say, placement
+
+    assert placement("BIOCRUX-CANCELCHEQUE.jpeg", ["Debt Profile"], SRI)[0] == "debt_profile"
+    assert folders_say(["Debt Profile"]) and not folders_say(["Srichakra", "Others"]) and not folders_say([])
+
+
+@pytest.mark.parametrize("text,row,want", [
+    ("GSTR3B_36AAOCS6150Q1ZJ_032025.pdf", "gstr", ("2025-03", "2025-03")),
+    ("Form GSTR-3B [See rule 61(5)] Year 2024-25 Period March GSTIN of the supplier 36AAOCS6150Q1ZJ "
+     "ARN AA3604250 Date of ARN 20/04/2025", "gstr", ("2025-03", "2025-03")),
+    ("Form GSTR-3B Year 2025-26 Period April GSTIN 36AAOCS6150Q1ZJ Date of ARN 20/05/2025", "gstr",
+     ("2025-04", "2025-04")),
+    ("Acknowledgement Number:79955 Date of filing : 29-Jul-2023 INDIAN INCOME TAX RETURN ACKNOWLEDGEMENT "
+     "Assessment [Where the data of the Return of Income in Form ITR-1 Year filed and verified] 2023-24",
+     None, ("2022-04", "2023-03")),
+    ("GCSR (Assessment year 23-24) Return.pdf", None, ("2022-04", "2023-03")),
+    ("CSB Bank Stmt 01Apr26 to 19Aug2026.pdf", "bs12", ("2026-04", "2026-08")),
+    ("sr drs as on 31Mar2026.xlsx", None, ("2026-03", "2026-03")),
+    ("SRICHAKRA POLYPLAST BC 31032026.pdf", None, ("2026-03", "2026-03")),
+    ("SL-HDFC-Aug03,2026-3page-IAPL.pdf", None, ("2026-08", "2026-08")),
+    ("AdvTax-Receipt-1Cr-Mar16,2026.pdf", None, ("2026-03", "2026-03")),
+    ("Top 10 Customer FY 22-23 to FY 25-26.xlsx", None, ("2022-04", "2026-03")),
+    ("X_20261010034847.163_X.jpeg", None, None),
+])
+def test_periods_in_names_and_pages_seen_on_staging(text, row, want):
+    from app.docs.period import period_of
+
+    got = period_of(text, row=row)
+    assert (got and (got["from"], got["to"])) == want
+
+
+@pytest.mark.asyncio
+async def test_a_filed_paper_whose_name_says_outright_what_it_is_moves_there():
+    """A supplier's cancelled cheque sat in Debt Profile ("ICICI" in its name), a rating in
+    Project Documents. The name moves them — not a file the team's Drive folder placed, one
+    a person accepted, or a name that only hints."""
+    def item(doc_id, name, section, **kw):
+        return {"id": doc_id, "name": name, "section": section, "row": None, "kind": "email",
+                "company": SRI, "review": "placed", "status": "On File", **kw}
+
+    items = [item("c1", "BuoyancyCancelledcheque-ICICI_20261010034307.642_X.pdf", "bank"),
+             item("c2", "Care Rating_SRC_Ecotex.pdf", "proj"),
+             item("c3", "Kundana cancelled cheque.png", "syn_subm", status="Verified"),   # accepted
+             # the team's own folder
+             item("c4", "GrevoroPlatforms-cancelcheque.pdf", "debt_profile", kind="drive",
+                  path="Root/Srichakra/Debt Profile/GrevoroPlatforms-cancelcheque.pdf"),
+             item("c5", "BR - Srichakra Polyplast.docx", "sanc_disb"),                    # only a hint
+             # its period was read off its page before (the day it was filed)
+             item("g1", "GSTR3B_36AAOCS6150Q1ZJ_032025.pdf", "fin", row="gstr",
+                  period={"from": "2025-04", "to": "2025-04"})]
+    moved: list[dict[str, Any]] = []
+
+    async def found(tenant, after):
+        return {"items": items, "next": None}
+
+    async def content(tenant, doc_id):
+        return b""
+
+    async def move(tenant, moves):
+        moved.extend(moves)
+        return {"moved": len(moves)}
+
+    await place_found("EVAM", found, content, move, None, memo={})
+    got = {m["id"]: (m["section"], m["row"], m["placed"]) for m in moved}
+    assert got["c1"] == ("op_supcust", None, "what its name says it is")
+    assert got["c2"] == ("in_other", None, "what its name says it is")
+    assert "c3" not in got and "c4" not in got
+    assert got.get("c5", ("sanc_disb",))[0] == "sanc_disb"
+    assert {m["id"]: m.get("period") for m in moved}["g1"] == {"from": "2025-03", "to": "2025-03"}

@@ -148,6 +148,10 @@ KINDS = [
     _k("Board Resolution", r"(certified )?(true )?copy of (the )?resolution|board resolution|"
                            r"resolution passed (at|by) the (meeting of the )?board",
        "top", "party date"),
+    # the extract a lender asks for, typed across the letterhead in one run (release 424)
+    _k("Board Resolution", r"certified (true )?copy of (the )?minutes of (the )?.{0,40}board meeting|"
+                           r"copy of (the )?minutes of (the )?.{0,40}meeting.{0,60}of the board of directors",
+       "block", "party date"),
     _k("Shareholding Pattern", r"share ?holding pattern|list of share ?holders", "top", "party date"),
     _k("List of Directors", r"list of directors|details of directors", "top", "party"),
     _k("MCA Master Data", r"company master data|llp master data", "top", "party"),

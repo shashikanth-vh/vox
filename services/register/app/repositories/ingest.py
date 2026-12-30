@@ -118,6 +118,52 @@ async def place_from_page(session: AsyncSession, tenant_id: uuid.UUID, doc: Any,
     return leaf
 
 
+# Release 424 — whose paper it is. A tax paper or a PAN is filed with the COMPANY's by its
+# name ("M Srinivas FY2324 ITR Ack", "MSC PAN"): the name cannot tell a promoter's return
+# from the company's. Its first page can: an acknowledgement or a PAN made out to a person
+# moves to Promoter KYC, under that person. Only a file a reader filed, that no person
+# accepted or moved — and only once.
+WHOSE_VERSION = 1
+WHOSE_SECTIONS = ("fin", "kyc", "fin_stmt", "kyc_borrower")
+WHOSE_NAME = r"\mitr\M|\mit ?(ack|return)|acknowledg|computation|\m26 ?as\M|income.?tax|\mpan\M|pan ?card"
+_WHOSE_NAME_RX = re.compile(WHOSE_NAME.replace("\\m", "\\b").replace("\\M", "\\b"), re.I)
+
+
+def waits_whose(doc: Any) -> bool:
+    name = re.sub(r"[_\-.]+", " ", doc.original_filename or doc.title or "")
+    return ((doc.section or "") in WHOSE_SECTIONS and is_reader_slot(doc.slot_key)
+            and doc.status in ("On File", "Pending") and not (doc.meta or {}).get("moved")
+            and bool(_WHOSE_NAME_RX.search(name)))
+
+
+async def whose_from_page(session: AsyncSession, tenant_id: uuid.UUID, doc: Any, head: str | None,
+                          meta: dict[str, Any], *, actor: str = "PRISM") -> str | None:
+    """Move a person's tax paper or PAN out of the company's folders (see above). Returns
+    the folder it went to, or None when the page is the company's or does not say."""
+    if not waits_whose(doc):
+        return None
+    meta["whose_v"] = WHOSE_VERSION                 # looked at: not tried again
+    companies: list[str] = []
+    if doc.entity_id is not None:
+        e = await session.get(Entity, doc.entity_id)
+        if e is not None:
+            companies = [x for x in (e.display_name, e.legal_name) if x]
+    hit = _folders.page_place(head, companies)
+    if hit is None or hit[0] != "kyc_promoter":
+        return None
+    leaf, row, kind = hit
+    was = {"section": doc.section, "slot_key": doc.slot_key}
+    doc.section, doc.slot_key = leaf, reader_slot(doc.slot_key or "", leaf, row)
+    by = f"its first page ({kind}, a person's)"
+    if meta.get("review") != "team-drive":
+        meta.update(review="placed", placed_by=by)
+    session.add(AuditLog(tenant_id=tenant_id, actor=actor, action="document.resection",
+                         resource_type="documents", resource_id=str(doc.id),
+                         changes={"section": {"from": was["section"], "to": leaf},
+                                  "slot_key": {"from": was["slot_key"], "to": doc.slot_key}, "by": by}))
+    return leaf
+
+
 def found_by_reader(meta: dict[str, Any] | None) -> bool:
     """A document a reader FOUND (mail, Drive) — not one a person uploaded."""
     return any(isinstance(s, dict) and s.get("kind") in FOUND_KINDS
@@ -326,6 +372,13 @@ async def ingest_document(
         # reader, which has the model read them — that is how a scan gets read.
         m = dict(doc.meta or {})
         await place_from_page(session, tenant_id, doc, analysis.get("head"), m, actor=actor)
+        doc.meta = m
+        await session.flush()
+    elif section in WHOSE_SECTIONS:
+        # a tax paper or PAN its name filed with the company's: the page says whose it is
+        m = dict(doc.meta or {})
+        m.update(_folders.read_page(analysis.get("head")))
+        await whose_from_page(session, tenant_id, doc, analysis.get("head"), m, actor=actor)
         doc.meta = m
         await session.flush()
     out = await _link(doc, "new")

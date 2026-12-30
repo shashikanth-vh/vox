@@ -835,7 +835,7 @@ class MailReader:
                         self._ingest, tenant, firm.id, content, a.filename,
                         a.mime or "application/octet-stream", {
                             "kind": "email", "source_ref": ref, "account": mailbox,
-                            "section": section_for(a.filename),
+                            "section": section_for(a.filename, None, [firm.name, firm.legal_name]),
                             "meta": {"subject": t.subject, "from": m.sender.email,
                                      "date": _iso(m.date), "mailbox": mailbox, "conversation": key}})
                     outcomes = _count(docs, answers, left)
@@ -931,7 +931,7 @@ class MailReader:
                 answers, left = await ingest_file(self._ingest, tenant, firm.id, content, fname, fmime, {
                     "kind": "drive", "source_ref": f"drive:{item['id']}:{version}"[:300],
                     "item_key": f"drive:{item['id']}", "account": mailbox,
-                    "section": section_for(fname),
+                    "section": section_for(fname, None, [firm.name, firm.legal_name]),
                     "meta": {**where, "via": "link in an e-mail", "link": item.get("webViewLink") or url}})
             except TokenDeadError:
                 raise

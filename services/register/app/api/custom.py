@@ -1820,7 +1820,9 @@ async def download_document_archive(
                 name = f"{folder}/{stem} ({n}){'.' + suffix if suffix else ''}"
                 n += 1
             names.add(name)
-            zf.writestr(name, packed)
+            # compressing a large file takes seconds: off the event loop, so the rest of the
+            # Register keeps answering while a whole company is packed (release 424)
+            await asyncio.to_thread(zf.writestr, name, packed)
     if not names:
         raise NotFoundError("No document bytes on record for this folder." if only
                             else "No document bytes on record for this company.")

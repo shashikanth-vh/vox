@@ -41,10 +41,15 @@ from app.repositories.ingest import (
     DEAD,
     PAGE_PLACE_VERSION,
     READER_ROWS,
+    WHOSE_NAME,
+    WHOSE_SECTIONS,
+    WHOSE_VERSION,
     found_by_reader,
     needs_review,
     place_from_page,
     waits_unsorted,
+    waits_whose,
+    whose_from_page,
 )
 
 ALL_ROWS = set().union(*READER_ROWS.values())
@@ -113,8 +118,15 @@ def _pending() -> Any:
     unsorted = and_(Document.section.in_(list(folders.UNSORTED)), Document.slot_key.like("x\\_%"),
                     Document.status.in_(("On File", "Pending")), ~Document.meta.has_key("place_v"),
                     ~Document.meta.has_key("moved"))
+    # release 424: a tax paper or PAN a reader filed with the company's, never asked whose it is
+    name = func.regexp_replace(func.coalesce(Document.original_filename, Document.title, ""),
+                               "[_.-]+", " ", "g")
+    whose = and_(Document.section.in_(WHOSE_SECTIONS),
+                 or_(Document.slot_key.like("x\\_%"), Document.slot_key.like("%~x\\_%")),
+                 Document.status.in_(("On File", "Pending")), ~Document.meta.has_key("whose_v"),
+                 ~Document.meta.has_key("moved"), name.op("~*")(WHOSE_NAME))
     return or_(Document.meta.is_(None), ~Document.meta.has_key("fp_v"),
-               Document.meta["fp_v"].as_integer() < v, unnamed, unplaced, unsorted)
+               Document.meta["fp_v"].as_integer() < v, unnamed, unplaced, unsorted, whose)
 
 
 async def pending_count(session: AsyncSession, tenant_id: uuid.UUID,
@@ -137,7 +149,8 @@ def _owed(d: Document) -> bool:
     meta = d.meta or {}
     return (not _read(d) or naming.owed(d.original_filename or d.title, meta)
             or ("fy_v" not in meta and "period" not in meta)
-            or (waits_unsorted(d) and "place_v" not in meta))
+            or (waits_unsorted(d) and "place_v" not in meta)
+            or (waits_whose(d) and "whose_v" not in meta))
 
 
 async def read_one(session: AsyncSession, tenant_id: uuid.UUID, d: Document, *, actor: str = "PRISM") -> None:
@@ -148,11 +161,13 @@ async def read_one(session: AsyncSession, tenant_id: uuid.UUID, d: Document, *, 
     blob = await _bytes_of(d)
     if blob is None:
         meta.update(fp_v=fingerprint.FINGERPRINT_VERSION, fp_note="no bytes on record",
-                    name_v=naming.NAME_VERSION, fy_v=folders.READ_VERSION, place_v=PAGE_PLACE_VERSION)
+                    name_v=naming.NAME_VERSION, fy_v=folders.READ_VERSION, place_v=PAGE_PLACE_VERSION,
+                    whose_v=WHOSE_VERSION)
         meta.pop("fp_try", None)
         d.meta = meta
         return
-    a = await analyse_file(blob, d.original_filename or d.title, read_pictures=waits_unsorted(d))
+    a = await analyse_file(blob, d.original_filename or d.title,
+                           read_pictures=waits_unsorted(d) or waits_whose(d))
     try:
         await _repair_in_place(session, tenant_id, d, a, meta, actor)
     except Exception as exc:  # noqa: BLE001 - could not store the repaired copy: keep as is
@@ -178,6 +193,11 @@ async def read_one(session: AsyncSession, tenant_id: uuid.UUID, d: Document, *, 
     # a found file nobody could place: what its first page is may say where it goes
     try:
         await place_from_page(session, tenant_id, d, a.get("head"), meta, actor=actor)
+    except Exception as exc:  # noqa: BLE001 - it simply stays where it is
+        meta["place_note"] = str(exc)[:200]
+    # a tax paper or PAN filed with the company's by its name: the page says whose it is
+    try:
+        await whose_from_page(session, tenant_id, d, a.get("head"), meta, actor=actor)
     except Exception as exc:  # noqa: BLE001 - it simply stays where it is
         meta["place_note"] = str(exc)[:200]
     d.meta = meta
@@ -249,7 +269,8 @@ async def claim(session: AsyncSession, tenant_id: uuid.UUID, n: int = 10) -> lis
         tries = int(m.get("fp_try") or 0) + 1
         if tries > MAX_TRIES:
             m.update(fp_v=fingerprint.FINGERPRINT_VERSION, fp_note="could not be read",
-                     name_v=naming.NAME_VERSION, fy_v=folders.READ_VERSION, place_v=PAGE_PLACE_VERSION)
+                     name_v=naming.NAME_VERSION, fy_v=folders.READ_VERSION, place_v=PAGE_PLACE_VERSION,
+                    whose_v=WHOSE_VERSION)
             m.pop("fp_claim", None)
         else:
             m.update(fp_try=tries, fp_claim=now.isoformat())

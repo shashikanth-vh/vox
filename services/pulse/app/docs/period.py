@@ -74,8 +74,36 @@ def _dmy(d: str, m: str, y: str) -> tuple[int, int] | None:
 def period_of(text: str, *, row: str | None = None) -> dict[str, str] | None:
     t = re.sub(r"[_]+", " ", text or "").lower()
     t = re.sub(r"(\d)(st|nd|rd|th)\b", r"\1", t)
+    # names run a date together ("01Apr26 to 19Aug2026", "as on 31Mar2026") and spell the
+    # year out ("Assessment year 23-24"): said the way the patterns below expect them
+    # "Aug03,2026", "June 17, 2026": a day after the month, then the year
+    t = re.sub(r"\b" + _MON + r"\.?\s?(\d{1,2})\s?,\s?((?:19|20)\d{2})\b", r"\2 \1 \3", t)
+    t = re.sub(r"(?<=\d)(?=" + _MON + r"\.?[\s\-']*(?:(?:19|20)\d{2}|\d{2})\b)", " ", t)
+    t = re.sub(r"\bassessment\s+year\b", "ay", t)
+    t = re.sub(r"\bfinancial\s+year\b", "fy", t)
+    # a GSTR's own first page: "Year 2024-25 Period March" (its filing date is a month later)
+    m = re.search(r"\byear\s*((?:19|20)\d{2})\s*-\s*(\d{2})\s*(?:tax\s*)?period\s*" + _MON + r"\b", t)
+    if m:
+        gst_mo = _mon(m.group(3))
+        if gst_mo:
+            gst_y = int(m.group(1)) if gst_mo >= 4 else int(m.group(1)) + 1
+            return _valid({"from": _ym(gst_y, gst_mo), "to": _ym(gst_y, gst_mo)})
+    # an ITR acknowledgement prints "Assessment Year" and the year apart; its filing date is
+    # in the NEXT financial year
+    m = re.search(r"income tax return acknowledgement.{0,400}?\b((?:19|20)\d{2})\s*-\s*(\d{2})\b", t, re.S)
+    if m and int(m.group(2)) == (int(m.group(1)) + 1) % 100:
+        return _valid(_fy(int(m.group(1)) - 1))
     # FY / AY
-    m = re.search(r"\b(f\.?\s?y|a\.?\s?y)\.?\s*'?((?:19|20)?\d{2})\s*(?:-|–|/|to)?\s*((?:19|20)?\d{2})?\b", t)
+    fy_rx = r"\b(f\.?\s?y|a\.?\s?y)\.?\s*'?((?:19|20)?\d{2})\s*(?:-|–|/|to)?\s*((?:19|20)?\d{2})?\b"
+    # several years in one name ("Top 10 customers FY 22-23 to FY 25-26", "FY24 FY25 FY26"):
+    # the first to the last
+    named = [x.group(0) for x in re.finditer(fy_rx, t)]
+    if len(named) > 1:
+        several = [period_of(x, row=row) for x in named]
+        if all(several):
+            return _valid({"from": min(p["from"] for p in several if p),
+                           "to": max(p["to"] for p in several if p)})
+    m = re.search(fy_rx, t)
     if m:
         a = _year(m.group(2))
         b = _year(m.group(3)) if m.group(3) else None
@@ -124,6 +152,12 @@ def period_of(text: str, *, row: str | None = None) -> dict[str, str] | None:
             a, b = _year(m.group(1)), _year(m.group(2))
             if a and b and b == a + 1:
                 return _valid(_fy(a))
+    # a GST return named by its month: "GSTR3B_<GSTIN>_032025" is March 2025
+    if row == "gstr" or "gstr" in t:
+        m = re.search(r"(?<!\d)(0[1-9]|1[0-2])(20\d{2})(?!\d)", t)
+        if m:
+            month = _ym(int(m.group(2)), int(m.group(1)))
+            return _valid({"from": month, "to": month})
     # one month
     m = re.search(r"\b" + _MON + r"\.?[\s\-']*" + _YEAR + r"\b", t)
     if m:
@@ -139,6 +173,11 @@ def period_of(text: str, *, row: str | None = None) -> dict[str, str] | None:
         d1 = _dmy(m.group(1), m.group(2), m.group(4))
         if d1:
             return _valid({"from": _ym(*d1), "to": _ym(*d1)})
+    # a day written as eight digits: "BC 31032026", "FixedDepositAdvice_…_29092026"
+    m = re.search(r"(?<!\d)(0[1-9]|[12]\d|3[01])(0[1-9]|1[0-2])(20\d{2})(?!\d)", t)
+    if m:
+        month = _ym(int(m.group(3)), int(m.group(2)))
+        return _valid({"from": month, "to": month})
     return None
 
 

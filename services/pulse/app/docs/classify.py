@@ -33,15 +33,17 @@ _RULES: list[tuple[str, str]] = [
                   r"deed of guarantee|guarantee deed|conditions? precedent|\bcps?\b|\bcs\b ?compliance|"
                   r"pre.?disbursement|post.?disbursement|security creation|charge creation|\bchg.?1\b|"
                   r"sanction letter.{0,20}evam|evam.{0,20}sanction|executed (agreement|documents?)|"
-                  r"signed (agreement|sanction)|\bnach\b|\bpdc\b|lien marking"),
+                  r"signed (agreement|sanction)|\bnach\b|\bpdc\b|lien marking|"
+                  r"demand promissory|\bdpn\b|indemnity|undertaking|power of attorney|"
+                  r"letter of continuity|\budcs?\b|undated cheques?"),
     # 11 — while the loan runs
     ("monitor", r"stock ?statements?|stock_statement|drawing power|\bdp\b ?(statement|working)?|"
                 r"covenants?|compliance certificate|\bqis\b|\bmsod\b|monitoring|collections?|"
                 r"repayment schedule|end ?use certificate|unhedged|insurance (policy|renewal)|\bfiu\b"),
     # 02 — the people behind the company
-    ("prom", r"promoters?|directors?'? ?(kyc|pan|aadhaa?r|itr|net ?worth|cibil|profile|resume|cv)|"
+    ("prom", r"promoters?|directors?'? ?(kyc|pan|a{1,2}dh?a{1,2}r|itr|net ?worth|cibil|profile|resume|cv)|"
              r"\bdin\b|guarantors?|personal (itr|net ?worth|cibil|kyc|balance sheet)|"
-             r"net ?worth|networth|\bnw\b|aadhaa?r|passport|voter|driving licen|"
+             r"net ?worth|networth|\bnw\b|a{1,2}dh?a{1,2}r|passport|voter|driving licen|"
              r"management (profile|team)|key managerial"),
     # 13 — meetings
     ("meet", r"meeting notes|minutes of (the )?meeting|\bmom\b|meeting minutes|call notes|"
@@ -53,9 +55,12 @@ _RULES: list[tuple[str, str]] = [
     ("work", r"analyst workings?|workings?|spreads?\b|financial model|\bmodel\b|"
              r"bank statement analysis|\bbsa\b|gst analysis|ratio analysis|analysis"),
     # 05 — existing banking, borrowings and the company's bureau
-    ("bank", r"bank ?statement|statement of account|"
+    ("bank", r"bank ?statement|statement of account|ac+(oun)?t\.? ?statement|\bstmts?\b|\bstmnts?\b|"
+             r"\b(cc|od|ca|eefc)\b.{0,10}\b(inr|usd|eur|gbp)\b|\beefc\b|current a/?c\b|current account|"
+             r"\b(tl|wctl|gecl|term loan)\b.{0,40}\b(stmts?|statements?)\b|loan a/?c\b|loan account|"
              r"\b(hdfc|icici|sbi|axis|kotak|idfc|indusind|federal|canara|pnb|rbl|yes|bob|"
-             r"union|indian|boi|uco|idbi)\b.{0,30}\bstatements?\b|\bsoa\b|bank|sanction letter|sanction|"
+             r"union|indian|boi|uco|idbi|csb|hsbc|dcb)\b.{0,30}\bstatements?\b|\bsoa\b|bank|"
+             r"sanction letter|sanction|"
              r"loan ?(statement|outstanding)|repayment|emi|overdraft|\bod\b|\bcc limit|"
              r"cash credit|debt|borrowing|lender|\bnoc\b|\blien\b|cibil|crif|bureau|experian|equifax"),
     # 04 — the company's numbers and taxes
@@ -64,11 +69,12 @@ _RULES: list[tuple[str, str]] = [
             r"\bmis\b|ledger|trial balance|revenue|cash ?flows?|form 3c[abd]|tax audit|computation|"
             r"gst ?returns?|gstr|\btds\b|tds return|tax ?documents?|statutory|epf|esic|\btax\b"),
     # 01 — the company's identity and corporate records
-    ("kyc", r"kyc|\bpan\b|certificate of incorporation|"
+    ("kyc", r"kyc|\bpan\b|pan ?card|\btan\b|certificate of incorporation|"
             r"\bcoi\b|incorporation|\bmoa\b|\baoa\b|memorandum|articles of association|"
-            r"gst ?(certificate|registration|reg)|udyam|msme|shareholding|share ?holding|"
+            r"gst ?(certificate|registration|reg)|udyam|msme|shareholding|share ?hold(ing|ers?)|\bshp\b|"
             r"cap ?table|director|board resolution|constitution|partnership deed|"
-            r"llp agreement|\blei\b|legal entity identifier|roc filing|\bmca\b|pas ?filing|\bpas.?3\b"),
+            r"llp agreement|\blei\b|legal entity identifier|roc filing|\bmca\b|pas ?filing|\bpas.?3\b|"
+            r"\bbr\b|\bubo\b|\bbo declaration|beneficial owner|declaration"),
     # 03 — what the business does
     ("ops", r"company (profile|overview|brochure)|corporate (profile|brochure|presentation)|"
             r"\bdeck\b|presentation|brochure|order ?book|work ?orders?|\bloa\b|letter of award|"
@@ -159,6 +165,88 @@ def _clean(s: str) -> str:
     return re.sub(r"[_\-.]+", " ", s or "").lower()
 
 
+# --------------------------------------------------------------------------- #
+# What a name says outright (release 424)
+# --------------------------------------------------------------------------- #
+# Papers whose NAME says what they are, whatever a looser word in it points at: "ICICI" in a
+# supplier's cancelled cheque is not the company's banking, "Credit rating" is not Evam's
+# credit note, "Factory permission approval" is not an approval of ours. From the Srichakra
+# and Inframat files on staging (Dec 2026). (pattern, folder, row); the first match wins.
+# A Drive folder the team made still speaks before the name, as everywhere else.
+_CHEQUE_RX = re.compile(r"cancel+(l?ed)?\s*(cheque|chq|check)s?", re.I)
+_SURE: list[tuple[re.Pattern[str], str, str | None]] = [
+    (re.compile(rx, re.I), leaf, row) for rx, leaf, row in [
+    (r"credit rating|rating rationale|\bratings?\b(?!.{0,12}\b(model|grade|sheet)\b)|"
+     r"\bd ?& ?b\b.{0,6}report|dun (and|&) bradstreet", "in_other", None),
+    (r"legal ?(report|opinion)|title search|\btsr\b", "in_other", None),
+    (r"bal(ance)?\.? ?confirmation", "debt_profile", "soa"),
+    (r"\bdcco\b", "debt_sanction", "sanc"),
+    (r"documents? (asked|required|pending|needed)|data required|docs? pending|"
+     r"pending (docs?|documents?)|information required", "cust_corr", None),
+    (r"factory (licen[cs]e|permission)|trade licen[cs]e|shops? (and|&) establishments?",
+     "kyc_borrower", None),
+]]
+_PAN_RX = re.compile(r"\bpan ?card\b|\bpan\b", re.I)
+_PARTY_NOISE_RX = re.compile(
+    r"cancel+(l?ed)?|cheques?|chqs?|checks?|\bcopy\b|\bscan(ned)?\b|\bx\b|\bac+ount\b|\bdetails?\b|\bor\b|"
+    r"\b(hdfc|icici|sbi|axis|kotak|idfc|indusind|federal|canara|pnb|rbl|yes|bob|union|indian|boi|uco|idbi|csb|"
+    r"bank|current|cc|od|ca)\b|\b(private|pvt|limited|ltd|llp|india)\b|[^a-z ]", re.I)
+
+
+def _own(text: str, company: list[str] | None) -> bool | None:
+    """Is the party a name mentions the company itself? None when no company is known."""
+    left = _PARTY_NOISE_RX.sub(" ", text)
+    words = [w for w in left.split() if len(w) > 1]
+    if not words:
+        return True                      # "Cancelled cheque.pdf": nobody else is named
+    if not company:
+        return None
+    said = re.sub(r"[^a-z0-9]+", "", " ".join(words))
+    for n in company:
+        base = re.sub(r"\b(private|pvt|limited|ltd|llp|india)\b\.?|\(.*?\)", " ", (n or "").lower())
+        parts = [re.sub(r"[^a-z0-9]+", "", w) for w in base.split()]
+        whole = "".join(parts)
+        first = parts[0] if parts else ""
+        if whole and (whole in said or said in whole or (len(first) >= 5 and first in said)):
+            return True
+        # the company by its initials: "IAPL" is Inframat Alloys Private Limited
+        every = [w for w in re.sub(r"[^a-z0-9 ]+", " ", (n or "").lower()).split() if w]
+        short = {"".join(w[0] for w in every), "".join(w[0] for w in every).replace("pl", ""),
+                 "".join(w[0] for w in base.split() if w)}
+        if any(len(a) >= 3 and a in {w.lower() for w in words} for a in short):
+            return True
+    return False
+
+
+def sure_for(filename: str, company: list[str] | None = None) -> tuple[str, str | None] | None:
+    """``(folder, row)`` when the file's own name says outright what it is, else None.
+
+    A cancelled cheque is the company's bank proof (Borrower KYC) — unless its name is
+    another party's ("BIOCRUXINDIA-CANCELCHEQUE"): then it is a supplier's or customer's
+    account, and files with their data."""
+    raw = re.sub(r"\.[a-z0-9]{1,6}$", "", filename or "", flags=re.I)
+    # "BuoyancyCancelledcheque", "NPSCancelCheque": the words run together
+    stem = _clean(re.sub(r"(?<=[a-z])(?=[A-Z][a-z])", " ", raw))
+    if not stem.strip():
+        return None
+    if _CHEQUE_RX.search(stem.replace(" ", "")) or _CHEQUE_RX.search(stem):
+        own = _own(re.sub(r"\d+", " ", stem), company)
+        return ("op_supcust", None) if own is False else ("kyc_borrower", None)
+    # "pancard - Rajasekhar": a PAN named after a person is that person's, not the company's.
+    # Initials ("MSC PAN", "SCPPIPL PAN") could be either: those the first page decides.
+    if _PAN_RX.search(stem) and company:
+        rest = _PAN_RX.sub(" ", re.sub(r"(?<=[a-z])(?=[A-Z][a-z])", " ", raw))
+        words = re.findall(r"[A-Za-z]+", re.sub(r"\b(card|copy|new|revised|updated|scan|kyc|of|the)\b", " ",
+                                                 rest, flags=re.I))
+        if (1 <= len(words) <= 4 and all(len(w) >= 4 and not w.isupper() for w in words)
+                and _own(" ".join(words).lower(), company) is False):
+            return "prom", "dirkyc"
+    for rx, leaf, row in _SURE:
+        if rx.search(stem):
+            return leaf, row
+    return None
+
+
 def _deal_kind(folders: list[str]) -> str:
     """The kind of deal a folder chain sits under: the innermost folder that names one."""
     for name in reversed(folders):
@@ -181,10 +269,12 @@ def _new_folder(cleaned: str, folders: list[str]) -> tuple[bool, str | None]:
     return False, None
 
 
-def section_for(filename: str, folders: list[str] | None = None) -> str | None:
+def section_for(filename: str, folders: list[str] | None = None,
+                company: list[str] | None = None) -> str | None:
     """The Data Register folder key, or None. ``folders`` are the Drive subfolder names
     under the company's folder, outermost first — the innermost that says something
-    wins over the file name."""
+    wins over the file name. ``company``: the company's names, to tell its own cancelled
+    cheque from a supplier's."""
     for name in reversed(folders or []):
         cleaned = _clean(name)
         named, leaf = _new_folder(cleaned, folders or [])
@@ -201,6 +291,9 @@ def section_for(filename: str, folders: list[str] | None = None) -> str | None:
             hit = _match(cleaned)
             if hit:
                 return hit
+    sure = sure_for(filename, company)
+    if sure:
+        return sure[0]
     stem = re.sub(r"\.[a-z0-9]{1,6}$", "", filename or "", flags=re.I)
     return _match(_clean(stem))
 
@@ -223,13 +316,15 @@ def _match(text: str) -> str | None:
 ROWS: dict[str, list[tuple[str, str]]] = {
     "kyc": [("coi", r"certificate of incorporation|incorporation|\bcoi\b|\bcin\b"),
             ("moa", r"\bmoa\b|\baoa\b|memorandum|articles of association"),
-            ("shp", r"shareholding|share ?holding|\bshp\b|cap ?table|\bben ?\d|beneficial owner"),
+            ("shp", r"shareholding|share ?hold(ing|ers?)|\bshp\b|cap ?table|\bben ?\d|beneficial owner|"
+                    r"\bubo\b|\bbo declaration"),
             ("gst", r"\bgst\b|\breg.?06\b|gstin"),
-            ("pan", r"\bpan\b|permanent account number")],
+            ("pan", r"\bpan\b|pan ?card|permanent account number")],
     "prom": [("pcibil", r"cibil|crif|bureau|experian|equifax|credit (report|score)"),
              ("pnw", r"net ?worth|networth|\bnw\b|personal balance sheet|asset.?liabilit"),
              ("pitr", r"\bitr\b|income tax return|computation|26 ?as"),
-             ("dirkyc", r"kyc|\bpan\b|aadhaa?r|passport|voter|driving licen|\bdin\b|director|promoter|"
+             ("dirkyc", r"kyc|\bpan\b|pan ?card|a{1,2}dh?a{1,2}r|passport|voter|driving licen|\bdin\b|"
+                        r"director|promoter|"
                         r"photo|address proof|identity")],
     "ops": [("orders", r"work ?orders?|\bloa\b|letter of award|purchase orders?|\bpo\b|\bwo\b"),
             ("cust", r"customers?|order ?book|debtors?|clientele|receivables? ageing|sales ledger"),
@@ -243,10 +338,13 @@ ROWS: dict[str, list[tuple[str, str]]] = {
                     r"p ?& ?l|profit|financials?")],
     "bank": [("cibc", r"consent"),
              ("soa", r"\bsoa\b|loan ?(statement|outstanding|account statement)|outstanding|"
-                     r"repayment schedule|amorti[sz]ation"),
+                     r"repayment schedule|amorti[sz]ation|bal(ance)?\.? ?confirmation|"
+                     r"\b(tl|wctl|gecl|term loan)\b.{0,40}\b(stmts?|statements?)\b|loan a/?c\b|loan account"),
              ("rtr", r"track record|\brtr\b|repayment (track|history)"),
              ("sanc", r"sanction"),
-             ("bs12", r"bank ?statements?|statement of account|account statement|\bstatements?\b")],
+             ("bs12", r"bank ?statements?|statement of account|ac+(oun)?t\.? ?statement|\bstatements?\b|"
+                      r"\bstmts?\b|\bstmnts?\b|\b(cc|od|ca|eefc)\b.{0,10}\b(inr|usd|eur|gbp)\b|\beefc\b|"
+                      r"current a/?c\b|current account")],
     "proj": [("dpr", r"\bdpr\b|project report|feasibility|techno.?economic"),
              ("ppa", r"\bppa\b|power purchase|offtake|off.?take"),
              ("env", r"environment|clearance|\bcte\b|\bcto\b|pollution|consent to (establish|operate)"),
@@ -265,7 +363,9 @@ ROWS: dict[str, list[tuple[str, str]]] = {
     "sanc_disb": [("disb", r"disburs|drawdown|draw ?down|\butr\b|transfer advice|release"),
                   ("cpcs", r"conditions? (precedent|subsequent)|\bcps?\b|\bcs\b|compliance|"
                            r"pre.?disbursement"),
-                  ("agmt", r"agreement|deed|executed|signed|hypothecation|guarantee|\bnach\b|\bpdc\b"),
+                  ("agmt", r"agreement|deed|executed|signed|hypothecation|guarantee|\bnach\b|\bpdc\b|"
+                          r"demand promissory|\bdpn\b|indemnity|undertaking|power of attorney|"
+                          r"letter of continuity|\budcs?\b|undated cheques?"),
                   ("fsanc", r"sanction")],
     "monitor": [("stock", r"stock|inventory|drawing power|\bdp\b|\bqis\b|\bmsod\b"),
                 ("cov", r"covenant|compliance cert|end ?use|unhedged|insurance"),
@@ -291,7 +391,7 @@ _FY_FOLDER_RX = re.compile(r"^\W*(?:f\W?y\W*)?(20\d{2})\W*-\W*(\d{2}|20\d{2})\W*
                            r"^\W*f\W?y\W*(\d{2}|20\d{2})\W*$", re.I)
 _PERSON_HOME_RX = re.compile(r"promoter'?s?\s*kyc|"
                              r"^\W*\d*\W*promoters?(\s*(and|&)\s*(management|directors?))?\W*$", re.I)
-_NOT_A_PERSON_RX = re.compile(r"\b(kyc|pan|aadhaa?r|itr|cibil|net ?worth|documents?|docs?|papers?|"
+_NOT_A_PERSON_RX = re.compile(r"\b(kyc|pan|a{1,2}dh?a{1,2}r|itr|cibil|net ?worth|documents?|docs?|papers?|"
                               r"statements?|passport|photos?|others?|misc|personal|individual|"
                               r"directors?|promoters?|guarantors?|fy|ay)\b|\d", re.I)
 
@@ -340,10 +440,19 @@ def row_for(section: str | None, filename: str, folders: list[str] | None = None
     return None
 
 
-def placement(filename: str, folders: list[str] | None = None) -> tuple[str | None, str | None]:
+def placement(filename: str, folders: list[str] | None = None,
+              company: list[str] | None = None) -> tuple[str | None, str | None]:
     """(folder, row) from the name and the folders; either may be None."""
-    sec = section_for(filename, folders)
+    sec = section_for(filename, folders, company)
+    sure = sure_for(filename, company)
+    if sure and sure[0] == sec:
+        return sec, sure[1] or row_for(sec, filename, folders)
     return sec, row_for(sec, filename, folders)
+
+
+def folders_say(folders: list[str] | None) -> bool:
+    """Did a Drive folder the team made decide the place (so the name is not asked)?"""
+    return section_for("", folders) is not None
 
 
 # --------------------------------------------------------------------------- #

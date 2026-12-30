@@ -739,7 +739,7 @@ class DriveReader:
                                               fname, fmime, {
                 "kind": "drive", "source_ref": f"drive:{item['id']}:{version}"[:300],
                 "item_key": f"drive:{item['id']}", "account": owner,
-                "section": section_for(fname, hints),
+                "section": section_for(fname, hints, [mapping.get("entity_name") or ""]),
                 "meta": {"path": where, "link": item.get("webViewLink"),
                          "date": item.get("modifiedTime"), "drive": owner,
                          # Own Book (lending) or Syndication (platform deal), from the folder

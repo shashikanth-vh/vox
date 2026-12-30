@@ -136,6 +136,20 @@ function toEntry(r: any): DocEntry {
 export interface RegisterView { docs: DocIndex; places: Place[]; products: ProductRef[] }
 /** An entry PRISM itself made that belongs in a folder beside its files: a filed VOX
  *  conversation, a PULSE alert, an IRG version. Title and date only. */
+/** What the server said went wrong. A download asks for a blob, so the error body is one
+ *  too: read it, and give its "detail" (the reason) rather than a bare status code. */
+async function problemText(e: any): Promise<string> {
+  try {
+    const d = e?.response?.data;
+    const raw = d instanceof Blob ? await d.text() : typeof d === 'string' ? d : d ? JSON.stringify(d) : '';
+    if (!raw) return '';
+    try {
+      const j = JSON.parse(raw);
+      return String(j?.detail || j?.message || j?.title || '').slice(0, 240);
+    } catch { return raw.slice(0, 240); }
+  } catch { return ''; }
+}
+
 export interface FolderRecord { id: string; title: string; at?: string; note?: string; url?: string | null }
 /** Demo mode has no register: the proposal's own three deals, so Evam Workings shows. */
 const DEMO_PRODUCTS: ProductRef[] = [
@@ -324,9 +338,12 @@ export const documentsService = {
       return { ok: true, note: notes.join(' ') || undefined, error: skipped && !packed ? notes.join(' ') : undefined };
     } catch (e: any) {
       const status = e?.response?.status;
+      const why = await problemText(e);
       return { ok: false, error: status === 404 ? (opts.under?.length ? 'No document bytes on the register for this folder.' : 'No document bytes on the register for this company.')
         : status === 400 || status === 422 ? 'The files are over 200 MB together — download a folder at a time, or ask for a smaller size.'
-        : `Could not download the archive (HTTP ${status ?? '?'}).` };
+        : status === 403 && /internal context|expired/i.test(why) ? 'PRISM was too busy to start the download in time. Nothing is wrong with your access — try again in a minute, or download one folder at a time.'
+        : !status ? 'The download took too long and was stopped. Try one folder at a time, or a larger size (less to redraw).'
+        : `Could not download the archive (HTTP ${status})${why ? `: ${why}` : '.'}` };
     }
   },
 
@@ -360,9 +377,11 @@ export const documentsService = {
       return { ok: true, note };
     } catch (e: any) {
       const status = e?.response?.status;
+      const why = await problemText(e);
       return { ok: false, error: status === 502 || status === 504 || !status
         ? 'Making the smaller copy took too long and was stopped. Try again, or ask for a larger size.'
-        : `The smaller copy could not be made (HTTP ${status}).` };
+        : status === 403 && /internal context|expired/i.test(why) ? 'PRISM was too busy to start in time. Nothing is wrong with your access — try again in a minute.'
+        : `The smaller copy could not be made (HTTP ${status})${why ? `: ${why}` : '.'}` };
     }
   },
 

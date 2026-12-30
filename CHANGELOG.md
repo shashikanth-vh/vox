@@ -61,6 +61,77 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **Documents: a company's file at a glance, find, and stepping through files (release 424).**
+  Masters → Documents, with a company open:
+  - **At a glance.** One band above the folders: how many files, how many wait for review or
+    are still to be sorted (each opens that list), the latest file, and where the files came
+    from (e-mail, Drive, uploaded). The **required papers** on file out of those that apply to
+    the company's kinds of deal, with what is missing. **Coverage**: the last 24 months of
+    bank statements and GST returns as a strip — a missing month between two that are on file
+    is marked and named — and the last four financial years of audited accounts and ITRs.
+    Counted from the files and the periods PRISM read off them; nothing is estimated, and a
+    statement whose months PRISM could not read does not count as covering any.
+  - **Find in this company.** Type part of a name, a folder, a checklist row or a month:
+    the company's matching files are listed with their folder. "/" puts the cursor there,
+    Enter opens the first, Esc clears.
+  - **Previous / next in the preview.** ← and → (or the arrows by "3 of 14") step through the
+    files of the folder, or of the find, without closing the preview.
+  - The folders show their outline while a company opens, instead of a sentence.
+- **Documents: what a cross-check of two companies on staging found (release 424).** Every
+  file of Srichakra Polyplast (371) and Inframat Alloys (290) was downloaded from staging and
+  read again with the Register's own reader. Duplicates: none with the same bytes or the same
+  content survive, and monthly stock statements on one form are rightly kept apart. Most
+  folders are right. What was wrong, and what changes:
+  - **VOX, PULSE and Cipher › IRG showed "empty" in Masters → Documents.** Filed conversations,
+    PULSE findings and IRG versions are entries, not files; only the Data Register on a deal
+    listed them. The Overview and the folder view now count and list them ("From PRISM"). A
+    VOX recording shows once it is *submitted* against the company; one still in the VOX
+    queue does not.
+  - **The year.** A GSTR-3B for March sat in the next year (its page carries the April filing
+    date); a deposit advice sat in FY28 (its maturity date); "Mar16,2026" was read as March
+    2016 and "Aug03,2026" as August 2003. A name that states its date now comes before what
+    was read off the page, and names are read as people write them: "31Mar2026", "01Apr26 to
+    19Aug2026" (a range: where it ends), "BC 31032026", "GSTR3B_<GSTIN>_032025", "FY2324",
+    "Assessment year 23-24", and a period beside the day a statement was downloaded
+    ("…_03062026 Oct 25 to March 26": the period). An ITR acknowledgement is filed under its assessment year's
+    financial year, not the year it was filed in. A page-read year that has not begun, on a
+    paper that is not a projection, falls back to the year the paper came.
+  - **Names that say outright what a paper is** now place it, whatever looser word they
+    contain (PULSE `sure_for`): a cancelled cheque (the company's own → Borrower KYC; another
+    party's, e.g. "BIOCRUXINDIA-CANCELCHEQUE" → Supplier & Customer Data — eleven of these
+    sat unsorted and two in Debt Profile because "ICICI" was in the name), a credit rating or
+    D&B report (→ Other independent reports), a balance confirmation (→ Debt Profile), a DCCO
+    letter (→ Sanction Letters), "Documents asked / Data required / Doc pending" (→ Customer
+    Clarifications), a factory licence (→ Borrower KYC). The team's own Drive folder still
+    speaks first. Files a reader filed elsewhere by such a name are moved once (PULSE
+    `PLACE_VERSION` 424) unless a person accepted or moved them.
+  - **Spellings and short forms**: "Adhaar", "Pancard", "SHP", "Share Holders Pattern", "BR",
+    "TAN", "Stmt", "CC INR", "EEFC", "Current Ac", "TL / WCTL / GECL … Stmt" (a loan
+    statement → Debt Profile, not Bank Statements), "DPN", "UDC", indemnity, undertaking,
+    power of attorney (loan documentation, with the agreements), "Acct_Statement", and
+    declarations (OFAC, UBO, relatives → Borrower KYC). "pancard - Rajasekhar" is a person's
+    (Promoter KYC); a PAN named only by initials is left to its first page.
+  - **A promoter's ITR or PAN filed with the company's.** "M Srinivas FY2324 ITR Ack" says
+    ITR, so it went to Financial Statements. The first page says whose it is: a paper made
+    out to a person moves to Promoter KYC under that person (Register `whose_from_page`; the
+    background reader goes over the ones already filed, once).
+  - **"Lending – not started" for a company Evam only syndicates for.** The older folders
+    assumed Evam was the lender. With no lending line, a sanction letter filed under them
+    shows in Sanction Letters, a repayment schedule or RTR in Debt Profile, and an analyst
+    working under the Syndication. A person's upload, and a paper a person moved or accepted,
+    stay where they are.
+  - **Board-meeting minutes** ("certified true copy of the minutes of the 6th board
+    meeting") are recognised as a Board Resolution; one sat in the VOX folder.
+  - **"Could not download the archive (HTTP 403)".** The screen threw the reason away. It now
+    shows it; and when the reason is that the Register picked the request up too late (the
+    gateway's signed context lives two minutes — likely here, on a box at 100% CPU before
+    release 422), it says so in plain words. The zip is also compressed off the Register's
+    event loop, so packing a whole company no longer holds up other requests. The cause on
+    staging is not confirmed: the gateway and Register logs of that minute would say.
+  Not changed: versions of one file (same name, edited content) are all kept — about a dozen
+  for Srichakra; a person's PAN named only by initials ("MSC PAN") cannot be told from the
+  company's when its scan is unreadable; genuinely nameless files ("New Microsoft Excel
+  Worksheet", "Adobe Scan …") wait for a person.
 - **Deploy: an upgrade no longer dies when its terminal goes away (release 423).** On staging
   two upgrades (420, 422) stopped after their backups with nothing built, and the box
   stayed on 418. The log ended `✗ aborted at line 86` / `line 292` straight after "11G

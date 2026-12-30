@@ -215,8 +215,10 @@ def test_a_paper_that_does_not_say_its_year_is_placed_by_its_name_then_by_when_i
     assert (named["fy"], named["fy_from"]) == ("FY24", "name")
     silent = folders.place(doc("Audited accounts.pdf"))
     assert (silent["fy"], silent["fy_from"]) == ("FY27", "received")
-    # what the page said, a period PRISM read, and a person's choice each come before the name
-    assert folders.place(doc("Accounts FY 2023-24.pdf", {"fy_read": 2025}))["fy_from"] == "page"
+    # a period PRISM read and a person's choice each come before the name; the name comes
+    # before what was read off the page (release 424: a page carries other dates too)
+    assert folders.place(doc("Accounts FY 2023-24.pdf", {"fy_read": 2025}))["fy_from"] == "name"
+    assert folders.place(doc("Accounts.pdf", {"fy_read": 2025}))["fy_from"] == "page"
     assert folders.place(doc("Accounts FY 2023-24.pdf", {"fy": "FY22"}))["fy"] == "FY22"
 
 
@@ -464,3 +466,148 @@ async def test_files_already_in_to_be_sorted_are_placed_by_the_background_pass(c
     assert docs[waiting]["meta"]["placed_by"] == "its first page (Balance Sheet)"
     assert docs[waiting]["meta"]["review"] == "placed"
     assert docs[moved]["section"] == "From Drive", "a person put it there: left alone"
+
+
+# --------------------------------------------------------------------------- release 424
+# From the Srichakra Polyplast and Inframat files downloaded from staging (Dec 2026).
+@pytest.mark.parametrize("name,want", [
+    ("sr drs as on 31Mar2026.xlsx", 2026),                       # the date runs together
+    ("003 Debt Profile 07Jun2026.xlsx", 2027),
+    ("CSB Bank Stmt 01Apr26 to 19Aug2026.pdf", 2027),            # a range: where it ends
+    ("ICICI CC INR 01Apr2025 to 31Mar2026.pdf", 2026),
+    ("SRICHAKRA POLYPLAST BC 31032026.pdf", 2026),               # eight digits
+    ("FixedDepositAdvice_468713000739_29092026.pdf", 2027),
+    ("GSTR3B_36AAOCS6150Q1ZJ_032025.pdf", 2025),                 # a GST return's month
+    ("GSTR3B_36AAOCS6150Q1ZJ_042025.pdf", 2026),
+    ("SL-HDFC-Aug03,2026-3page-IAPL.pdf", 2027),                 # 3 August 2026, not August 2003
+    ("AdvTax-Receipt-1Cr-Mar16,2026.pdf", 2026),
+    ("PVR IT Ack FY2324.pdf", 2024),
+    ("SCPPIPL ITR ACK FY2324 AY2425.pdf", 2024),
+    ("GCSR (Assessment year 23-24) Return.pdf", 2023),
+    ("014 Capacity Utilization FY24 FY25 FY26.xlsx", 2026),
+    ("BS FY 2024-25.pdf", 2025), ("ITR AY 2024-25.pdf", 2024), ("Stock Mar-25.pdf", 2025),
+    ("Debt Profile 31.03.2026.xlsx", 2026), ("Report 2025.pdf", None),
+    ("X_20261010034847.163_X.jpeg", None),                       # a time stamp is not a date
+    # the period, not the day the statement was downloaded
+    ("HDFC Current Acct_Statement_XXXXXXXX2446_03062026 Oct 25 to March 26 .pdf", 2026),
+    ("Current Ac no 56  Oct25 to 1st Apr26.pdf", 2026),          # to 1 April: it ends with March
+    ("Stock_Statements-Inframat_Alloys__Aug-26_to_Jan-26_.xlsx", 2027),
+    ("UBOI 03.04.25 to 11.06.2026  779001010050056.xlsx", 2027),
+    ("Sanction Letter - 03 Aug 2026.pdf", 2027),
+])
+def test_the_year_a_name_says(name, want):
+    assert folders.fy_from_name(name) == want
+
+
+def test_a_name_that_states_its_date_comes_before_what_the_page_said():
+    """A GSTR-3B for March is filed in April; a deposit advice prints its maturity date."""
+    gst = _d("fin", "gstr~x_1", "GSTR3B_36AAOCS6150Q1ZJ_032025.pdf", {"fy_read": 2026})
+    assert folders.place(gst, DEALS)["path"][2] == "FY25"
+    assert folders.place(gst, DEALS)["fy_from"] == "name"
+    # a person's choice and a period on record still come first
+    chosen = _d("fin", "gstr~x_1", "GSTR3B_x_032025.pdf", {"fy": "FY24"})
+    assert folders.place(chosen, DEALS)["path"][2] == "FY24"
+    # no date in the name: a year that has not begun was a maturity date — the year it came
+    fd = _d("bank", "x_1", "Fixed deposit advice.pdf", {"fy_read": 2028})
+    assert folders.place(fd, DEALS)["path"][2] == "FY27" and folders.place(fd, DEALS)["fy_from"] == "received"
+    # a tax paper's bare "2023-24" is the assessment year in one office and the financial year
+    # in the next: the page decides, the name only when nothing else says
+    itr = _d("fin", "itr~x_1", "ITR_-_IAPL_-_2023-24.pdf", {"fy_read": 2024})
+    assert folders.place(itr, DEALS)["fy_from"] == "page"
+    assert folders.place(itr, DEALS)["path"][2] == "FY24"
+    assert folders.place(_d("fin", "itr~x_1", "ITR_-_IAPL_-_2023-24.pdf"), DEALS)["path"][2] == "FY23"
+    # … but a projection is about years to come
+    cma = _d("fin", "cma~x_1", "CMA projections.xlsx", {"fy_read": 2029})
+    assert folders.place(cma, DEALS)["path"][2] == "FY29"
+
+
+def test_an_itr_acknowledgement_is_for_the_year_before_it_was_filed():
+    page = ("Acknowledgement Number:799550250290723 Date of filing : 29-Jul-2023 INDIAN INCOME TAX RETURN "
+            "ACKNOWLEDGEMENT Assessment [Where the data of the Return of Income in Form ITR-1(SAHAJ), ITR-2 "
+            "Year filed and verified] 2023-24 PAN ABCDE1234F Name Gadi Chandra Sekhar Reddy")
+    assert folders.read_fy(page) == 2023
+
+
+@pytest.mark.parametrize("section,name,want", [
+    ("work", "Inframat Credit rating Sep -25.pdf", "in_other"),
+    ("cam", "inframat rating.pdf", "in_other"),
+    ("proj", "Care Rating_SRC_Ecotex_(India)_Private_Limited.pdf", "in_other"),
+    ("proj", "5.D&B Report_March 2025.pdf", "in_other"),
+    ("work", "Risk rating model.xlsx", "lend_work"),              # ours, not a rating agency's
+    ("bank", "HDFC Bank Stmt 01Apr26 to 19Aug2026.pdf", "op_bank"),
+    ("bank", "TL 12 cr Stmt for fy26 for BC SCPPIPL CSB BAnk.pdf", "debt_profile"),
+    ("bank", "ICICI Balance Confirmation Mar26.pdf", "debt_profile"),
+    ("bank", "EEFC USD ICICI Apr25 to Mar26.pdf", "op_bank"),
+])
+def test_names_seen_on_staging_go_to_their_folder(section, name, want):
+    assert folders.leaf_of(section, "x_1", name)[1] == want
+
+
+def test_a_company_evam_only_syndicates_for_has_no_lending_folder():
+    """The older folders assumed Evam was the lender. With no lending line, a sanction letter
+    is the company's own, a repayment schedule its debt profile, a working the syndication's."""
+    only_syn = {"Lending": [], "Syndication": [{"id": "S1", "started": datetime(2026, 9, 3)}],
+                "AssetMonetisation": []}
+
+    def leaf(section, slot, name, deals, **kw):
+        return folders.place(_d(section, slot, name, **kw), deals)["leaf"]
+
+    assert leaf("sanc_disb", "x_1", "IAPL HDFC SL.pdf", only_syn) == "debt_sanction"
+    assert leaf("sanc_disb", "x_1", "Sanction Letter - 03 Aug 2026.pdf", only_syn) == "debt_sanction"
+    assert leaf("monitor", "x_1", "99745522_Repayment_Schedule_DT_07.04.2026.pdf", only_syn) == "debt_profile"
+    assert leaf("monitor", "x_1", "454823561_RTR_Old_term_loan.pdf", only_syn) == "debt_profile"
+    assert leaf("work", "x_1", "KFS_Inframat.xlsm", only_syn) == "syn_work"
+    # nothing the name explains: it stays, under "Lending – not started"
+    assert leaf("sanc_disb", "x_1", "WCTL_Drawdown Letter_Inframat.doc", only_syn) == "lend_final"
+    # a company with a lending line is unchanged — and so is anything a person placed
+    assert leaf("sanc_disb", "x_1", "Sanction Letter - 03 Aug 2026.pdf", DEALS) == "lend_final"
+    assert leaf("work", "x_1", "KFS.xlsm", DEALS) == "lend_work"
+    assert leaf("sanc_disb", "fsanc", "Sanction Letter.pdf", only_syn) == "lend_final", "a person's upload"
+    moved = {"moved": {"by": "a"}}
+    assert leaf("sanc_disb", "x_1", "Sanction Letter.pdf", only_syn, meta=moved) == "lend_final"
+    # the reader's own row, and the new folder code the model answers with, are re-homed too
+    assert leaf("sanc_disb", "fsanc~x_1", "IAPL HDFC SL.pdf", only_syn) == "debt_sanction"
+    assert leaf("lend_final", "x_1", "Sanction Letter.pdf", only_syn) == "debt_sanction"
+    assert leaf("lend_monitor", "collect~x_1", "Repayment_Schedule.pdf", only_syn) == "debt_profile"
+    # no deals known (a caller that did not ask): as before
+    assert folders.place(_d("work", "x_1", "KFS.xlsm"))["leaf"] == "lend_work"
+
+
+def test_board_meeting_minutes_are_a_board_resolution():
+    page = ("SRICHAKRA POLYPLAST CERTIFIED TRUE COPY OF THE MINUTES OF THE 6th BOARD MEETING FOR FY "
+            "2026-2027 OF THE BOARD OF DIRECTORS OF THE COMPANY HELD ON WEDNESDAY 23RD SEPTEMBER 2026 "
+            "TO CONSIDER AND APPROVE THE AVAILMENT OF WORKING CAPITAL")
+    assert folders.page_place(page, ["Srichakra Polyplast (India) Pvt. Ltd."])[:1] == ("kyc_borrower",)
+
+
+@pytest.mark.asyncio
+async def test_a_persons_tax_paper_filed_with_the_companys_moves_to_that_person(client: AsyncClient):
+    """"M Srinivas FY2324 ITR Ack.pdf": the name says ITR, so the reader files it with the
+    company's financial statements. Its page is made out to a person."""
+    import json
+
+    eid = await _entity(client)
+
+    async def found(name, lines, ref, section):
+        r = await client.post(f"/v1/entities/{eid}/documents/ingest", headers=ADMIN,
+                              data={"kind": "email", "source_ref": ref, "account": "ravi@evamfinance.com",
+                                    "meta": json.dumps({}), "section": section, "row": "itr"},
+                              files={"file": (name, _text_pdf(lines), "application/pdf")})
+        assert r.status_code == 201, r.text
+        return r.json()["document"]
+
+    person = ["Acknowledgement Number:303982130310724 Date of filing : 31-Jul-2024",
+              "INDIAN INCOME TAX RETURN ACKNOWLEDGEMENT Assessment Year 2024-25",
+              "PAN ABCPM1234K", "Name SRINIVAS CHAKRAVARTHY MIKKILINENI",
+              "Address Flat 4, Jubilee Hills, Hyderabad", "Status Individual Form Number ITR-3",
+              "Father's Name MIKKILINENI RAO  Date of Birth 01/07/1967"]
+    d = await found("M Srinivas FY2324 ITR Ack.pdf", person, "w-1", "fin")
+    assert d["section"] == "kyc_promoter" and d["slot_key"].startswith("pitr~x_"), d
+    assert "a person's" in d["meta"]["placed_by"] and d["meta"]["whose_v"] == 1
+
+    company = ["Acknowledgement Number:303982130310725 Date of filing : 31-Oct-2024",
+               "INDIAN INCOME TAX RETURN ACKNOWLEDGEMENT Assessment Year 2024-25",
+               "PAN AAOCS6150Q", "Name ACME STEELS PRIVATE LIMITED",
+               "Address Plot 10, IDA Pashamylaram, Medak", "Status Pvt Company Form Number ITR-6"]
+    c = await found("ACME ITR ACK FY2324.pdf", company, "w-2", "fin")
+    assert c["section"] == "fin" and c["meta"]["whose_v"] == 1, "the company's own stays"

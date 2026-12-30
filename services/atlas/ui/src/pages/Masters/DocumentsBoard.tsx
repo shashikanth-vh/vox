@@ -45,7 +45,7 @@ function Line({ node, counts, onFolder, strong, says, size = 13.5 }: {
   const what = says ? node.leaf?.examples : undefined;
   return (
     <Box component="button" type="button" onClick={() => onFolder(node.key)}
-      aria-label={`${node.title}: ${c?.n ? `${c.n} file${c.n === 1 ? '' : 's'}` : 'empty'}`}
+      aria-label={`${node.title}: ${c?.n ? `${c.n} ${/^(in_vox|in_pulse|cipher_)/.test(node.leaf?.code || '') ? 'item' : 'file'}${c.n === 1 ? '' : 's'}` : 'empty'}`}
       sx={{ all: 'unset', boxSizing: 'border-box', width: '100%', display: 'flex', alignItems: what ? 'flex-start' : 'center', gap: 1,
         px: 0.75, py: what ? 0.9 : 0.45, borderRadius: 1, cursor: 'pointer',
         '&:hover, &:focus-visible': { bgcolor: '#F0F7F6' }, '&:focus-visible': { outline: `2px solid ${tokens.teal}`, outlineOffset: -2 } }}>

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert, Box, Breadcrumbs, Button, Chip, Drawer, FormControlLabel, IconButton, InputAdornment, Link,
-  MenuItem, Paper, Snackbar, Stack, Switch, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography,
+  MenuItem, Paper, Skeleton, Snackbar, Stack, Switch, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography,
   useMediaQuery, useTheme,
 } from '@mui/material';
 import GridViewIcon from '@mui/icons-material/GridView';
@@ -22,13 +22,14 @@ import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import { useQuery } from '@tanstack/react-query';
 import {
   documentsService, explorerService, needsReview,
-  type ExplorerCompany, type ExplorerFile, type Preview,
+  type ExplorerCompany, type ExplorerFile, type FolderRecord, type Preview,
 } from '../../services/documentsService';
 import { TOP, buildTree, countTree, keyOf, rowName, within, type FolderNode } from '../../services/folderTree';
 import DataRegisterDialog from '../Deals/DataRegisterDialog';
 import { PreviewPane } from '../../components/documents/FileView';
 import { DownloadSizeDialog } from '../../components/documents/DownloadSize';
 import { BoardView } from './DocumentsBoard';
+import { CompanyGlance } from './DocumentsGlance';
 import { tokens } from '../../theme';
 
 /**
@@ -99,8 +100,9 @@ function sourceOf(f: ExplorerFile): string {
 type SortKey = 'date' | 'name' | 'size';
 
 /** One list of files: the folder's, or the search's (with the company shown). */
-function FileTable({ files, withCompany, onOpen, onDownload }: {
-  files: ExplorerFile[]; withCompany?: boolean; onOpen: (f: ExplorerFile) => void; onDownload: (f: ExplorerFile) => void;
+function FileTable({ files, withCompany, withFolder, onOpen, onDownload }: {
+  files: ExplorerFile[]; withCompany?: boolean; withFolder?: boolean;
+  onOpen: (f: ExplorerFile) => void; onDownload: (f: ExplorerFile) => void;
 }) {
   const [sort, setSort] = useState<SortKey>('date');
   const sorted = useMemo(() => [...files].sort((a, b) =>
@@ -120,7 +122,7 @@ function FileTable({ files, withCompany, onOpen, onDownload }: {
     <Paper variant="outlined" sx={{ borderRadius: 2, overflow: 'hidden' }}>
       <Box sx={{ display: { xs: 'none', md: 'grid' }, gridTemplateColumns: cols, gap: 1.5, px: 1.5, py: 1, bgcolor: tokens.paper, alignItems: 'center' }}>
         {head('Name', 'name')}
-        {withCompany ? head('Company') : head('Checklist row')}
+        {withCompany ? head('Company') : withFolder ? head('Folder') : head('Checklist row')}
         {withCompany ? head('Folder') : head('Period')}
         {head('Source')}
         {head('Status')}
@@ -143,7 +145,9 @@ function FileTable({ files, withCompany, onOpen, onDownload }: {
             </Box>
           </Stack>
           <Typography noWrap sx={{ fontSize: 12.5, display: { xs: 'none', md: 'block' } }}>
-            {withCompany ? <><b>{f.company}</b> <span style={{ color: tokens.muted }}>{f.companyCode}</span></> : rowTitle(f) || <span style={{ color: tokens.muted }}>In the folder</span>}
+            {withCompany ? <><b>{f.company}</b> <span style={{ color: tokens.muted }}>{f.companyCode}</span></>
+              : withFolder ? <span title={whereOf(f)}>{whereOf(f)}</span>
+                : rowTitle(f) || <span style={{ color: tokens.muted }}>In the folder</span>}
           </Typography>
           <Typography noWrap sx={{ fontSize: 12.5, display: { xs: 'none', md: 'block' } }}>
             {withCompany ? <span title={whereOf(f)}>{whereOf(f)}</span> : periodText(f.entry.period) || <span style={{ color: tokens.muted }}>—</span>}
@@ -192,11 +196,27 @@ function PreviewBody({ file, pv, err, loading, onDownload, minHeight = 480 }: {
 }
 
 /** The preview pane: the file in place where the browser can show it, its details beside. */
-function PreviewDrawer({ file, onClose, onDownload, onOpenRegister, onChanged, onSmaller }: {
+function PreviewDrawer({ file, onClose, onDownload, onOpenRegister, onChanged, onSmaller, at, of, onStep }: {
   file: ExplorerFile | null; onClose: () => void; onDownload: (f: ExplorerFile) => void; onOpenRegister: (f: ExplorerFile) => void;
   onChanged: () => void; onSmaller: (f: ExplorerFile) => void;
+  /** Where the file is in the list it was opened from (0-based), how long that list is,
+   *  and a step to the one before or after — also on the ← and → keys. */
+  at?: number; of?: number; onStep?: (by: number) => void;
 }) {
   const { pv, err, loading } = usePreview(file);
+  const canStep = !!onStep && (of || 0) > 1 && at !== undefined && at >= 0;
+  useEffect(() => {
+    if (!file || !canStep) return undefined;
+    const onKey = (ev: KeyboardEvent) => {
+      const t = ev.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+      if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
+      if (ev.key === 'ArrowLeft' && at! > 0) { ev.preventDefault(); onStep!(-1); }
+      if (ev.key === 'ArrowRight' && at! < of! - 1) { ev.preventDefault(); onStep!(1); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [file, canStep, at, of, onStep]);
   const [nameBusy, setNameBusy] = useState(false);
   const [nameErr, setNameErr] = useState<string | null>(null);
   const restoreName = async () => {
@@ -222,6 +242,19 @@ function PreviewDrawer({ file, onClose, onDownload, onOpenRegister, onChanged, o
                 {[file.company, whereOf(file), rowTitle(file)].filter(Boolean).join(' › ')}
               </Typography>
             </Box>
+            {canStep && (
+              <Stack direction="row" alignItems="center" sx={{ flexShrink: 0 }}>
+                <Tooltip title="Previous file (←)"><span>
+                  <IconButton size="small" aria-label="Previous file" disabled={at! <= 0} onClick={() => onStep!(-1)}><KeyboardArrowLeftIcon /></IconButton>
+                </span></Tooltip>
+                <Typography aria-live="polite" sx={{ fontSize: 12, color: tokens.muted, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+                  {at! + 1} of {of}
+                </Typography>
+                <Tooltip title="Next file (→)"><span>
+                  <IconButton size="small" aria-label="Next file" disabled={at! >= of! - 1} onClick={() => onStep!(1)}><KeyboardArrowRightIcon /></IconButton>
+                </span></Tooltip>
+              </Stack>
+            )}
             <Button size="small" variant="contained" startIcon={<DownloadIcon />} onClick={() => onDownload(file)}>Download</Button>
             <Tooltip describeChild title="A smaller copy, to send where files must be under a size">
               <Button size="small" onClick={() => onSmaller(file)}>Smaller…</Button>
@@ -585,6 +618,15 @@ export default function DocumentsExplorer() {
     enabled: !!company, staleTime: 60_000,
   });
   const fileList = files.data?.items;
+  // What PRISM itself holds for the company — filed VOX conversations, PULSE findings, IRG
+  // versions. They are entries, not files, so the folders showed "empty" here while the
+  // Data Register on a deal listed them (release 424).
+  const recs = useQuery({
+    queryKey: ['explorer', 'records', company?.entity_id],
+    queryFn: () => documentsService.records(company!.entity_id),
+    enabled: !!company, staleTime: 60_000,
+  });
+  const recordsOf = (n?: FolderNode): FolderRecord[] => (n?.leaf && !n.person ? (recs.data || {})[n.leaf.code] || [] : []);
   const searching = debouncedQ.length >= 2 || needsOnly;
   const search = useQuery({
     queryKey: ['explorer', 'search', debouncedQ, needsOnly],
@@ -610,8 +652,9 @@ export default function DocumentsExplorer() {
   const perFolder = useMemo(() => {
     const at: Record<string, ExplorerFile[]> = {};
     (fileList || []).forEach((f) => { (at[f.at] = at[f.at] || []).push(f); });
-    return countTree(tree, (k) => at[k] || [], (f) => needsReview(f.entry));
-  }, [tree, fileList]);
+    return countTree(tree, (k) => at[k] || [], (f) => needsReview(f.entry),
+      (n) => (n.leaf && !n.person ? ((recs.data || {})[n.leaf.code] || []).length : 0));
+  }, [tree, fileList, recs.data]);
   const node: FolderNode | undefined = folder ? tree.nodes[folder] : undefined;
   const tiles = useMemo(() => (node ? node.children : tree.roots).map((n) => ({ k: n.key, t: n.title })), [node, tree.roots]);
   const matches = (f: ExplorerFile) => {
@@ -625,7 +668,43 @@ export default function DocumentsExplorer() {
   /** The files directly in the open folder (its own folders are tiles beside them). */
   const ownFiles = useMemo(() => folderFiles.filter((f) => f.at === folder), [folderFiles, folder]);
 
-  const pickCompany = (c: ExplorerCompany) => { setCompany(c); setFolder(null); setInFolderQ(''); setQ(''); setNeedsOnly(false); };
+  // Find in this company (release 424): type a few letters of a name, a folder, a checklist
+  // row or a month, and the company's files that match are listed — "/" puts the cursor
+  // there, Enter opens the first, Esc clears. And "to review" from the glance band.
+  const [find, setFind] = useState('');
+  const [waitingOnly, setWaitingOnly] = useState(false);
+  const findRef = useRef<HTMLInputElement | null>(null);
+  const finding = find.trim().length >= 2;
+  const showFound = !folder && (finding || waitingOnly);
+  const found = useMemo(() => {
+    if (!showFound) return [] as ExplorerFile[];
+    const words = find.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return (fileList || []).filter((f) => (!waitingOnly || needsReview(f.entry)) && (!finding || words.every((w) =>
+      `${f.entry.name} ${whereOf(f)} ${rowTitle(f) || ''} ${periodText(f.entry.period) || ''} ${f.entry.cameAs || ''}`.toLowerCase().includes(w))))
+      .sort(newestFirst);
+  }, [showFound, fileList, find, finding, waitingOnly]);
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      const t = ev.target as HTMLElement | null;
+      if (ev.key !== '/' || ev.altKey || ev.ctrlKey || ev.metaKey) return;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+      if (findRef.current) { ev.preventDefault(); findRef.current.focus(); findRef.current.select(); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+  // the files beside the one that is open: what ← and → step through
+  const beside = useMemo(() => {
+    if (!open) return [] as ExplorerFile[];
+    if (showFound && found.some((f) => f.id === open.id)) return found;
+    const same = (fileList || []).filter((f) => f.at === open.at).sort(newestFirst);
+    return same.some((f) => f.id === open.id) ? same : [open];
+  }, [open, showFound, found, fileList]);
+  const openAt = open ? beside.findIndex((f) => f.id === open.id) : -1;
+
+  const pickCompany = (c: ExplorerCompany) => {
+    setCompany(c); setFolder(null); setInFolderQ(''); setQ(''); setNeedsOnly(false); setFind(''); setWaitingOnly(false);
+  };
   const download = async (f: ExplorerFile) => {
     const r = await documentsService.download(f.entry);
     if (!r.ok) setToast({ sev: 'error', msg: r.error || 'The download failed.' });
@@ -771,7 +850,62 @@ export default function DocumentsExplorer() {
               </Stack>
             </Stack>
             {files.error && <Alert severity="error" sx={{ fontSize: 12.5, mb: 1 }}>{String((files.error as Error).message)}</Alert>}
-            {files.isLoading && <Typography sx={{ fontSize: 13, color: tokens.muted }}>Opening the company's folders…</Typography>}
+            {files.isLoading && (
+              <Box role="status" aria-label="Opening the company's folders">
+                <Skeleton variant="rounded" height={132} sx={{ mb: 1.75 }} />
+                <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1.6fr 1fr 1fr' }, gap: 2 }}>
+                  <Skeleton variant="rounded" height={420} /><Skeleton variant="rounded" height={320} /><Skeleton variant="rounded" height={260} />
+                </Box>
+              </Box>
+            )}
+
+            {!folder && fileList && fileList.length > 0 && (
+              <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} alignItems={{ sm: 'center' }} sx={{ mb: 1.25 }}>
+                <TextField size="small" value={find} onChange={(e) => setFind(e.target.value)} inputRef={findRef}
+                  placeholder={`Find in ${company.name} — a name, a folder, a month`}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') { setFind(''); setWaitingOnly(false); }
+                    if (e.key === 'Enter' && found.length) setOpen(found[0]);
+                  }}
+                  sx={{ flex: 1, maxWidth: { sm: 520 }, bgcolor: tokens.card }}
+                  inputProps={{ 'aria-label': `Find in ${company.name}'s files`, 'aria-keyshortcuts': '/' }}
+                  InputProps={{
+                    startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment>,
+                    endAdornment: (
+                      <InputAdornment position="end">
+                        {find ? <IconButton size="small" aria-label="Clear" onClick={() => { setFind(''); findRef.current?.focus(); }}><CloseIcon fontSize="small" /></IconButton>
+                          : <Box component="kbd" aria-hidden sx={{ display: { xs: 'none', md: 'inline-block' }, fontSize: 11, color: tokens.muted, border: `1px solid ${tokens.line}`, borderRadius: '4px', px: 0.6, fontFamily: 'inherit' }}>/</Box>}
+                      </InputAdornment>
+                    ) }} />
+                {waitingOnly && (
+                  <Chip size="small" color="warning" variant="outlined" label="Waiting for review" onDelete={() => setWaitingOnly(false)} />
+                )}
+              </Stack>
+            )}
+            {showFound && fileList && (
+              <Box>
+                <Typography role="status" sx={{ fontSize: 13, color: tokens.muted, mb: 1 }}>
+                  {found.length === 0 ? 'No file matches.' : `${found.length} file${found.length === 1 ? '' : 's'}`}
+                  {found.length > 0 && finding ? ` for “${find.trim()}”` : ''}{found.length > 0 && waitingOnly ? ' waiting for review' : ''}
+                  {found.length > 0 && ' · Enter opens the first, ← → step through them'}
+                </Typography>
+                {found.length === 0 ? (
+                  <Paper variant="outlined" sx={{ p: 3, borderRadius: 2, textAlign: 'center' }}>
+                    <Typography sx={{ fontSize: 13.5 }}>
+                      {waitingOnly && !finding ? 'Nothing here waits for a review.' : `Nothing in ${company.name}'s files matches “${find.trim()}”.`}
+                    </Typography>
+                    <Typography sx={{ fontSize: 12.5, color: tokens.muted, mt: 0.5 }}>
+                      Try fewer letters, or search every company's files in the box at the top.
+                    </Typography>
+                    <Button size="small" sx={{ mt: 1 }} onClick={() => { setFind(''); setWaitingOnly(false); }}>Back to the folders</Button>
+                  </Paper>
+                ) : <FileTable files={found} withFolder onOpen={setOpen} onDownload={(f) => void download(f)} />}
+              </Box>
+            )}
+            {!folder && !showFound && fileList && fileList.length > 0 && (
+              <CompanyGlance files={fileList} products={files.data?.products || []} onOpen={setOpen}
+                onFolder={(k) => { setFolder(k); setInFolderQ(''); }} onReview={() => setWaitingOnly(true)} />
+            )}
 
             {!folder && fileList && fileList.length === 0 && (
               <Alert severity="info" sx={{ fontSize: 12.5, mb: 1.25 }}>
@@ -779,18 +913,18 @@ export default function DocumentsExplorer() {
                 or Drive folder its documents come from.
               </Alert>
             )}
-            {shown === 'columns' && fileList && fileList.length > 0 && (
+            {!showFound && shown === 'columns' && fileList && fileList.length > 0 && (
               <ColumnsView roots={tree.roots} counts={perFolder} files={fileList} folder={folder}
                 onFolder={(k) => { setFolder(k); setInFolderQ(''); }} onOpen={setOpen} onDownload={(f) => void download(f)} />
             )}
-            {shown === 'list' && fileList && fileList.length > 0 && (
+            {!showFound && shown === 'list' && fileList && fileList.length > 0 && (
               <TreeView key={folder || ''} roots={node ? [node] : tree.roots} counts={perFolder} files={fileList} onOpen={setOpen} onDownload={(f) => void download(f)} />
             )}
-            {shown === 'gallery' && fileList && fileList.length > 0 && (
+            {!showFound && shown === 'gallery' && fileList && fileList.length > 0 && (
               <GalleryView files={folder ? [...folderFiles].sort(newestFirst) : [...fileList].sort(newestFirst)}
                 onOpen={setOpen} onDownload={(f) => void download(f)} />
             )}
-            {shown === 'board' && !folder && fileList && (
+            {!showFound && shown === 'board' && !folder && fileList && (
               <>
                 <BoardView tree={tree} counts={perFolder} onFolder={(k) => { setFolder(k); setInFolderQ(''); }} />
                 {(fileList.length > 0) && (
@@ -802,7 +936,7 @@ export default function DocumentsExplorer() {
                 )}
               </>
             )}
-            {shown === 'icons' && !folder && fileList && (
+            {!showFound && shown === 'icons' && !folder && fileList && (
               <>
                 <IconsView tiles={tiles} counts={perFolder} onFolder={(k) => setFolder(k)} onOpen={setOpen} />
                 {(fileList.length > 0) && (
@@ -822,8 +956,31 @@ export default function DocumentsExplorer() {
                   <TextField size="small" placeholder={`Filter ${ownFiles.length} file(s) in this folder`} value={inFolderQ}
                     onChange={(e) => setInFolderQ(e.target.value)} sx={{ mb: 1, minWidth: { sm: 340 } }} inputProps={{ 'aria-label': 'Filter files in this folder' }} />
                 )}
+                {recordsOf(node).length > 0 && (
+                  <Box sx={{ mb: 2, border: `1px solid ${tokens.line}`, borderRadius: 1.5, overflow: 'hidden' }}>
+                    <Box sx={{ bgcolor: tokens.paper, px: 1.5, py: 1, fontSize: 12, fontWeight: 700, color: tokens.muted }}>
+                      From PRISM · {recordsOf(node).length}{recordsOf(node).length >= 100 ? ' most recent' : ''}
+                    </Box>
+                    {recordsOf(node).map((r) => (
+                      <Box key={r.id} sx={{ display: 'flex', alignItems: 'center', gap: 1.4, px: 1.5, py: 0.9, borderTop: `1px solid ${tokens.line}` }}>
+                        <Box aria-hidden sx={{ width: 28, height: 28, borderRadius: 1, flexShrink: 0, display: 'flex', alignItems: 'center',
+                          justifyContent: 'center', bgcolor: '#E3F2EE', color: tokens.teal, fontSize: 9, fontWeight: 800 }}>PRISM</Box>
+                        <Box sx={{ flex: 1, minWidth: 0 }}>
+                          <Typography noWrap sx={{ fontSize: 14, color: tokens.ink }} title={r.title}>{r.title}</Typography>
+                          {r.note && <Typography noWrap sx={{ fontSize: 11.5, color: tokens.muted }}>{r.note}</Typography>}
+                        </Box>
+                        {r.url && <Button size="small" href={r.url} target="_blank" rel="noreferrer" sx={{ fontSize: 12, minWidth: 0 }}>Source</Button>}
+                        <Typography sx={{ fontSize: 12.5, color: tokens.muted, whiteSpace: 'nowrap' }}>{day(r.at)}</Typography>
+                      </Box>
+                    ))}
+                  </Box>
+                )}
                 {!tiles.length && !ownFiles.length
-                  ? <Typography sx={{ fontSize: 13, color: tokens.muted }}>{inFolderQ ? 'No file matches.' : 'Nothing in this folder yet.'}</Typography>
+                  ? (recordsOf(node).length > 0 && !inFolderQ ? null
+                    : <Typography sx={{ fontSize: 13, color: tokens.muted }}>{inFolderQ ? 'No file matches.'
+                      : node?.leaf?.code === 'in_vox' ? 'No conversation is filed for this company yet. A VOX recording shows here once it is submitted against the company.'
+                        : node?.leaf?.code === 'in_pulse' ? 'PULSE has filed nothing for this company yet.'
+                          : 'Nothing in this folder yet.'}</Typography>)
                   : <IconsView tiles={tiles} counts={perFolder} files={[...ownFiles].sort(newestFirst)} onFolder={(k) => { setFolder(k); setInFolderQ(''); }} onOpen={setOpen} />}
               </>
             )}
@@ -834,9 +991,10 @@ export default function DocumentsExplorer() {
       <DownloadSizeDialog open={!!sizeFor} busy={zipBusy} onClose={() => setSizeFor(null)} onDownload={(kb) => void downloadSized(kb)}
         title={sizeFor?.file ? 'Download a smaller copy' : node ? 'Download folder' : 'Download all'} allowAsIs={!sizeFor?.file}
         what={sizeFor?.file ? `${sizeFor.file.entry.name} — now ${size(sizeFor.file.entry.size)}`
-          : `${company?.name || ''}${node ? ` › ${node.path.slice(1).join(' › ') || node.title}` : ''}: ${(node ? perFolder[node.key]?.n : fileList?.length) || 0} files, as one zip`} />
+          : `${company?.name || ''}${node ? ` › ${node.path.slice(1).join(' › ') || node.title}` : ''}: ${(node ? (fileList || []).filter((f) => within(f.at, node.key)).length : fileList?.length) || 0} files, as one zip`} />
       <PreviewDrawer file={open} onClose={() => setOpen(null)} onDownload={(f) => void download(f)} onOpenRegister={openRegister}
         onSmaller={(f) => setSizeFor({ file: f })}
+        at={openAt} of={beside.length} onStep={(by) => { const next = beside[openAt + by]; if (next) setOpen(next); }}
         onChanged={() => { void files.refetch(); void search.refetch(); }} />
       {register && (
         <DataRegisterDialog code={register.code} entityId={register.entityId} open onClose={() => { setRegister(null); void files.refetch(); void comps.refetch(); }} />
