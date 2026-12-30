@@ -61,6 +61,48 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **Documents: a company's files past the first 200 were not shown (release 425).** Seen in a
+  recording of staging: the company list said 372 documents for Srichakra and the screen
+  showed 193; Inframat 290 against 174; a company with 216 showed exactly 200. The list of a
+  record's documents came as one page with no way to ask for the next, so the Documents
+  screen, the Data Register on a deal and the CAM's document picker all worked from the
+  newest 200 only — the zips, packed by the Register, had every file. The coverage strip said
+  "Bank statements: 1 month" for the same reason. The list now takes an `offset`, in a
+  settled order, and the screens read every page.
+- **The PULSE and VOX folders hold what their names say (release 425).** Seen in a recording
+  of staging: PULSE listed "E-mail: Sanction Letter from Northern Arc…" four times in a day
+  (51 such entries for one company, no news), and VOX listed "Conversation recorded by
+  prateek · post_meeting" six times.
+  - **PULSE** is the news about the company — good, bad and ugly, each marked — and what the
+    official records say (NCLT, SEBI, the rating agencies), with the publisher, why it was
+    graded so, and the link to the story. PULSE's gradings of the company's e-mail are no
+    longer listed there: they are on the timeline with the mail itself.
+  - **VOX** is the interactions logged through VOX, as they read on the timeline: what was
+    said, with whom, who logged it and the next step.
+- **Documents: one copy when everyone's mailbox and Drive are connected (release 425).**
+  Production will have every analyst's own mailbox read (the same mail reaches several, as To
+  or CC) and every analyst's Drive showing the same shared customer folders. What was checked,
+  and what changed:
+  - *Already so, now pinned by tests for this exact case.* A mail is known by its own
+    Message-ID, the same in every recipient's box: a CC'd copy files no second conversation
+    and no second attachment. A Drive file is known by its Drive id and version, whoever's
+    Drive shows it; a shared folder is matched to its company once and waits in one queue
+    entry. The same bytes from any other route (a forward, a renamed copy, a person's upload)
+    are linked to the document on file. Eight readers handing in one file at the same moment
+    file it once.
+  - **The folder no longer depends on who arrived first.** A file was filed by the first
+    source to reach it — often a colleague's mail, before the team's Drive — and the Drive
+    copy was only linked: the file stayed in "To be sorted" or where its name put it. Now a
+    file nobody could place takes the folder a later source gives, and a file a reader placed
+    gives way to the folder the team keeps it in on Drive. A person's upload, and a file a
+    person moved, accepted or rejected, never move.
+  - **The same statement downloaded twice is one document.** Two analysts download one bank
+    statement months apart: the only words that differ are "Statement Request/Download Date".
+    Stamps that say when a copy was downloaded, generated or printed are left out of the
+    content key (found on staging: both ICICI copies were kept, in two folders). Every file is
+    read once more for this (`FINGERPRINT_VERSION` 5), by the one paced background reader.
+  Still kept apart, by design: an edited version of a file (drafts of one agreement), the
+  same paper as a scan and as its original, and one file filed for two companies of a group.
 - **Documents: a company's file at a glance, find, and stepping through files (release 424).**
   Masters → Documents, with a company open:
   - **At a glance.** One band above the folders: how many files, how many wait for review or

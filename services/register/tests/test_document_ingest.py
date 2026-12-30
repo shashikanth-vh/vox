@@ -551,3 +551,94 @@ async def test_review_only_where_prism_is_unsure(client: AsyncClient, db_session
         await db_session.rollback()
     res = subprocess.run(["alembic", "upgrade", "head"], env={**os.environ}, capture_output=True, cwd=root)
     assert res.returncode == 0, res.stderr.decode()[-1500:]
+
+
+# --------------------------------------------------------------------------- release 425
+# Production: every analyst's own mailbox is read (the same mail reaches several of them, as
+# To or as CC) and every analyst's Drive shows the same shared customer folders.
+TEAM = {"path": "Customers/Ingest Co/Bank Statements", "team_folder": True, "folder_placed": True}
+
+
+async def test_everyones_mailbox_and_the_shared_drive_make_one_document_in_the_teams_folder(
+        client: AsyncClient):
+    eid = await _entity(client)
+    pdf = b"%PDF-1.4 a statement nobody's rules can read"
+    # the mail's own Message-ID keys the attachment: the same ref from every recipient's box
+    ref = "email:9f2c1d7a55b04e6a8c3d1b20:0a1b2c3d4e5f"
+
+    to = await _ingest(client, eid, pdf, "Scan_0031.pdf", kind="email", ref=ref,
+                       account="ravi@evamfinance.com")
+    assert to["outcome"] == "new" and to["document"]["section"] == "From email"
+    cc = await _ingest(client, eid, pdf, "Scan_0031.pdf", kind="email", ref=ref,
+                       account="divya@evamfinance.com")
+    assert cc["outcome"] == "seen", "the CC'd copy is the same mail: nothing is filed or linked again"
+    # forwarded inside the team (a new mail, the same attachment), then found in the shared
+    # Drive folder through one analyst's Drive — and again through another's
+    fwd = await _ingest(client, eid, pdf, "Scan_0031.pdf", kind="email",
+                        ref="email:aaaa1d7a55b04e6a8c3d1b20:0a1b2c3d4e5f", account="kannan@evamfinance.com")
+    d1 = await _ingest(client, eid, pdf, "HDFC Apr-Sep 2025.pdf", kind="drive", ref="drive:f77:v3",
+                       item="drive:f77", account="ravi@evamfinance.com", section="bank", row="bs12",
+                       meta=TEAM)
+    d2 = await _ingest(client, eid, pdf, "HDFC Apr-Sep 2025.pdf", kind="drive", ref="drive:f77:v3",
+                       item="drive:f77", account="divya@evamfinance.com", section="bank", row="bs12",
+                       meta=TEAM)
+    assert (fwd["outcome"], d1["outcome"], d2["outcome"]) == ("duplicate", "duplicate", "seen")
+
+    live = await _live(client, eid)
+    assert len(live) == 1, "five sightings, one document"
+    doc = live[0]
+    # it waited in "To be sorted"; the team's own folder says where it belongs
+    assert doc["section"] == "bank" and doc["slot_key"].startswith("bs12~x_")
+    assert doc["meta"]["review"] == "team-drive" and doc["meta"]["placed_by"] == "the team's Drive folder"
+    assert {s["kind"] for s in doc["meta"]["sources"]} == {"email", "drive"}
+
+
+async def test_the_teams_drive_folder_stands_over_a_place_worked_out_from_a_mailed_copy(
+        client: AsyncClient):
+    eid = await _entity(client)
+
+    async def mailed(body: bytes, name: str, n: int, section: str, **meta) -> dict:
+        got = await _ingest(client, eid, body, name, kind="email", ref=f"email:m{n}:a", section=section,
+                            meta={"placed": "name", "placed_by": "its name and folders", **meta})
+        return got["document"]
+
+    async def on_drive(body: bytes, name: str, n: int, section: str, row: str | None = None, **meta) -> dict:
+        got = await _ingest(client, eid, body, name, kind="drive", ref=f"drive:g{n}:v1", item=f"drive:g{n}",
+                            section=section, row=row, meta=meta)
+        assert got["outcome"] == "duplicate"
+        return got["document"]
+
+    # placed by its name from the mail; the team keeps it elsewhere
+    a = await mailed(b"%PDF-1.4 a", "Sanction terms.pdf", 1, "bank")
+    moved = await on_drive(b"%PDF-1.4 a", "Sanction terms.pdf", 1, "sanc_disb", "fsanc", **TEAM)
+    assert moved["section"] == "sanc_disb"
+    # loose in the company's Drive folder (no folder said where): only its name speaks, as the
+    # mail's did — the first stands
+    b = await mailed(b"%PDF-1.4 b", "Note.pdf", 2, "corr")
+    loose = {"path": "Customers/Ingest Co", "team_folder": True, "folder_placed": False}
+    assert (await on_drive(b"%PDF-1.4 b", "Note.pdf", 2, "deal", **loose))["section"] == "corr"
+    # a person accepted it where it is, or moved it: nothing a reader finds later moves it
+    c = await mailed(b"%PDF-1.4 c", "Profile.pdf", 3, "ops")
+    r = await client.post(f"/v1/documents/{c['id']}/move", headers=ADMIN, json={"folder": "biz_profile"})
+    assert r.status_code == 200, r.text
+    assert (await on_drive(b"%PDF-1.4 c", "Profile.pdf", 3, "kyc", **TEAM))["section"] == "biz_profile"
+    # and a file the team's Drive placed first is not moved by a copy that comes by mail
+    d = await _ingest(client, eid, b"%PDF-1.4 d", "MOA.pdf", kind="drive", ref="drive:g4:v1", item="drive:g4",
+                      section="kyc", row="moa", meta=TEAM)
+    late = await _ingest(client, eid, b"%PDF-1.4 d", "document (4).pdf", kind="email", ref="email:m4:a",
+                         section="fin", meta={"placed": "name"})
+    assert late["outcome"] == "duplicate" and late["document"]["section"] == "kyc"
+    assert len(await _live(client, eid)) == 4 and a["id"] != b["id"] != d["document"]["id"]
+
+
+async def test_two_readers_handing_in_the_same_file_at_the_same_moment_file_it_once(client: AsyncClient):
+    import asyncio
+
+    eid = await _entity(client)
+    pdf = b"%PDF-1.4 the same attachment, forwarded around"
+    got = await asyncio.gather(*[
+        _ingest(client, eid, pdf, "Term sheet.pdf", kind="email", ref=f"email:race{i}:a",
+                account=f"analyst{i}@evamfinance.com") for i in range(8)])
+    outcomes = sorted(g["outcome"] for g in got)
+    assert outcomes == ["duplicate"] * 7 + ["new"], outcomes
+    assert len({g["document"]["id"] for g in got}) == 1 and len(await _live(client, eid)) == 1

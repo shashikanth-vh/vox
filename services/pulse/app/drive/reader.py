@@ -34,7 +34,7 @@ from typing import Any
 from evam_register_client.errors import ConflictError as RegisterConflict
 
 from app.docs.archive import filed_as, ingest_file
-from app.docs.classify import keep_reason, section_for
+from app.docs.classify import folders_say, keep_reason, section_for
 from app.drive.google import EXPORTS, FOLDER, SCOPE, SHORTCUT, GoogleDrive, folder_id_from, version_of
 from app.google_workspace import Workspace, WorkspaceDeniedError, access_for
 from app.google_workspace import due as _due
@@ -745,8 +745,11 @@ class DriveReader:
                          # Own Book (lending) or Syndication (platform deal), from the folder
                          **({"book": b} if (b := mapping.get("book") or book_of(
                              [*(folder.get("_trail") or [])])) else {}),
-                         # the team's own customer folder: on file without review
-                         "team_folder": True}}, folders=hints)
+                         # the team's own customer folder: on file without review — and
+                         # when one of its folders says where the file belongs, that is the
+                         # team's filing: it stands over a place PRISM worked out from a
+                         # copy that came by mail first (release 425)
+                         "team_folder": True, "folder_placed": folders_say(hints)}}, folders=hints)
             outcomes = [str(a.get("outcome") or "new") for a in answers]
             for o in outcomes:
                 stats["documents"][o] = stats["documents"].get(o, 0) + 1

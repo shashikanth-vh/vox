@@ -325,8 +325,10 @@ async def documents_for_subject(
     *,
     scope: str = "auto",
     limit: int = 200,
+    offset: int = 0,
 ) -> list[Document]:
-    """The documents visible from a record — company-wide by default (see ``data_register``)."""
+    """The documents visible from a record — company-wide by default (see ``data_register``).
+    ``offset``: where to start (release 425) — a company holds more files than one page."""
     use_entity, entity_id, _ = await _resolve_scope(
         session, tenant_id, subject_type, subject_id, scope, verify_subject=True
     )
@@ -338,8 +340,9 @@ async def documents_for_subject(
                 Document.deleted_at.is_(None),
                 *_doc_scope_conditions(use_entity, entity_id, subject_type, subject_id),
             )
-            .order_by(Document.uploaded_at.desc().nullslast(), Document.created_at.desc())
-            .limit(limit)
+            # the id settles ties (a zip's files share a moment): pages never overlap or skip
+            .order_by(Document.uploaded_at.desc().nullslast(), Document.created_at.desc(), Document.id)
+            .offset(offset).limit(limit)
         )
     ).scalars().all()
     return list(rows)

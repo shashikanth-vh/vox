@@ -453,3 +453,45 @@ async def test_0038_puts_back_what_prism_folded_as_the_same_scan_or_an_older_ver
     assert docs[ids[("same scan", "PRISM")]]["meta"]["unfolded_by"] == "0038"
     assert docs[ids[("content", "PRISM")]]["status"] == "Superseded", "same content stays put away"
     assert docs[ids[("same scan", "ravi")]]["status"] == "Superseded", "a person's own choice stays"
+
+
+# --------------------------------------------------------------------------- release 425
+def test_the_day_a_copy_was_downloaded_is_not_part_of_what_it_says():
+    """Two analysts download the same bank statement months apart: only "Statement
+    Request/Download Date" differs (found on staging — both copies were kept)."""
+    from app.repositories import fingerprint as fp
+
+    body = ["ICICI BANK LIMITED", "Detailed Statement", "Name: ACME STEELS PRIVATE LIMITED",
+            "Transaction Period: 01/04/2025 to 31/03/2026", "01/04/2025 NEFT INWARD 1,25,000.00 CR",
+            "02/04/2025 RTGS OUTWARD 4,10,000.00 DR", "Closing balance 12,45,600.10"]
+    april = fp.analyse(_text_pdf(["Statement Request/Download Date: 15/04/2026", *body]), "a.pdf")
+    october = fp.analyse(_text_pdf(["Statement Request/Download Date: 23/10/2026", *body]), "b.pdf")
+    assert april["content_key"] and april["content_key"] == october["content_key"]
+    # a different period, or a different balance, is a different statement
+    other = fp.analyse(_text_pdf(["Statement Request/Download Date: 23/10/2026", *body[:-1],
+                                  "Closing balance 12,45,600.11"]), "c.pdf")
+    assert other["content_key"] != april["content_key"]
+    for stamp in ("Generated on 12-Apr-2026 10:42:11 AM IST", "Printed on: 2026-04-12 10:42",
+                  "Downloaded at 3 May 2026, 09:15", "Statement Request/Download Date: 15/04/2026"):
+        assert fp._stable(f"x {stamp} y").split() == ["x", "y"], stamp
+    for kept in ("Date: 12/04/2026 Dear Sir", "for the period 01/04/2025 to 31/03/2026",
+                 "Value Date 12/04/2026", "generation of power 12 MW in 2026", "print 3 pages 2025",
+                 "Date of sanction 04-May-2026"):
+        assert fp._stable(kept) == kept, kept
+
+
+@pytest.mark.asyncio
+async def test_the_same_statement_downloaded_twice_is_one_document(client: AsyncClient):
+    eid = await _entity(client)
+    body = ["HDFC BANK LTD", "STATEMENT OF ACCOUNT", "Account No 5020001234 for the period",
+            "From 01/04/2025 To 30/09/2025", "Name: ACME STEELS PRIVATE LIMITED, Plot 10, Pashamylaram",
+            "01/04/2025 NEFT INWARD FROM ORBIT TRADERS 1,25,000.00 CR",
+            "02/04/2025 RTGS OUTWARD TO VISHAL METALS 4,10,000.00 DR",
+            "05/04/2025 CASH DEPOSIT SELF 50,000.00 CR", "Closing balance 9,10,000.00"]
+    april = _text_pdf(["Generated on 05/10/2025 11:02", *body])
+    november = _text_pdf(["Generated on 19/11/2025 16:40", *body])
+    one = await _ingest(client, eid, april, "HDFC Apr-Sep.pdf", kind="email", ref="s-1", section="bank")
+    two = await _ingest(client, eid, november, "HDFC statement H1.pdf", kind="drive", ref="s-2",
+                        section="bank")
+    assert (one["outcome"], two["outcome"]) == ("new", "duplicate")
+    assert two["document"]["id"] == one["document"]["id"]

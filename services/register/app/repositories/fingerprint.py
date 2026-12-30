@@ -29,7 +29,8 @@ import re
 import zipfile
 from typing import Any
 
-FINGERPRINT_VERSION = 4               # 2: + sketch, saved date; 3: 16 pages; 4: rendered pages + OCR numbers
+# 2: + sketch, saved date; 3: 16 pages; 4: rendered pages + OCR numbers; 5: download stamps left out
+FINGERPRINT_VERSION = 5
 MAX_BYTES = 80 * 1024 * 1024          # bigger files are left alone (no key, no print)
 MIN_TEXT = 30                         # characters of text a key needs (letters/digits)
 MIN_PDF_TEXT = 200                    # a PDF with less text than this is treated as a scan
@@ -200,7 +201,32 @@ def _enough(text: str, least: int = MIN_TEXT) -> bool:
     return sum(ch.isalnum() for ch in text) >= least
 
 
+# The day a copy was MADE is not part of what a paper says. A bank statement downloaded by
+# one analyst in April and by another in October is the same statement; the only words that
+# differ are "Statement Request/Download Date: 15/04/2026". Those stamps — a word that says
+# the copy was downloaded, generated or printed, then a date and perhaps a time — are left
+# out of the content key (release 425; found on staging, where both copies were kept).
+# A date that stands for anything else ("Date: 12/04/2026" on a letter, a period, a value
+# date) is content and stays.
+_MON = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*"
+_DATE = (r"(?:\d{1,2}\s?[/.\-]\s?\d{1,2}\s?[/.\-]\s?\d{2,4}|\d{4}-\d{2}-\d{2}|"
+         r"\d{1,2}[\s\-]?" + _MON + r"[\s\-,]*\d{2,4}|" + _MON + r"\s\d{1,2},?\s\d{4})")
+_STAMP_RX = re.compile(
+    r"(?:\b(?:statement\s+)?request\s?/\s?download|\bdownload(?:ed)?|\bgenerat(?:ed|ion)|\bprint(?:ed)?|"
+    r"\bextract(?:ed|ion)?|\bexport(?:ed)?)"
+    r"\s*(?:date\s*(?:&|and)\s*time|date|time|on|at)?\s*[:\-]?\s*" + _DATE +
+    r"(?:[\s,T]*(?:at\s*)?\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AaPp]\.?[Mm]\.?)?(?:\s*(?:IST|GMT|UTC))?)?", re.I)
+
+
+def _stable(body: str) -> str:
+    """``body`` without the stamps that say when this copy was made."""
+    return _STAMP_RX.sub(" ", " ".join(body.split(" "))) if body else body
+
+
 def _key(fam: str, body: str) -> str:
+    # spaces and line breaks around a stamp differ between two copies too: the key is of the
+    # words, whatever white space sat between them
+    body = _norm(_stable(_norm(body))) if _STAMP_RX.search(_norm(body)) else body
     return f"{fam}:{hashlib.sha256(body.encode('utf-8', 'ignore')).hexdigest()[:40]}"
 
 

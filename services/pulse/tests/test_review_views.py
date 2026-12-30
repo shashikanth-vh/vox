@@ -141,6 +141,12 @@ async def test_the_teams_drive_filings_are_marked_on_file_without_review(tmp_pat
     await dr.connect("EVAM", drive.owner, "c", "https://drive.google.com/drive/folders/ROOT1234567")
     await dr.run_drive("EVAM", drive.owner)
     assert ingest.calls and all(c["meta"]["team_folder"] is True for c in ingest.calls)
+    # release 425: whether one of the team's FOLDERS said where the file belongs (it then
+    # stands over a place PRISM worked out from a copy that came by mail first)
+    from app.docs.classify import folders_say
+    for c in ingest.calls:
+        under = [s for s in str(c["meta"]["path"]).split("/")[2:] if s]
+        assert c["meta"]["folder_placed"] is folders_say(under), c["meta"]["path"]
     # a second person whose Drive holds the same shared folder: nothing new is filed
     dr2 = driver.DriveReader(store, DriveGoogle("divya@evamfinance.com", {}), drive, reg.firms_fn, ingest,
                              driver.DriveConfig(), ["EVAM"])

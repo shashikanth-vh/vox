@@ -695,6 +695,26 @@ the Data Register shows **E-mail** / **Drive** tags on each file with every plac
 seen on hover. A person uploading a file the company already holds is told where it is
 ("already on file as … in Financials") instead of creating a second copy.
 
+### Everyone connected at once (release 425)
+
+With every analyst's mailbox and Drive connected, one paper is seen many times: in each
+recipient's mailbox (To and CC), in forwards, and in the shared Drive folder through each
+person's Drive. It is filed once:
+
+| Seen again as | Known by | Answer |
+|---|---|---|
+| the same mail in another mailbox | the mail's Message-ID + the attachment's position | `seen`: nothing new |
+| the same Drive file through another person's Drive | Drive id + version | `seen` (not even downloaded again) |
+| a forward, a renamed copy, a person's upload | the bytes | `duplicate`: linked as a source |
+| saved again, exported again, downloaded on another day | the content (download stamps left out) | `duplicate` |
+| an edited Drive file | Drive id, new version | `version`: replaces the old one |
+
+The folder is not the first arrival's for good (`ingest.later_folder`): an unsorted file takes
+the folder a later source gives, and a reader's own placing gives way to the folder the team
+keeps the file in on Drive (`meta.team_folder` and `meta.folder_placed`). Order of connecting
+therefore does not matter; connecting Drive first only means fewer files wait in "To be
+sorted" in the meantime.
+
 ### By content, not only bytes (release 401)
 
 The same document very often arrives with different bytes: downloaded again as

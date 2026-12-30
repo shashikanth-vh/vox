@@ -969,6 +969,13 @@ export default function DocumentsExplorer() {
                           <Typography noWrap sx={{ fontSize: 14, color: tokens.ink }} title={r.title}>{r.title}</Typography>
                           {r.note && <Typography noWrap sx={{ fontSize: 11.5, color: tokens.muted }}>{r.note}</Typography>}
                         </Box>
+{r.tone && (
+                          <Box component="span" sx={{ flexShrink: 0, fontSize: 10.5, fontWeight: 800, letterSpacing: 0.4, textTransform: 'uppercase',
+                            px: 0.75, py: '1px', borderRadius: '4px', color: '#fff',
+                            bgcolor: r.tone === 'ugly' ? tokens.bad : r.tone === 'bad' ? '#9A6700' : r.tone === 'good' ? tokens.ok : tokens.lend }}>
+                            {r.tone}
+                          </Box>
+                        )}
                         {r.url && <Button size="small" href={r.url} target="_blank" rel="noreferrer" sx={{ fontSize: 12, minWidth: 0 }}>Source</Button>}
                         <Typography sx={{ fontSize: 12.5, color: tokens.muted, whiteSpace: 'nowrap' }}>{day(r.at)}</Typography>
                       </Box>
@@ -978,8 +985,8 @@ export default function DocumentsExplorer() {
                 {!tiles.length && !ownFiles.length
                   ? (recordsOf(node).length > 0 && !inFolderQ ? null
                     : <Typography sx={{ fontSize: 13, color: tokens.muted }}>{inFolderQ ? 'No file matches.'
-                      : node?.leaf?.code === 'in_vox' ? 'No conversation is filed for this company yet. A VOX recording shows here once it is submitted against the company.'
-                        : node?.leaf?.code === 'in_pulse' ? 'PULSE has filed nothing for this company yet.'
+                      : node?.leaf?.code === 'in_vox' ? 'No interaction has been logged from VOX for this company yet. A recording shows here once it is submitted against the company.'
+                        : node?.leaf?.code === 'in_pulse' ? 'PULSE has filed no news on this company yet — good, bad or ugly.'
                           : 'Nothing in this folder yet.'}</Typography>)
                   : <IconsView tiles={tiles} counts={perFolder} files={[...ownFiles].sort(newestFirst)} onFolder={(k) => { setFolder(k); setInFolderQ(''); }} onOpen={setOpen} />}
               </>

@@ -77,32 +77,45 @@ async def folder_records(entity_id: uuid.UUID, ctx: RequestContext = Depends(get
     conversations, PULSE alerts and IRG versions (a CAM draft is a file already; the Chitti
     folder is empty until Chitti saves answers). Titles and dates only — each is opened on
     its own screen, with that screen's own access rules."""
+    from app.models.interactions import Interaction
     from app.models.irg import IrgVersion
     from app.models.prism import ExternalIntelligence
-    from app.models.vox import VoxConversation
 
     await _ensure_company_read(ctx, entity_id)
     out: dict[str, list[dict[str, Any]]] = {"in_vox": [], "in_pulse": [], "cipher_irg": []}
-    talks = (await ctx.session.execute(select(VoxConversation).where(
-        VoxConversation.tenant_id == ctx.tenant_id, VoxConversation.entity_id == entity_id,
-        VoxConversation.deleted_at.is_(None), VoxConversation.erased_at.is_(None),
-        VoxConversation.status == "submitted")
-        .order_by(VoxConversation.meeting_date.desc().nullslast(), VoxConversation.created_at.desc())
-        .limit(RECORDS_KEPT))).scalars().all()
+    # VOX: the interactions logged through it (release 425) — what was said and agreed, as it
+    # stands on the company's timeline, not a bare "conversation recorded by …".
+    talks = (await ctx.session.execute(select(Interaction).where(
+        Interaction.tenant_id == ctx.tenant_id, Interaction.entity_id == entity_id,
+        Interaction.deleted_at.is_(None), Interaction.source == "VOX")
+        .order_by(Interaction.occurred_at.desc()).limit(RECORDS_KEPT))).scalars().all()
     for t in talks:
-        who = t.recorder_name or t.recorder_email
-        out["in_vox"].append({"id": str(t.id), "title": f"Conversation recorded by {who}",
-                              "at": (t.meeting_date or t.created_at).isoformat(),
-                              "note": "meeting" if t.recording_mode == "meeting" else t.recording_mode})
+        said = " ".join((t.summary or "").split()) or f"{t.interaction_type} logged from VOX"
+        note = " · ".join(x for x in (
+            t.interaction_type, f"with {t.contact_name}" if t.contact_name else "",
+            f"logged by {t.performed_by}" if t.performed_by else "",
+            f"next: {' '.join(t.next_action.split())[:120]}" if t.next_action else "") if x)
+        out["in_vox"].append({"id": str(t.id), "title": said, "at": t.occurred_at.isoformat(), "note": note})
+    # PULSE: the news about the company — good, bad and ugly — and what the official records
+    # say (release 425). The gradings PULSE makes of the company's e-mail are not news: they
+    # are on the timeline with the mail itself, and filled this folder with one conversation
+    # four times over.
     alerts = (await ctx.session.execute(select(ExternalIntelligence).where(
         ExternalIntelligence.tenant_id == ctx.tenant_id, ExternalIntelligence.entity_id == entity_id,
-        ExternalIntelligence.deleted_at.is_(None), ExternalIntelligence.is_dismissed.is_(False))
+        ExternalIntelligence.deleted_at.is_(None), ExternalIntelligence.is_dismissed.is_(False),
+        ExternalIntelligence.intel_type.in_(("News", "Regulatory")))
         .order_by(func.coalesce(ExternalIntelligence.observed_at, ExternalIntelligence.created_at).desc())
         .limit(RECORDS_KEPT))).scalars().all()
     for a in alerts:
+        pay = a.payload or {}
+        tone = str(pay.get("severity") or _TONE_OF.get(a.signal or "", "")).lower()
+        who = str(pay.get("publisher") or "") or str(a.source or "").removeprefix("PULSE:")
+        why = " ".join(str(pay.get("reason") or a.summary or "").split())[:200]
+        kind = "official record" if a.intel_type == "Regulatory" else ""
         out["in_pulse"].append({"id": str(a.id), "title": a.title or a.intel_type,
                                 "at": (a.observed_at or a.created_at).isoformat(),
-                                "note": " · ".join(x for x in (a.signal, a.source) if x), "url": a.url})
+                                "tone": tone if tone in ("good", "bad", "ugly", "policy") else None,
+                                "note": " · ".join(x for x in (kind, who, why) if x), "url": a.url})
     grades = (await ctx.session.execute(select(IrgVersion).where(
         IrgVersion.tenant_id == ctx.tenant_id, IrgVersion.entity_id == entity_id,
         IrgVersion.deleted_at.is_(None)).order_by(IrgVersion.version_no.desc())
@@ -112,6 +125,9 @@ async def folder_records(entity_id: uuid.UUID, ctx: RequestContext = Depends(get
         out["cipher_irg"].append({"id": str(g.id), "at": g.created_at.isoformat(), "note": g.action or "",
                                   "title": f"IRG version {g.version_no}: {g.rating or 'no grade'}{score}"})
     return {"entity_id": str(entity_id), "records": out}
+
+
+_TONE_OF = {"RED": "ugly", "AMBER": "bad", "GREEN": "good", "BLUE": "policy"}
 
 
 class MoveIn(BaseModel):

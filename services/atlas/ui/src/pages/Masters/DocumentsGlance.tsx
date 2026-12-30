@@ -94,7 +94,7 @@ function MonthStrip({ title, months, window, onOpen }: { title: string; months: 
         <Typography sx={{ fontSize: 11.5, color: gaps.length ? '#8A5A00' : tokens.muted, textAlign: 'right' }}>
           {!inWindow.length ? 'No months read yet'
             : gaps.length ? `${gaps.length} missing: ${gaps.slice(0, 3).map(ymText).join(', ')}${gaps.length > 3 ? '…' : ''}`
-              : `${inWindow.length} months, no gaps`}
+              : `${inWindow.length} month${inWindow.length === 1 ? '' : 's'}, no gaps`}
         </Typography>
       </Box>
       <Box role="img" aria-label={`${title}: ${said}`} sx={{ display: 'grid', gridTemplateColumns: `repeat(${window.length}, 1fr)`, gap: '2px' }}>

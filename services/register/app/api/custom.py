@@ -1109,6 +1109,9 @@ def _document_routes(path_prefix: str, subject_type: str) -> None:
                 name=f"documents_{subject_type}")
     async def _get(subject_id: uuid.UUID, ctx: RequestContext = Depends(get_context),
                    limit: int = Query(default=200, ge=1, le=1000),
+                   offset: int = Query(default=0, ge=0, le=100_000,
+                                       description="Skip this many: the list is not cut at one "
+                                                   "page (a company can hold several hundred)"),
                    scope: str = Query(default="auto",
                                       description="'auto'/'entity' = all of the company's "
                                                   "documents; 'subject' = only this record's")
@@ -1118,7 +1121,7 @@ def _document_routes(path_prefix: str, subject_type: str) -> None:
             eid = subj.id if subject_type == "Entity" else getattr(subj, "entity_id", None)
             await _ensure_company_read(ctx, eid)
         rows = await documents_for_subject(
-            ctx.session, ctx.tenant_id, subject_type, subject_id, scope=scope, limit=limit
+            ctx.session, ctx.tenant_id, subject_type, subject_id, scope=scope, limit=limit, offset=offset
         )
         return [s.DocumentRead.model_validate(r) for r in rows]
 

@@ -333,8 +333,71 @@ async def test_prisms_own_entries_are_listed_by_folder(client: AsyncClient):
     assert r.status_code == 200, r.text
     rec = r.json()["records"]
     assert [x["title"] for x in rec["in_pulse"]] == ["Acme Steels wins a 40 MW order"]
-    assert rec["in_pulse"][0]["note"] == "AMBER · PULSE" and rec["in_pulse"][0]["url"]
+    assert rec["in_pulse"][0]["note"] == "PULSE" and rec["in_pulse"][0]["url"]
+    assert rec["in_pulse"][0]["tone"] == "bad"
     assert rec["in_vox"] == [] and rec["cipher_irg"] == []
+
+
+async def test_pulse_is_the_companys_news_and_vox_the_interactions_logged_from_it(client: AsyncClient):
+    """Release 425. The PULSE folder is the news about the company — good, bad and ugly —
+    not PULSE's gradings of its e-mail (one conversation stood there four times in a day).
+    The VOX folder is what was logged through VOX, as it reads on the timeline."""
+    eid = await _entity(client)
+
+    async def intel(**row):
+        r = await client.post("/v1/external-intelligence", headers=ADMIN, json={"entity_id": eid, **row})
+        assert r.status_code == 201, r.text
+
+    news = {"intel_type": "News", "source": "PULSE:Google News"}
+    await intel(**news, signal="RED", observed_at="2026-12-20T00:00:00Z",
+                title="Acme Steels promoter arrested in bank fraud case", url="https://example.com/ugly",
+                payload={"severity": "UGLY", "publisher": "Economic Times", "monitor": True,
+                         "reason": "Promoter named in a CBI charge sheet"})
+    await intel(**news, signal="GREEN", observed_at="2026-12-10T00:00:00Z",
+                title="Acme Steels wins a 40 MW order", url="https://example.com/good",
+                payload={"severity": "GOOD", "publisher": "Mint"})
+    await intel(intel_type="Regulatory", source="PULSE:NCLT", signal="AMBER",
+                observed_at="2026-12-05T00:00:00Z", title="NCLT admits a petition against Acme Steels",
+                url="https://example.com/nclt")
+    for _ in range(3):                      # a mail conversation, graded each time it grew
+        await intel(intel_type="Email", source="PULSE:mail:prateek@evamfinance.com", signal="AMBER",
+                    title="E-mail: Sanction Letter from Northern Arc", observed_at="2026-12-29T03:00:00Z",
+                    payload={"conversation": "c0ffee01"})
+    logged = (("VOX", "Met the CFO: wants the 30 Cr line by March"), ("Manual", "Called the CFO"))
+    for source, summary in logged:
+        r = await client.post("/v1/interactions", headers=ADMIN, json={
+            "subject_type": "Entity", "subject_id": eid, "interaction_type": "Meeting", "source": source,
+            "summary": summary, "occurred_at": "2026-12-22T10:00:00Z", "performed_by": "prateek",
+            "contact_name": "R. Mehta", "next_action": "Send the term sheet"})
+        assert r.status_code == 201, r.text
+
+    r = await client.get(f"/v1/entities/{eid}/documents/records", headers=ADMIN)
+    rec = r.json()["records"]
+    assert [(x["tone"], x["title"][:22]) for x in rec["in_pulse"]] == [
+        ("ugly", "Acme Steels promoter a"), ("good", "Acme Steels wins a 40 "),
+        ("bad", "NCLT admits a petition")]
+    assert rec["in_pulse"][0]["note"] == "Economic Times · Promoter named in a CBI charge sheet"
+    assert rec["in_pulse"][2]["note"].startswith("official record · NCLT")
+    assert not any(x["title"].startswith("E-mail:") for x in rec["in_pulse"])
+    assert [x["title"] for x in rec["in_vox"]] == ["Met the CFO: wants the 30 Cr line by March"]
+    assert rec["in_vox"][0]["note"] == ("Meeting · with R. Mehta · logged by prateek · "
+                                        "next: Send the term sheet")
+
+
+async def test_a_company_with_more_files_than_one_page_lists_them_all(client: AsyncClient):
+    """The screen read one page of 200 and stopped: Srichakra showed 193 of its 372 files, and
+    its bank statements "1 month" (release 425, from a recording of staging)."""
+    eid = await _entity(client)
+    for i in range(7):
+        page = _text_pdf([f"Paper number {i} of the company", "with words enough to read"])
+        await _ingest(client, eid, page, f"Paper {i}.pdf", kind="email", ref=f"pg-{i}", section="kyc")
+    seen: list[str] = []
+    for offset in (0, 3, 6, 9):
+        r = await client.get(f"/v1/entities/{eid}/documents", params={"limit": 3, "offset": offset},
+                             headers=ADMIN)
+        assert r.status_code == 200, r.text
+        seen += [d["id"] for d in r.json()]
+    assert len(seen) == 7 and len(set(seen)) == 7, "every file once: no page overlaps or skips"
 
 
 # --------------------------------------------------------------------------- release 416

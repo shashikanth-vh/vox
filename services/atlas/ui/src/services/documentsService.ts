@@ -150,7 +150,11 @@ async function problemText(e: any): Promise<string> {
   } catch { return ''; }
 }
 
-export interface FolderRecord { id: string; title: string; at?: string; note?: string; url?: string | null }
+export interface FolderRecord {
+  id: string; title: string; at?: string; note?: string; url?: string | null;
+  /** A PULSE story's grade (release 425): the news about the company, good, bad and ugly. */
+  tone?: 'good' | 'bad' | 'ugly' | 'policy' | null;
+}
 /** Demo mode has no register: the proposal's own three deals, so Evam Workings shows. */
 const DEMO_PRODUCTS: ProductRef[] = [
   { kind: 'Lending', id: 'demo-lending', title: 'Lending – Nov 2026', fy: 'FY27' },
@@ -203,7 +207,8 @@ export const documentsService = {
     }
   },
 
-  /** What PRISM itself holds for the company, by folder code (in_vox, in_pulse, cipher_irg). */
+  /** What PRISM itself holds for the company, by folder code: the interactions logged from
+   *  VOX (in_vox), the news PULSE filed (in_pulse), the IRG's versions (cipher_irg). */
   async records(entityId?: string): Promise<Record<string, FolderRecord[]>> {
     if (!USE_REAL_API || !entityId) return {};
     try {

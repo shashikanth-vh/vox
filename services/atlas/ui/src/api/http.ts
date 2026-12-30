@@ -138,13 +138,28 @@ export async function listAll(
   const { key, params, max = 5000 } = opts;
   const rows: any[] = [];
   let cursor: string | undefined;
+  // A record's documents come as a plain list with no cursor, one page at most: a company
+  // with 372 files showed 193 (release 425). Those lists are walked by offset instead.
+  const byOffset = /\/documents$/.test(url);
+  let offset = 0;
+  let more = false;
   do {
     const limit = Math.min(LIST_MAX_LIMIT, max - rows.length);
     if (limit < 1) break;
-    const page: any = await api.get<any>(url, { ...params, limit, ...(cursor ? { cursor } : {}) });
-    rows.push(...asRows(page, key));
+    let page: any;
+    try {
+      page = await api.get<any>(url, { ...params, limit, ...(cursor ? { cursor } : {}), ...(offset ? { offset } : {}) });
+    } catch (e) {
+      if (!offset) throw e;
+      console.warn('[api] %s could not be read past row %s — later rows are not listed.', url, offset);
+      break;                            // an older register: what it gave is kept
+    }
+    const got = asRows(page, key);
+    rows.push(...got);
     cursor = nextCursorOf(page) ?? undefined;
-  } while (cursor && rows.length < max);
+    more = !cursor && byOffset && got.length === limit;
+    offset = more ? rows.length : 0;
+  } while ((cursor || more) && rows.length < max);
   // Never silently short: a truncated list that LOOKS complete is the bug this exists for.
   if (cursor) console.warn('[api] %s stopped at the %s-row ceiling — later rows are not listed.', url, max);
   return rows;

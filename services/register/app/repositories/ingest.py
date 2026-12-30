@@ -198,6 +198,38 @@ def _label(kind: str, meta: dict[str, Any], account: str | None) -> str:
     return f"Uploaded by {account or 'someone'}"[:200]
 
 
+def later_folder(doc: Any, kind: str, section: str | None, row: str | None,
+                 meta: dict[str, Any]) -> tuple[str, str | None, str, bool] | None:
+    """Release 425 — the folder a LATER source gives a file already on record.
+
+    A file is filed once, by whichever source reaches it first: with every analyst's mailbox
+    and Drive connected, that is often a colleague's mail (To or CC) before the team's own
+    Drive folder. The copy is linked, never filed again — but the first to arrive must not
+    decide the folder for good:
+
+    * a file nobody could place ("To be sorted") takes the folder any later source gives;
+    * a file a reader placed by its name or its words gives way to the folder the TEAM keeps
+      it in on Drive (``team_folder`` and ``folder_placed``: a Drive folder said so, not
+      just the file's name).
+
+    Never a person's upload, a file on a person's row, one a person moved, accepted or
+    rejected, or one the team's Drive folder already placed. Returns ``(folder, row, how,
+    team)`` or None."""
+    if not section or section in _folders.UNSORTED:
+        return None
+    m = doc.meta or {}
+    if not is_reader_slot(doc.slot_key) or doc.status not in ("On File", "Pending") or m.get("moved"):
+        return None
+    team = kind == "drive" and bool(meta.get("team_folder")) and bool(meta.get("folder_placed"))
+    now_row = (doc.slot_key or "").split("~")[0] if "~" in (doc.slot_key or "") else None
+    if (doc.section or "") in _folders.UNSORTED:
+        how = "the team's Drive folder" if team else str(meta.get("placed_by") or "its name and folders")
+        return section, row, how, team
+    if team and m.get("review") != "team-drive" and (section != doc.section or (row and row != now_row)):
+        return section, row, "the team's Drive folder", True
+    return None
+
+
 async def _note_source(doc: Document, kind: str, account: str | None, name: str | None,
                        meta: dict[str, Any], actor: str) -> None:
     entry = {"kind": kind, "account": account, "name": name,
@@ -308,6 +340,22 @@ async def ingest_document(
             if meta.get("placed"):
                 m.setdefault("placed_by", meta.get("placed_by") or meta.get("placed"))
             doc.meta = m
+        if outcome == "duplicate":
+            # the copy is linked, not filed again; the later source may still say the folder
+            adopt = later_folder(doc, kind, section, row, meta)
+            if adopt:
+                to, to_row, how, team = adopt
+                was = {"section": doc.section, "slot_key": doc.slot_key}
+                doc.section = to[:80]
+                doc.slot_key = reader_slot(doc.slot_key or "", to, to_row)
+                m = dict(doc.meta or {})
+                m.update(review="team-drive" if team else "placed", placed_by=how)
+                doc.meta = m
+                session.add(AuditLog(tenant_id=tenant_id, actor=actor, action="document.resection",
+                                     resource_type="documents", resource_id=str(doc.id),
+                                     changes={"section": {"from": was["section"], "to": doc.section},
+                                              "slot_key": {"from": was["slot_key"], "to": doc.slot_key},
+                                              "by": how}))
         await session.flush()
         await session.refresh(doc)          # server-side updated_at / version, for the answer
         return {"outcome": outcome, "document": doc, "source_id": src.id}

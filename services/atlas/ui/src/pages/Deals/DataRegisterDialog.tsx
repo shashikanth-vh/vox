@@ -659,6 +659,13 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
                         <Typography noWrap sx={{ fontSize: 14, color: tokens.ink }} title={r.title}>{r.title}</Typography>
                         {r.note && <Typography noWrap sx={{ fontSize: 11.5, color: tokens.muted }}>{r.note}</Typography>}
                       </Box>
+                      {r.tone && (
+                        <Box component="span" sx={{ flexShrink: 0, fontSize: 10.5, fontWeight: 800, letterSpacing: 0.4, textTransform: 'uppercase',
+                          px: 0.75, py: '1px', borderRadius: '4px', color: '#fff',
+                          bgcolor: r.tone === 'ugly' ? tokens.bad : r.tone === 'bad' ? '#9A6700' : r.tone === 'good' ? tokens.ok : tokens.lend }}>
+                          {r.tone}
+                        </Box>
+                      )}
                       {r.url && (
                         <Button size="small" href={r.url} target="_blank" rel="noreferrer" sx={{ fontSize: 12, minWidth: 0 }}>Source</Button>
                       )}
