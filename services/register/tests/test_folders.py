@@ -379,9 +379,42 @@ async def test_pulse_is_the_companys_news_and_vox_the_interactions_logged_from_i
     assert rec["in_pulse"][0]["note"] == "Economic Times · Promoter named in a CBI charge sheet"
     assert rec["in_pulse"][2]["note"].startswith("official record · NCLT")
     assert not any(x["title"].startswith("E-mail:") for x in rec["in_pulse"])
-    assert [x["title"] for x in rec["in_vox"]] == ["Met the CFO: wants the 30 Cr line by March"]
-    assert rec["in_vox"][0]["note"] == ("Meeting · with R. Mehta · logged by prateek · "
-                                        "next: Send the term sheet")
+    # 427: the VOX folder is the company's whole log, however each entry was logged
+    assert sorted(x["title"] for x in rec["in_vox"]) == ["Called the CFO",
+                                                         "Met the CFO: wants the 30 Cr line by March"]
+    assert {x["note"] for x in rec["in_vox"]} == {"Meeting · with R. Mehta · logged by prateek · "
+                                                  "next: Send the term sheet"}
+    assert {x["kind"] for x in rec["in_vox"]} == {"meeting", "vox"}
+
+
+async def test_the_vox_folder_is_the_companys_whole_log(client: AsyncClient):
+    """Release 427. Inframat's timeline held a hundred entries — e-mails PULSE read, VOX
+    conversations, a phone call — and the VOX folder showed one. It lists them all, each with
+    its kind; the PULSE folder stays the news."""
+    eid = await _entity(client)
+    r = await client.post("/v1/external-intelligence", headers=ADMIN, json={
+        "entity_id": eid, "intel_type": "News", "source": "PULSE:Mint", "signal": "GREEN",
+        "observed_at": "2026-12-15T00:00:00Z", "title": "Acme Steels wins a 40 MW order"})
+    assert r.status_code == 201, r.text
+    rows = (("Email / Written Correspondence", "Email", "Inbound", "2026-12-29T09:00:00Z",
+             "IndusInd sent the revised sanction letter"),
+            ("Email / Written Correspondence", "Email", "Outbound", "2026-12-01T09:00:00Z",
+             "Evam sent the IM to ICICI Bank"),
+            ("VOX conversation", "VOX", None, "2026-12-20T09:00:00Z", "Spoke with Siemens on the term loan"),
+            ("Phone Call", "Manual", "Inbound", "2026-12-10T09:00:00Z", "Received the sanction letter"))
+    for typ, source, way, at, summary in rows:
+        r = await client.post("/v1/interactions", headers=ADMIN, json={
+            "subject_type": "Entity", "subject_id": eid, "interaction_type": typ, "source": source,
+            "direction": way, "summary": summary, "occurred_at": at, "contact_name": "Praveen Moses",
+            "performed_by": "prateek@evamfinance.com"})
+        assert r.status_code == 201, r.text
+    rec = (await client.get(f"/v1/entities/{eid}/documents/records", headers=ADMIN)).json()["records"]
+    assert [(x["kind"], x["kind_label"], x["title"][:20]) for x in rec["in_vox"]] == [
+        ("email", "E-mail", "IndusInd sent the re"), ("vox", "VOX conversation", "Spoke with Siemens o"),
+        ("call", "Phone call", "Received the sanctio"), ("email", "E-mail", "Evam sent the IM to ")]
+    assert rec["in_vox"][0]["note"] == ("Email / Written Correspondence · inbound · with Praveen Moses · "
+                                        "logged by prateek@evamfinance.com")
+    assert [(x["kind"], x["title"]) for x in rec["in_pulse"]] == [("news", "Acme Steels wins a 40 MW order")]
 
 
 async def test_a_company_with_more_files_than_one_page_lists_them_all(client: AsyncClient):

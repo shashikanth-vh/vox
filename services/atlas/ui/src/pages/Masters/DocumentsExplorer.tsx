@@ -20,12 +20,15 @@ import FolderOpenIcon from '@mui/icons-material/FolderOpen';
 import DownloadIcon from '@mui/icons-material/Download';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import { useQuery } from '@tanstack/react-query';
+import { FolderEntries } from './DocumentsEntries';
 import {
   documentsService, explorerService, needsReview,
   type ExplorerCompany, type ExplorerFile, type FolderRecord, type Preview,
 } from '../../services/documentsService';
 import { TOP, buildTree, countTree, keyOf, rowName, within, type FolderNode } from '../../services/folderTree';
 import DataRegisterDialog from '../Deals/DataRegisterDialog';
+import Company360Dialog from '../../components/panorama/Company360Dialog';
+import TrackChangesIcon from '@mui/icons-material/TrackChanges';
 import { PreviewPane } from '../../components/documents/FileView';
 import { DownloadSizeDialog } from '../../components/documents/DownloadSize';
 import { BoardView } from './DocumentsBoard';
@@ -600,6 +603,7 @@ export default function DocumentsExplorer() {
   const [register, setRegister] = useState<{ code: string; entityId: string } | null>(null);
   const [toast, setToast] = useState<{ sev: 'success' | 'error'; msg: string } | null>(null);
   const [zipBusy, setZipBusy] = useState(false);
+  const [c360, setC360] = useState(false);     // Company 360, as on a deal (release 427)
   const [view, setViewState] = useState<View>(readView);
   const setView = (v: View) => { setViewState(v); try { localStorage.setItem(VIEW_KEY, v); } catch { /* private window */ } };
   const phone = useMediaQuery(useTheme().breakpoints.down('md'));
@@ -842,6 +846,9 @@ export default function DocumentsExplorer() {
               </Breadcrumbs>
               <Stack direction="row" spacing={1} alignItems="center" sx={{ flexWrap: 'wrap', rowGap: 1 }}>
                 <ViewSwitch view={shown} onChange={setView} columns={!phone} />
+                <Tooltip title="Company 360 — everything PRISM knows">
+                  <Button size="small" variant="outlined" startIcon={<TrackChangesIcon />} onClick={() => setC360(true)}>Company 360</Button>
+                </Tooltip>
                 <Button size="small" variant="outlined" startIcon={<FolderOpenIcon />}
                   onClick={() => setRegister({ code: company.code, entityId: company.entity_id })}>Data Register</Button>
                 <Button size="small" variant="outlined" startIcon={<DownloadIcon />} disabled={zipBusy} onClick={() => setSizeFor({})}>
@@ -913,6 +920,10 @@ export default function DocumentsExplorer() {
                 or Drive folder its documents come from.
               </Alert>
             )}
+            {folder && !showFound && fileList && node?.leaf && !node.person && (
+              <FolderEntries code={node.leaf.code} entityId={company.entity_id} companyName={company.legal_name || company.name}
+                records={recordsOf(node)} />
+            )}
             {!showFound && shown === 'columns' && fileList && fileList.length > 0 && (
               <ColumnsView roots={tree.roots} counts={perFolder} files={fileList} folder={folder}
                 onFolder={(k) => { setFolder(k); setInFolderQ(''); }} onOpen={setOpen} onDownload={(f) => void download(f)} />
@@ -956,37 +967,11 @@ export default function DocumentsExplorer() {
                   <TextField size="small" placeholder={`Filter ${ownFiles.length} file(s) in this folder`} value={inFolderQ}
                     onChange={(e) => setInFolderQ(e.target.value)} sx={{ mb: 1, minWidth: { sm: 340 } }} inputProps={{ 'aria-label': 'Filter files in this folder' }} />
                 )}
-                {recordsOf(node).length > 0 && (
-                  <Box sx={{ mb: 2, border: `1px solid ${tokens.line}`, borderRadius: 1.5, overflow: 'hidden' }}>
-                    <Box sx={{ bgcolor: tokens.paper, px: 1.5, py: 1, fontSize: 12, fontWeight: 700, color: tokens.muted }}>
-                      From PRISM · {recordsOf(node).length}{recordsOf(node).length >= 100 ? ' most recent' : ''}
-                    </Box>
-                    {recordsOf(node).map((r) => (
-                      <Box key={r.id} sx={{ display: 'flex', alignItems: 'center', gap: 1.4, px: 1.5, py: 0.9, borderTop: `1px solid ${tokens.line}` }}>
-                        <Box aria-hidden sx={{ width: 28, height: 28, borderRadius: 1, flexShrink: 0, display: 'flex', alignItems: 'center',
-                          justifyContent: 'center', bgcolor: '#E3F2EE', color: tokens.teal, fontSize: 9, fontWeight: 800 }}>PRISM</Box>
-                        <Box sx={{ flex: 1, minWidth: 0 }}>
-                          <Typography noWrap sx={{ fontSize: 14, color: tokens.ink }} title={r.title}>{r.title}</Typography>
-                          {r.note && <Typography noWrap sx={{ fontSize: 11.5, color: tokens.muted }}>{r.note}</Typography>}
-                        </Box>
-{r.tone && (
-                          <Box component="span" sx={{ flexShrink: 0, fontSize: 10.5, fontWeight: 800, letterSpacing: 0.4, textTransform: 'uppercase',
-                            px: 0.75, py: '1px', borderRadius: '4px', color: '#fff',
-                            bgcolor: r.tone === 'ugly' ? tokens.bad : r.tone === 'bad' ? '#9A6700' : r.tone === 'good' ? tokens.ok : tokens.lend }}>
-                            {r.tone}
-                          </Box>
-                        )}
-                        {r.url && <Button size="small" href={r.url} target="_blank" rel="noreferrer" sx={{ fontSize: 12, minWidth: 0 }}>Source</Button>}
-                        <Typography sx={{ fontSize: 12.5, color: tokens.muted, whiteSpace: 'nowrap' }}>{day(r.at)}</Typography>
-                      </Box>
-                    ))}
-                  </Box>
-                )}
                 {!tiles.length && !ownFiles.length
                   ? (recordsOf(node).length > 0 && !inFolderQ ? null
                     : <Typography sx={{ fontSize: 13, color: tokens.muted }}>{inFolderQ ? 'No file matches.'
-                      : node?.leaf?.code === 'in_vox' ? 'No interaction has been logged from VOX for this company yet. A recording shows here once it is submitted against the company.'
-                        : node?.leaf?.code === 'in_pulse' ? 'PULSE has filed no news on this company yet — good, bad or ugly.'
+                      : node?.leaf?.code === 'in_vox' ? 'Nothing has been logged for this company yet. Its e-mails, calls, meetings and VOX conversations show here, under a brief of them all.'
+                        : node?.leaf?.code === 'in_pulse' ? 'PULSE has found no news on this company yet — good, bad or ugly.'
                           : 'Nothing in this folder yet.'}</Typography>)
                   : <IconsView tiles={tiles} counts={perFolder} files={[...ownFiles].sort(newestFirst)} onFolder={(k) => { setFolder(k); setInFolderQ(''); }} onOpen={setOpen} />}
               </>
@@ -995,6 +980,9 @@ export default function DocumentsExplorer() {
         )}
       </Box>
 
+      {company && (
+        <Company360Dialog open={c360} entityId={company.entity_id} company={company.name} onClose={() => setC360(false)} />
+      )}
       <DownloadSizeDialog open={!!sizeFor} busy={zipBusy} onClose={() => setSizeFor(null)} onDownload={(kb) => void downloadSized(kb)}
         title={sizeFor?.file ? 'Download a smaller copy' : node ? 'Download folder' : 'Download all'} allowAsIs={!sizeFor?.file}
         what={sizeFor?.file ? `${sizeFor.file.entry.name} — now ${size(sizeFor.file.entry.size)}`

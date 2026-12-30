@@ -17,8 +17,10 @@ SERVICE_GRANTS: dict[str, set[str]] = {
     # and the documents the mailbox and Drive readers find. ingest_documents opens ONLY
     # the ingest door (one copy per company, linked or versioned) — never removal,
     # verification or the desk's slot uploads.
+    # write_briefs (release 427): the brief of a company's interactions. It opens only the
+    # two brief endpoints — the log of a company somebody asked about, and the answer.
     "svc_pulse":     {"run_news_scan", "edit_intel", "log_interaction", "edit_client",
-                      "ingest_documents"},
+                      "ingest_documents", "write_briefs"},
     "svc_vox":       {"create_client", "add_lead", "edit_lead", "log_interaction",
                       "add_company_note", "add_employee_assign_role"},
     "svc_workflows": {"create_client", "add_lead", "edit_lead", "push_lead_to_deals",

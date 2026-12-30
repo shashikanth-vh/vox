@@ -61,6 +61,33 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **Documents: the company's whole log under VOX, with a brief of it written by Sarvam; the
+  company's news under PULSE (release 427).** Inframat's timeline held over a hundred
+  entries — e-mails PULSE read, VOX conversations, a phone call — and Documents › Evam
+  Intelligence › VOX showed one.
+  - **VOX** lists every entry on the company's timeline (up to the newest 500), each marked
+    as e-mail, VOX conversation, call or meeting, with a filter by kind and a find box.
+  - **A brief of all of it** stands above the log: where things stand, where it stands with
+    each lender, the open next steps, and what to watch. It is written with Sarvam by PULSE
+    (`app/briefs.py`), on the key PULSE already has (`SARVAM_API_KEY`); nothing new to
+    configure. Opening the folder asks for it when it is missing or the log has moved on;
+    PULSE looks at the waiting list every 45 seconds, so it shows about a minute later, and
+    the screen waits for it. A log too long for one request is read in parts (minutes of
+    each part, then the brief from the minutes), so every entry is read. If Sarvam refuses
+    or has no key, the screen says so in Sarvam's words and keeps the last brief.
+  - The Register keeps one brief per company (`interaction_briefs`, **migration 0041**) with
+    what it covers, so the screen can say "written 30 Dec from 104 entries, 2 added since".
+    PULSE reads a company's log only through `GET /v1/interactions/briefs/owed` — only for a
+    company somebody who may read it has asked about — on a new grant, `write_briefs`.
+  - **PULSE** shows the news about the company: what PULSE has filed, plus what PULSE's own
+    search finds for the company's name now (the same search as the PULSE screen), graded
+    good, bad or ugly. The search results are shown, not stored.
+  - These entries now show in every view of the Documents screen (they showed only in two).
+  - **Company 360** opens from Masters › Documents too, beside Data Register, for the
+    company whose documents are open.
+  - Sarvam is sent the one-line summaries, decisions, amounts and next steps of the entries,
+    as it already is sent the e-mails themselves; no file is sent.
+
 - **Documents: a file-by-file review of placement, and what it changed (release 426).** All
   661 files of two companies on staging were judged against the folder each sat in: 425
   right, 236 not (wrong folder, wrong year, no person, unsorted, or not placeable). The

@@ -23,6 +23,7 @@ import { api, errText } from '../../api/http';
 import { useAuth } from '../../auth/AuthContext';
 import { can } from '../../auth/rbac';
 import { tokens } from '../../theme';
+import { FolderEntries } from '../Masters/DocumentsEntries';
 
 const dayOf = (iso?: string) => {
   const d = iso ? new Date(iso) : null;
@@ -646,33 +647,8 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
                 </Typography>
               )}
 
-              {recordsOf(folder).length > 0 && (
-                <Box sx={{ mb: 2.5 }}>
-                  <Box sx={{ bgcolor: tokens.paper, borderRadius: 1.5, px: 1.5, py: 1.1, ...headCell }}>
-                    From PRISM · {recordsOf(folder).length}{recordsOf(folder).length >= 100 ? ' most recent' : ''}
-                  </Box>
-                  {recordsOf(folder).map((r) => (
-                    <Box key={r.id} sx={{ display: 'flex', alignItems: 'center', gap: 1.4, px: 1.5, py: 0.9, borderBottom: `1px solid ${tokens.line}` }}>
-                      <Box aria-hidden sx={{ width: 28, height: 28, borderRadius: 1, flexShrink: 0, display: 'flex', alignItems: 'center',
-                        justifyContent: 'center', bgcolor: '#E3F2EE', color: tokens.teal, fontSize: 9, fontWeight: 800 }}>PRISM</Box>
-                      <Box sx={{ flex: 1, minWidth: 0 }}>
-                        <Typography noWrap sx={{ fontSize: 14, color: tokens.ink }} title={r.title}>{r.title}</Typography>
-                        {r.note && <Typography noWrap sx={{ fontSize: 11.5, color: tokens.muted }}>{r.note}</Typography>}
-                      </Box>
-                      {r.tone && (
-                        <Box component="span" sx={{ flexShrink: 0, fontSize: 10.5, fontWeight: 800, letterSpacing: 0.4, textTransform: 'uppercase',
-                          px: 0.75, py: '1px', borderRadius: '4px', color: '#fff',
-                          bgcolor: r.tone === 'ugly' ? tokens.bad : r.tone === 'bad' ? '#9A6700' : r.tone === 'good' ? tokens.ok : tokens.lend }}>
-                          {r.tone}
-                        </Box>
-                      )}
-                      {r.url && (
-                        <Button size="small" href={r.url} target="_blank" rel="noreferrer" sx={{ fontSize: 12, minWidth: 0 }}>Source</Button>
-                      )}
-                      <Typography sx={{ fontSize: 12.5, color: tokens.muted, whiteSpace: 'nowrap' }}>{dayOf(r.at)}</Typography>
-                    </Box>
-                  ))}
-                </Box>
+              {folder.leaf && !folder.person && (
+                <FolderEntries code={folder.leaf.code} entityId={entityId} companyName={c?.name} records={recordsOf(folder)} />
               )}
 
               {folder.section && (

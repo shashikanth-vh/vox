@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from app.db.base import AuditLog, Base
 from app.models.advaya import AdvayaHandoff, AdvayaHandoverPackage
+from app.models.briefs import InteractionBrief
 from app.models.calendar import CalendarEvent
 from app.models.covenants import Covenant, EwsCase
 from app.models.cpcs import CpcsChecklist
@@ -45,6 +46,7 @@ from app.models.vox import (
 )
 
 __all__ = [
+    "InteractionBrief",
     "IrgVersion",
     "VoxConsentRecord", "VoxConversation", "VoxConversationEdit", "VoxConversationUseCase",
     "Base",

@@ -27,11 +27,12 @@ from app.core.security import RequestContext, get_context
 from app.db.base import AuditLog
 from app.models import Document
 from app.models.trackers import AssetMonetisation, LendingTracker, SyndicationTracker
-from app.repositories import dedupe, folders
+from app.repositories import briefs, dedupe, folders
 from app.repositories.ingest import DEAD, needs_review
 
 router = api_router()
 RECORDS_KEPT = 100                       # entries listed per folder, newest first
+LOG_KEPT = 500                           # ... and of a company's log of interactions
 _TRACKERS: dict[str, Any] = {"Lending": LendingTracker, "Syndication": SyndicationTracker,
                              "AssetMonetisation": AssetMonetisation}
 
@@ -88,29 +89,28 @@ async def document_places(entity_id: uuid.UUID, ctx: RequestContext = Depends(ge
 @router.get("/v1/entities/{entity_id}/documents/records", tags=["Documents"],
             summary="What PRISM itself holds for a company, by Evam Intelligence folder")
 async def folder_records(entity_id: uuid.UUID, ctx: RequestContext = Depends(get_context)) -> Any:
-    """The entries PRISM made that belong in a folder beside its files: filed VOX
-    conversations, PULSE alerts and IRG versions (a CAM draft is a file already; the Chitti
-    folder is empty until Chitti saves answers). Titles and dates only — each is opened on
-    its own screen, with that screen's own access rules."""
-    from app.models.interactions import Interaction
+    """The entries PRISM made that belong in a folder beside its files: the company's log
+    of interactions (VOX), the news PULSE filed (PULSE) and IRG versions (a CAM draft is a
+    file already; the Chitti folder is empty until Chitti saves answers). Titles and dates
+    only — each is opened on its own screen, with that screen's own access rules."""
     from app.models.irg import IrgVersion
     from app.models.prism import ExternalIntelligence
 
     await _ensure_company_read(ctx, entity_id)
     out: dict[str, list[dict[str, Any]]] = {"in_vox": [], "in_pulse": [], "cipher_irg": []}
-    # VOX: the interactions logged through it (release 425) — what was said and agreed, as it
-    # stands on the company's timeline, not a bare "conversation recorded by …".
-    talks = (await ctx.session.execute(select(Interaction).where(
-        Interaction.tenant_id == ctx.tenant_id, Interaction.entity_id == entity_id,
-        Interaction.deleted_at.is_(None), Interaction.source == "VOX")
-        .order_by(Interaction.occurred_at.desc()).limit(RECORDS_KEPT))).scalars().all()
-    for t in talks:
-        said = " ".join((t.summary or "").split()) or f"{t.interaction_type} logged from VOX"
+    # VOX: the company's whole log (release 427) — every VOX conversation, e-mail, call and
+    # meeting on its timeline, each with what was said and agreed. (425 listed only what
+    # was logged from VOX itself: one entry for a company with a hundred on its timeline.)
+    for t in await briefs.entries(ctx.session, ctx.tenant_id, entity_id, limit=LOG_KEPT):
+        kind = briefs.kind_of(t)
+        said = " ".join((t.summary or "").split()) or f"{briefs.KIND_LABEL[kind]} logged"
         note = " · ".join(x for x in (
-            t.interaction_type, f"with {t.contact_name}" if t.contact_name else "",
+            t.interaction_type, (t.direction or "").lower(),
+            f"with {t.contact_name}" if t.contact_name else "",
             f"logged by {t.performed_by}" if t.performed_by else "",
-            f"next: {' '.join(t.next_action.split())[:120]}" if t.next_action else "") if x)
-        out["in_vox"].append({"id": str(t.id), "title": said, "at": t.occurred_at.isoformat(), "note": note})
+            f"next: {' '.join(t.next_action.split())[:160]}" if t.next_action else "") if x)
+        out["in_vox"].append({"id": str(t.id), "title": said, "at": t.occurred_at.isoformat(),
+                              "note": note, "kind": kind, "kind_label": briefs.KIND_LABEL[kind]})
     # PULSE: the news about the company — good, bad and ugly — and what the official records
     # say (release 425). The gradings PULSE makes of the company's e-mail are not news: they
     # are on the timeline with the mail itself, and filled this folder with one conversation
@@ -130,7 +130,8 @@ async def folder_records(entity_id: uuid.UUID, ctx: RequestContext = Depends(get
         out["in_pulse"].append({"id": str(a.id), "title": a.title or a.intel_type,
                                 "at": (a.observed_at or a.created_at).isoformat(),
                                 "tone": tone if tone in ("good", "bad", "ugly", "policy") else None,
-                                "note": " · ".join(x for x in (kind, who, why) if x), "url": a.url})
+                                "note": " · ".join(x for x in (kind, who, why) if x), "url": a.url,
+                                "kind": "news", "kind_label": "News"})
     grades = (await ctx.session.execute(select(IrgVersion).where(
         IrgVersion.tenant_id == ctx.tenant_id, IrgVersion.entity_id == entity_id,
         IrgVersion.deleted_at.is_(None)).order_by(IrgVersion.version_no.desc())

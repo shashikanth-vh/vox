@@ -134,6 +134,12 @@ class Settings(BaseSettings):
     sarvam_api_key: str = ""
     sarvam_base_url: str = "https://api.sarvam.ai/v1"
     sarvam_max_tokens: int = 4096
+    # The brief of a company's interactions (release 427): written with Sarvam when the
+    # Register says somebody asked; the waiting list is looked at this often.
+    briefs_enabled: bool = True
+    briefs_tick_s: int = 45
+    briefs_budget_chars: int = 14000     # one request reads this much of a log ...
+    briefs_chunk_chars: int = 9000       # ... a longer one is read in parts of this size
     # Google Workspace domain-wide delegation: the service account's JSON key, mounted
     # read-only from deploy/compose/pulse-secrets/ (never in the repository or a zip).
     google_workspace_key_file: str = "/run/pulse-secrets/workspace-sa.json"

@@ -391,6 +391,22 @@ def create_app() -> FastAPI:
 
         app.state.resort_task = (asyncio.create_task(_resort_found())
                                  if settings.mail_enabled or settings.drive_enabled else None)
+        # The brief of a company's interactions: Sarvam writes it when the Register says
+        # somebody asked (app.briefs). Its own client, so it is Sarvam whatever reads the mail.
+        from app import briefs as briefs_mod
+
+        app.state.brief_extractor = Extractor(
+            briefs_mod.brief_engine(app.state.mail_extractor.engine), sarvam_key=settings.sarvam_api_key,
+            sarvam_base_url=settings.sarvam_base_url, sarvam_max_tokens=settings.sarvam_max_tokens)
+        app.state.briefs_task = None
+        if settings.briefs_enabled and not mirror:
+            app.state.briefs_task = asyncio.create_task(briefs_mod.loop(
+                settings.mail_tenant_list(),
+                lambda tn: _tenant_client(app, tn).owed_briefs(limit=2),
+                lambda tn, entity, fingerprint, **kw: _tenant_client(app, tn).brief_written(
+                    entity, fingerprint, **kw),
+                app.state.brief_extractor, tick_seconds=max(10, settings.briefs_tick_s),
+                budget=settings.briefs_budget_chars, chunk=settings.briefs_chunk_chars))
         app.state.drive_task = None
         if settings.drive_enabled and not mirror:
             app.state.drive_task = asyncio.create_task(
@@ -409,6 +425,7 @@ def create_app() -> FastAPI:
         yield
         for task in (app.state.scheduler_task, app.state.monitor_task, app.state.live_task,
                      app.state.mail_task, app.state.drive_task, app.state.resort_task,
+                     app.state.briefs_task,
                      *app.state.monitor.running.values()):
             if task is not None:
                 task.cancel()
@@ -423,6 +440,7 @@ def create_app() -> FastAPI:
         await app.state.google_drive.aclose()
         await app.state.workspace.aclose()
         await app.state.mail_extractor.aclose()
+        await app.state.brief_extractor.aclose()
         for client in app.state.register_clients.values():
             await client.aclose()
         # The engine's own upstream pool holds keep-alive sockets to the news sources.

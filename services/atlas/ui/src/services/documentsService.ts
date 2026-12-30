@@ -154,6 +154,19 @@ export interface FolderRecord {
   id: string; title: string; at?: string; note?: string; url?: string | null;
   /** A PULSE story's grade (release 425): the news about the company, good, bad and ugly. */
   tone?: 'good' | 'bad' | 'ugly' | 'policy' | null;
+  /** What kind of entry (release 427): email, vox, call, meeting, message, note, news. */
+  kind?: string; kind_label?: string;
+}
+
+/** The brief of everything logged against a company (release 427). PULSE writes it with
+ *  Sarvam; the register says what it covers and whether the log has moved on since. */
+export interface LogBrief {
+  brief: { brief: string; parties: { party: string; status: string }[]; open: string[]; watch: string[] } | null;
+  written_at?: string | null; engine?: string | null;
+  covers: number; total: number; new_since: number;
+  stale: boolean; writing: boolean; stuck: boolean; error?: string | null;
+  facts: { total: number; first?: string | null; last?: string | null; inbound: number; outbound: number;
+    open: number; kinds: { kind: string; label: string; count: number }[] };
 }
 /** Demo mode has no register: the proposal's own three deals, so Evam Workings shows. */
 const DEMO_PRODUCTS: ProductRef[] = [
@@ -164,6 +177,8 @@ const DEMO_PRODUCTS: ProductRef[] = [
 
 export const documentsService = {
   maxInline: INLINE_MAX,
+  /** A register is connected (not the demo data). */
+  live: USE_REAL_API,
 
   /**
    * The company's files in the folder structure (release 414). The register says where
@@ -207,8 +222,8 @@ export const documentsService = {
     }
   },
 
-  /** What PRISM itself holds for the company, by folder code: the interactions logged from
-   *  VOX (in_vox), the news PULSE filed (in_pulse), the IRG's versions (cipher_irg). */
+  /** What PRISM itself holds for the company, by folder code: its whole log of interactions
+   *  (in_vox), the news PULSE filed (in_pulse), the IRG's versions (cipher_irg). */
   async records(entityId?: string): Promise<Record<string, FolderRecord[]>> {
     if (!USE_REAL_API || !entityId) return {};
     try {
@@ -216,6 +231,28 @@ export const documentsService = {
       return r?.records || {};
     } catch {
       return {};                          // an older register: the folders simply show their files
+    }
+  },
+
+  /** The brief of the company's whole log, and what it covers. null: demo mode, or a
+   *  register from before 427 — the log is simply listed without one. */
+  async brief(entityId?: string): Promise<LogBrief | null> {
+    if (!USE_REAL_API || !entityId) return null;
+    try {
+      return (await api.get(`/entities/${entityId}/interactions/brief`)) as any;
+    } catch {
+      return null;
+    }
+  },
+
+  /** Ask for the brief to be written from the log as it stands; PULSE writes it within
+   *  about a minute. */
+  async askBrief(entityId: string): Promise<{ ok: boolean; brief?: LogBrief; error?: string }> {
+    try {
+      return { ok: true, brief: (await api.post(`/entities/${entityId}/interactions/brief`, {})) as any };
+    } catch (e: any) {
+      return { ok: false, error: errText(e?.response?.data)
+        || `The register did not take the request (HTTP ${e?.response?.status ?? 'no response'}).` };
     }
   },
 

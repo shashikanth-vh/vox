@@ -695,6 +695,28 @@ the Data Register shows **E-mail** / **Drive** tags on each file with every plac
 seen on hover. A person uploading a file the company already holds is told where it is
 ("already on file as … in Financials") instead of creating a second copy.
 
+### The log and its brief (release 427)
+
+Every conversation the reader files becomes an entry on the company's timeline. In
+**Documents › Evam Intelligence › VOX** the whole timeline is listed — e-mails, VOX
+conversations, calls and meetings — under one brief of all of it.
+
+The brief is written with Sarvam, by PULSE, on the key the mail reader already uses. It is
+asked for when somebody opens the folder and the brief is missing or older than the log; it
+appears about a minute later. It says where things stand, where it stands with each lender,
+the open next steps and what to watch, and under it: when it was written, from how many
+entries, and how many were added since. **Write again** asks for a fresh one.
+
+If the brief does not come: the panel shows Sarvam's own reason (no key, no credit, an
+outage) with **Try again**; "Still waiting after ten minutes" means PULSE is not running or
+`PULSE_BRIEFS_ENABLED` is off. Settings, all optional: `PULSE_BRIEFS_ENABLED` (true),
+`PULSE_BRIEFS_TICK_S` (45), `PULSE_BRIEFS_BUDGET_CHARS` (14000) and
+`PULSE_BRIEFS_CHUNK_CHARS` (9000) — how much of a log one Sarvam request reads, and the size
+of the parts a longer log is read in.
+
+**PULSE** in the same place shows the news about the company: what PULSE filed and what its
+search finds for the company's name now.
+
 ### Whose paper it is (release 426)
 
 Under Promoter KYC a paper goes into its person's folder. The person is, in this order: the

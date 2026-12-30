@@ -236,6 +236,24 @@ class AsyncRegisterClient:
         return await self._send(_Plan("POST", "/v1/documents/unpacked", json={"items": items},
                                       request_id=request_id, retry_safe=True))
 
+    async def owed_briefs(self, *, limit: int = 2, request_id: str | None = None) -> dict:
+        """The companies whose interaction brief somebody asked for, oldest request first,
+        each with its log as the writer reads it: ``{"items": [{entity_id, company,
+        fingerprint, total, left_out, entries: [{at, kind, direction, with, by, summary,
+        decisions, amounts, next, signal}]}]}``."""
+        return await self._send(_Plan("GET", "/v1/interactions/briefs/owed", params={"limit": limit},
+                                      request_id=request_id))
+
+    async def brief_written(self, entity_id: str, fingerprint: str, *, covers: int = 0,
+                            brief: dict | None = None, error: str | None = None,
+                            engine: str | None = None, request_id: str | None = None) -> dict:
+        """Hand back a company's brief (or why it could not be written); either way the
+        company leaves the waiting list. Safe to repeat."""
+        body = {"entity_id": entity_id, "fingerprint": fingerprint, "covers": covers, "brief": brief,
+                "error": error, "engine": engine}
+        return await self._send(_Plan("POST", "/v1/interactions/briefs/written", json=body,
+                                      request_id=request_id, retry_safe=True))
+
     async def get(self, resource: str, obj_id: str, *, include_deleted: bool = False,
                   request_id: str | None = None) -> dict:
         params = {"include_deleted": "true"} if include_deleted else None

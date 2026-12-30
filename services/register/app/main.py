@@ -14,6 +14,7 @@ from app.api.activity import router as activity_router
 from app.api.advaya import router as advaya_router
 from app.api.advaya_manual import router as advaya_manual_router
 from app.api.assistant import router as assistant_router
+from app.api.briefs import router as briefs_router
 from app.api.calendar import router as calendar_router
 from app.api.chitti import router as chitti_router
 from app.api.closure import router as closure_router
@@ -220,6 +221,7 @@ def create_app() -> FastAPI:
         panorama_router,
         # IRG versions — each finished grade with what it was built from.
         irg_router,
+        briefs_router,
         tracxn_router,
         build_resource_router(),
     ]
