@@ -1490,19 +1490,67 @@ exec 9>"$LOCK"
 flock -n 9 || die "another deploy is running (lock: $LOCK)"
 trap 'say "${c_red}✗ aborted at line $LINENO${c_off} — log: $LOG"' ERR
 
-# THE TERMINAL MAY GO AWAY. On a busy box the document-store backup alone runs for an
-# hour, and an SSH session that drops in that time takes the terminal with it. The next
-# line this script printed could then not be written, `set -e` took that for a failure,
-# and the upgrade stopped after its backups with nothing built — twice ("aborted at line
-# 86 / 292", staging, 30 Dec 2026; the box stayed on the old release). So a hangup is
-# ignored, and everything printed — this script's lines and the build's — goes through
-# `tee`, which keeps a copy beside the log and carries on when the terminal is gone.
-# Look at that copy to see how far a run you were cut off from has got:
+# THE TERMINAL MAY GO AWAY — OR FREEZE. On a busy box the document-store backup alone runs
+# for an hour, and an SSH session that drops in that time takes the terminal with it. The
+# next line this script printed could then not be written, `set -e` took that for a
+# failure, and the upgrade stopped after its backups with nothing built — twice ("aborted
+# at line 86 / 292", staging, 30 Dec 2026). So a hangup is ignored.
+#
+# A terminal that is still there but has stopped taking output is worse (a click in a
+# Windows console pauses it; so does Ctrl-S, or a laptop that went to sleep): whatever
+# writes to it waits for ever. Release 423 sent every line through `tee` to the terminal
+# and to a copy; `tee` writes the terminal first, so a paused window stopped the copy,
+# then the build behind it — release 427 sat at "Preparing metadata" for an hour with the
+# machine idle, and its retry froze the same way (staging, 30 Dec 2026).
+#
+# So nothing this script runs writes to the terminal any more. Every line goes to the
+# file, which cannot block, and a separate viewer (`tail`) shows the file on the terminal.
+# If the terminal freezes or goes away only the viewer waits or dies; the deploy carries
+# on. To see how far a run you cannot see has got:
 #     tail -f backups/deploy-<stamp>.console.log
 trap '' HUP PIPE
-if [[ -t 1 || -t 2 ]] && mkdir -p "$BACKUPS" 2>/dev/null; then
+VIEWER=""
+# At the end: let the viewer show what it has not shown yet (the summary is the part people
+# read), then stop it. It is waited for only while it is getting somewhere: three seconds
+# without progress means the terminal is frozen, and that must not hold the script. Every
+# line is in the file either way.
+viewer_done() {
+  [[ -n "$VIEWER" ]] || return 0
+  local i f fd="" size pos last="" idle=0 want
+  want="$(readlink -f "$CONSOLE" 2>/dev/null || true)"
+  for f in "/proc/$VIEWER/fd"/*; do
+    [[ -n "$want" && "$(readlink -f "$f" 2>/dev/null || true)" == "$want" ]] && { fd="${f##*/}"; break; }
+  done
+  for i in $(seq 1 300); do
+    sleep 0.2 || true
+    [[ -n "$fd" ]] || break
+    size="$(stat -c %s "$CONSOLE" 2>/dev/null || echo 0)"
+    pos="$(awk '/^pos:/{print $2}' "/proc/$VIEWER/fdinfo/$fd" 2>/dev/null || true)"
+    [[ -n "$pos" && "$pos" -lt "$size" ]] || break
+    if [[ "$pos" == "$last" ]]; then idle=$((idle + 1)); else idle=0; last="$pos"; fi
+    (( idle < 15 )) || break
+  done
+  sleep 0.3 || true
+  kill "$VIEWER" 2>/dev/null || true
+}
+if [[ -t 1 || -t 2 ]] && mkdir -p "$BACKUPS" 2>/dev/null && : >>"${LOG%.log}.console.log" 2>/dev/null; then
   CONSOLE="${LOG%.log}.console.log"
-  exec > >(trap - ERR; tee -a "$CONSOLE" || true) 2> >(trap - ERR; tee -a "$CONSOLE" >&2 || true)
+  if [[ -t 1 && -t 2 ]] && tail --version 2>/dev/null | grep -q GNU; then
+    # 9>&-: the viewer must not hold the deploy lock. --pid: it ends with this script
+    # even if this script is killed outright.
+    # From where the file ends NOW, by byte, worked out here and not in the background
+    # command: "the last 0 lines" is taken when tail opens the file, which can be after
+    # this script's first line is already in it.
+    VIEW_FROM=$(( $(stat -c %s "$CONSOLE" 2>/dev/null || echo 0) + 1 ))
+    tail -c "+$VIEW_FROM" -s 0.2 -f --pid=$$ "$CONSOLE" 2>/dev/null 9>&- &
+    VIEWER=$!
+    exec >>"$CONSOLE" 2>&1
+    trap viewer_done EXIT
+  else
+    # One of the two is a pipe or a file (… | less, > out.txt): keep both where the
+    # caller sent them, with a copy beside the log.
+    exec > >(trap - ERR; tee -a "$CONSOLE" || true) 2> >(trap - ERR; tee -a "$CONSOLE" >&2 || true)
+  fi
 fi
 
 case "${1:-}" in

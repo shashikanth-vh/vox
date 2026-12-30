@@ -96,6 +96,30 @@ use request-time DNS (`resolver 127.0.0.11 valid=10s`) and are immune.
 | Slow everything | Postgres under load, or STT saturating the CPU | `docker stats`; see §6 |
 | "no space left on device" | Disk | §7 |
 
+### An upgrade that seems stuck
+
+The running release is not touched until the new images are built, so a stuck upgrade is
+never an outage. From another terminal:
+
+```bash
+tail -f $(ls -t backups/deploy-*.console.log | head -1)   # everything the upgrade printed
+uptime; free -m                                            # is the machine working at all?
+ps -eo pid,etime,args | grep -E "prism-deploy.sh|compose .* build|buildx" | grep -v grep
+```
+
+- **The log is growing, or `pip` / `gcc` use CPU**: it is working. A release that changes
+  `packages/` reinstalls every image's dependencies and takes far longer than one that
+  only changes a service.
+- **The log has not moved for fifteen minutes and the machine is idle**: the build is hung.
+  Kill the `compose … build` and `buildx bake` processes (not `prism-deploy.sh`); the
+  script tries the build again after 30 seconds and keeps every step already finished.
+- **"another deploy is running"**: a process of the first run still holds the lock. Do not
+  delete the lock file; find the process with the `ps` line above.
+
+From release 428 the terminal the upgrade was started from can freeze or go away without
+stopping it. The script copied to the server is replaced by hand, from the zip:
+`unzip -o -j <release>.zip prism/deploy/prism-deploy.sh -d <root>/`.
+
 ### Data plane
 
 | Symptom | Cause | Fix |

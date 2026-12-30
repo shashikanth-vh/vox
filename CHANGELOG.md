@@ -61,6 +61,33 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **Deploy: an upgrade no longer stops when its terminal freezes (release 428).** The 427
+  upgrade on staging sat for an hour at "Preparing metadata" with the machine idle (load
+  0.25, the console log untouched for fifty minutes); killing the build made the script
+  retry, and the retry froze the same way. Since 423 every line the script and the build
+  printed went through `tee` to the terminal and to a copy, and `tee` writes the terminal
+  first: a terminal that is still there but has stopped taking output — a click in a
+  Windows console pauses it, so does Ctrl-S, or a laptop asleep — stopped the copy, then
+  the build behind it. 423 had covered a terminal that goes away, not one that freezes.
+  Reproduced here with a terminal that is never read: the old script hangs after 1,251
+  lines; the new one finishes.
+  - Nothing the script runs writes to the terminal now. Every line goes to
+    `backups/deploy-<stamp>.console.log`, and a separate viewer (`tail`) shows that file on
+    the terminal. If the terminal freezes or goes away, only the viewer waits or dies.
+  - At the end the script lets the viewer show what is left, but only while it is getting
+    somewhere (three seconds without progress and it stops waiting).
+  - The viewer does not hold the deploy lock, and ends with the script even if the script
+    is killed outright.
+  - Checked here against a terminal read normally, read slowly, never read, and closed
+    mid-run; with Ctrl-C and a hard kill; and the real script's own output through a
+    terminal. Not run on staging.
+  - No application change: the images of 427 are reused as they are.
+  **The script on the server is the old one until you replace it**: take the new one out
+  of the zip (`unzip -o -j prism_fixes428.zip prism/deploy/prism-deploy.sh -d
+  ~/prism_staging/`).
+  The slow part of the 427 build is separate and still there: 427 changed the two shared
+  packages, which every image installs first, so every image reinstalled its dependencies.
+
 - **Documents: the company's whole log under VOX, with a brief of it written by Sarvam; the
   company's news under PULSE (release 427).** Inframat's timeline held over a hundred
   entries — e-mails PULSE read, VOX conversations, a phone call — and Documents › Evam
