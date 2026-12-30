@@ -61,6 +61,22 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **The brief reads at a glance (release 430).** On staging the brief was one block of ten
+  lines with the things to act on at the bottom.
+  - **Summary:** Sarvam is asked for three or four short sentences (80 words); the first
+    stands as the lead. The lender-by-lender detail is no longer repeated in it.
+  - **Where it stands with each:** every lender has a row and a **stage** — Disbursed,
+    Sanctioned, Term sheet, In discussion, Stalled or Declined — with the count of each
+    above the rows. The stage is Sarvam's reading of the log, from a fixed list; one it
+    does not give, or gives in other words, is simply not shown.
+  - **Open next steps** and **To watch** stand beside the summary, not under everything:
+    each step says who owes it and by when, where the log says. On a phone they come
+    straight after the summary.
+  - The counts of e-mails, calls and VOX conversations are set out under the title.
+  - A brief written before this release still shows, in the new layout, without stages;
+    its dates read "3 Dec 2026", and the company is left out of its own list of parties.
+    **Write again** gives it the stages and the owners.
+
 - **Cipher holds what PRISM writes: IRG reports and CAM drafts are filed; and what a
   recording of staging on 427 showed (release 429).**
   - **IRG → Cipher › IRG.** A finished Full IRG report was kept as a version and handed over

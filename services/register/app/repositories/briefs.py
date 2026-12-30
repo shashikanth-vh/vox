@@ -101,23 +101,41 @@ def line(t: Interaction) -> dict[str, Any]:
     return {k: v for k, v in out.items() if v}
 
 
+STAGES = ("Disbursed", "Sanctioned", "Term sheet", "In discussion", "Stalled", "Declined")
+
+
 def clean(brief: Any) -> dict[str, Any] | None:
-    """The writer's answer cut to the shape the screen shows; None when it says nothing."""
+    """The writer's answer cut to the shape the screen shows; None when it says nothing.
+    ``parties`` may carry a ``stage`` (one of STAGES); an open step is ``{"what", "who",
+    "by"}`` — a plain sentence, as briefs before release 430 had, becomes its ``what``."""
     if not isinstance(brief, dict):
         return None
     text = " ".join(str(brief.get("brief") or "").split())[:2400]
     if not text:
         return None
+    stage = {x.lower(): x for x in STAGES}
     parties = []
     for p in brief.get("parties") or []:
         if isinstance(p, dict) and _short(p.get("party"), 80) and _short(p.get("status"), 400):
-            parties.append({"party": _short(p.get("party"), 80), "status": _short(p.get("status"), 400)})
+            row = {"party": _short(p.get("party"), 80), "status": _short(p.get("status"), 400)}
+            said = stage.get(_short(p.get("stage"), 40).lower())
+            parties.append({**row, **({"stage": said} if said else {})})
 
     def strings(key: str, most: int) -> list[str]:
         v = brief.get(key) or []
         return [_short(x, 300) for x in (v if isinstance(v, list) else [v]) if _short(x, 300)][:most]
 
-    return {"brief": text, "parties": parties[:14], "open": strings("open", 10), "watch": strings("watch", 8)}
+    steps = []
+    v = brief.get("open") or []
+    for x in (v if isinstance(v, list) else [v]):
+        if isinstance(x, dict):
+            step = {"what": _short(x.get("what"), 300), "who": _short(x.get("who"), 80),
+                    "by": _short(x.get("by"), 40)}
+        else:
+            step = {"what": _short(x, 300)}
+        if step["what"]:
+            steps.append({k: val for k, val in step.items() if val})
+    return {"brief": text, "parties": parties[:14], "open": steps[:10], "watch": strings("watch", 8)}
 
 
 async def stored(session: AsyncSession, tenant_id: uuid.UUID,

@@ -36,8 +36,19 @@ def test_the_writers_answer_is_cut_to_what_the_screen_shows():
     out = briefs.clean(BRIEF)
     assert out == {"brief": "Inframat is raising ₹30 Cr; IndusInd has issued a revised sanction.",
                    "parties": [{"party": "IndusInd Bank", "status": "Revised sanction, 14 Dec"}],
-                   "open": ["Send AU details on letterhead"], "watch": ["CEO's past defaults"]}
+                   "open": [{"what": "Send AU details on letterhead"}], "watch": ["CEO's past defaults"]}
     assert briefs.clean({"brief": " "}) is None and briefs.clean("text") is None
+    # 430: a lender's stage, and who owes each step by when
+    out = briefs.clean({"brief": "x", "parties": [
+        {"party": "IndusInd Bank", "stage": "sanctioned", "status": "Revised sanction, 14 Dec"},
+        {"party": "Credlix", "stage": "Almost there", "status": "Waiting on GST data"}],
+        "open": [{"who": "Evam Finance", "what": "Send the signed KFS", "by": "5 Jan 2027"},
+                 {"who": "The company", "what": " "}, "Chase HDFC"]})
+    assert out["parties"] == [
+        {"party": "IndusInd Bank", "status": "Revised sanction, 14 Dec", "stage": "Sanctioned"},
+        {"party": "Credlix", "status": "Waiting on GST data"}]
+    assert out["open"] == [{"what": "Send the signed KFS", "who": "Evam Finance", "by": "5 Jan 2027"},
+                           {"what": "Chase HDFC"}]
 
 
 async def test_a_brief_is_asked_for_written_and_goes_stale_with_the_log(client: AsyncClient):

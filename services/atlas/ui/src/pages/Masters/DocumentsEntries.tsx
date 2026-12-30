@@ -44,25 +44,127 @@ const SHOWN_AT_FIRST = 40;
 
 /* ------------------------------------------------------------------ the brief */
 
-function BriefList({ title, items, empty }: { title: string; items: string[]; empty: string }) {
+const label = { fontSize: 11, fontWeight: 700, letterSpacing: 0.4, textTransform: 'uppercase' as const, color: tokens.muted };
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** "2026-12-03" as people write it. Briefs written before release 429 carry such dates. */
+const human = (t: string) => String(t || '').replace(/\b(20\d\d)-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b/g,
+  (_, y, m, d) => `${Number(d)} ${MONTHS[Number(m) - 1]} ${y}`).replace(/\bEVM Finance\b/g, 'Evam Finance');
+
+// Where a lender stands, in the desk's words; colour is never the only sign — the word is on the chip.
+const STAGE: Record<string, { bg: string; fg: string }> = {
+  Disbursed: { bg: tokens.ok, fg: '#fff' },
+  Sanctioned: { bg: tokens.okBg, fg: tokens.ok },
+  'Term sheet': { bg: '#E8EEF7', fg: tokens.lend },
+  'In discussion': { bg: tokens.paper, fg: tokens.muted },
+  Stalled: { bg: '#FBF1E2', fg: '#8A5A10' },
+  Declined: { bg: tokens.badBg, fg: tokens.bad },
+};
+const STAGE_ORDER = Object.keys(STAGE);
+
+function StageChip({ stage }: { stage?: string }) {
+  const c = stage ? STAGE[stage] : undefined;
+  if (!c) return null;
   return (
-    <Box sx={{ flex: 1, minWidth: 0 }}>
-      <Typography sx={{ fontSize: 11.5, fontWeight: 700, color: tokens.muted, textTransform: 'uppercase', letterSpacing: 0.4, mb: 0.5 }}>
-        {title}
-      </Typography>
-      {items.length === 0
-        ? <Typography sx={{ fontSize: 13, color: tokens.muted }}>{empty}</Typography>
-        : (
-          <Box component="ul" sx={{ m: 0, pl: 2.25 }}>
-            {items.map((x) => <Typography component="li" key={x} sx={{ fontSize: 13.5, lineHeight: 1.5, mb: 0.35 }}>{x}</Typography>)}
+    <Box component="span" sx={{ display: 'inline-block', fontSize: 11, fontWeight: 700, px: 0.9, py: '2px', borderRadius: '5px',
+      bgcolor: c.bg, color: c.fg, whiteSpace: 'nowrap', lineHeight: 1.4 }}>{stage}</Box>
+  );
+}
+
+const ABBREV = /(?:^|\s)(?:pvt|ltd|rs|mr|mrs|ms|dr|no|co|inc|st|vs|approx|[A-Z])$/i;
+/** The first sentence, to lead with — never cut at "Pvt." or "Rs." */
+function lead(text: string): [string, string] {
+  const re = /\.\s+(?=[A-Z₹])/g;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    const before = text.slice(0, m.index);
+    if (before.length < 40 || ABBREV.test(before)) continue;
+    return before.length <= 280 ? [`${before}.`, text.slice(m.index + m[0].length)] : ['', text];
+  }
+  return ['', text];
+}
+
+/** The brief itself: what a colleague reads in a minute. The summary and where it stands
+ *  with each lender on the left; what is owed and what to watch beside them, not under. */
+function BriefBody({ text, companyName }: { text: NonNullable<LogBrief['brief']>; companyName?: string }) {
+  const own = companyName ? squash(tradingName(companyName)) : '';
+  const parties = text.parties.filter((p) => !own || squash(tradingName(p.party)) !== own);
+  const [first, rest] = lead(human(text.brief));
+  const staged = STAGE_ORDER.map((st) => [st, parties.filter((p) => p.stage === st).length] as const).filter(([, n]) => n > 0);
+  const steps = text.open.map((o) => (typeof o === 'string' ? { what: human(o) } : { ...o, what: human(o.what), by: o.by ? human(o.by) : undefined }));
+  return (
+    // Side by side on a wide screen; on a narrow one what is owed comes straight after the
+    // summary, before the lender-by-lender detail.
+    <Box sx={{ display: 'grid', columnGap: 3, rowGap: 2,
+      gridTemplateColumns: { xs: '1fr', lg: 'minmax(0, 1.55fr) minmax(280px, 1fr)' },
+      gridTemplateAreas: { xs: '"summary" "side" "parties"', lg: '"summary side" "parties side"' },
+      gridTemplateRows: { lg: 'auto 1fr' } }}>
+      <Box sx={{ minWidth: 0, gridArea: 'summary' }}>
+        <Typography sx={{ ...label, mb: 0.6 }}>Summary</Typography>
+        {first && <Typography sx={{ fontSize: 16, fontWeight: 600, lineHeight: 1.5, color: tokens.ink, mb: 0.75, maxWidth: '74ch' }}>{first}</Typography>}
+        <Typography sx={{ fontSize: 14.5, lineHeight: 1.65, color: tokens.ink, maxWidth: '74ch' }}>{rest}</Typography>
+      </Box>
+
+      <Box sx={{ minWidth: 0, gridArea: 'side', display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+        <Box sx={{ border: `1px solid ${tokens.line}`, borderRadius: 1.5, p: 1.5 }}>
+          <Typography sx={{ ...label, mb: 0.75 }}>Open next steps{steps.length ? ` · ${steps.length}` : ''}</Typography>
+          {steps.length === 0 ? <Typography sx={{ fontSize: 13, color: tokens.muted }}>None open in the log.</Typography> : (
+            <Box component="ul" sx={{ m: 0, p: 0, listStyle: 'none' }}>
+              {steps.map((o, i) => (
+                <Box component="li" key={`${o.what}-${i}`} sx={{ display: 'flex', gap: 1, py: 0.7, borderTop: i ? `1px solid ${tokens.line}` : 'none' }}>
+                  <Box aria-hidden sx={{ width: 13, height: 13, mt: '4px', flexShrink: 0, border: `1.5px solid ${tokens.teal}`, borderRadius: '3px' }} />
+                  <Box sx={{ minWidth: 0 }}>
+                    <Typography sx={{ fontSize: 13.5, lineHeight: 1.5, color: tokens.ink }}>
+                      {'who' in o && o.who ? <b>{o.who}: </b> : null}{o.what}
+                    </Typography>
+                    {'by' in o && o.by && <Typography sx={{ fontSize: 12, color: tokens.muted }}>by {o.by}</Typography>}
+                  </Box>
+                </Box>
+              ))}
+            </Box>
+          )}
+        </Box>
+        <Box sx={{ border: `1px solid ${tokens.line}`, borderRadius: 1.5, p: 1.5 }}>
+          <Typography sx={{ ...label, mb: 0.75 }}>To watch{text.watch.length ? ` · ${text.watch.length}` : ''}</Typography>
+          {text.watch.length === 0 ? <Typography sx={{ fontSize: 13, color: tokens.muted }}>Nothing flagged in the log.</Typography> : (
+            <Box component="ul" sx={{ m: 0, p: 0, listStyle: 'none' }}>
+              {text.watch.map((w, i) => (
+                <Typography component="li" key={`${w}-${i}`} sx={{ fontSize: 13.5, lineHeight: 1.5, color: tokens.ink, pl: 1.25, my: 0.75,
+                  borderLeft: `3px solid ${tokens.warn}` }}>{human(w)}</Typography>
+              ))}
+            </Box>
+          )}
+        </Box>
+      </Box>
+      <Box sx={{ minWidth: 0, gridArea: 'parties' }}>
+        {parties.length > 0 && (
+          <Box>
+            <Box sx={{ display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', columnGap: 1.25, rowGap: 0.25, mb: 0.5 }}>
+              <Typography sx={label}>Where it stands with each · {parties.length}</Typography>
+              {staged.length > 0 && (
+                <Typography sx={{ fontSize: 12, color: tokens.muted }}>
+                  {staged.map(([st, n]) => `${st} ${n}`).join(' · ')}
+                </Typography>
+              )}
+            </Box>
+            {parties.map((p, i) => (
+              <Box key={p.party} sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'minmax(140px, 210px) 1fr' }, columnGap: 2, rowGap: 0.4,
+                py: 1, borderTop: i ? `1px solid ${tokens.line}` : 'none', alignItems: 'start' }}>
+                <Box sx={{ minWidth: 0 }}>
+                  <Typography sx={{ fontSize: 14, fontWeight: 700, color: tokens.ink, overflowWrap: 'anywhere' }}>{p.party}</Typography>
+                  {p.stage && <Box sx={{ mt: 0.4 }}><StageChip stage={p.stage} /></Box>}
+                </Box>
+                <Typography sx={{ fontSize: 13.5, lineHeight: 1.55, color: tokens.ink }}>{human(p.status)}</Typography>
+              </Box>
+            ))}
           </Box>
         )}
+      </Box>
+
     </Box>
   );
 }
 
 /** The brief of the company's whole log, above the log. */
-export function LogBriefPanel({ entityId }: { entityId: string }) {
+export function LogBriefPanel({ entityId, companyName }: { entityId: string; companyName?: string }) {
   const qc = useQueryClient();
   const key = ['explorer', 'brief', entityId];
   const q = useQuery({
@@ -119,10 +221,15 @@ export function LogBriefPanel({ entityId }: { entityId: string }) {
           </Button>
         )}
       </Box>
-      <Typography sx={{ px: 2, pt: 0.25, fontSize: 12.5, color: tokens.muted }}>
-        {[span, ...f.kinds.map((k) => `${k.count} ${k.label}${k.count === 1 ? '' : 's'}`),
-          f.open ? `${f.open} with a next step` : ''].filter(Boolean).join(' · ')}
-      </Typography>
+      <Box sx={{ px: 2, pt: 0.75, display: 'flex', alignItems: 'center', flexWrap: 'wrap', columnGap: 1.25, rowGap: 0.5 }}>
+        {span && <Typography sx={{ fontSize: 12.5, color: tokens.muted }}>{span}</Typography>}
+        {f.kinds.map((k) => (
+          <Box key={k.kind} component="span" sx={{ fontSize: 12, color: tokens.ink, bgcolor: tokens.paper, borderRadius: '5px', px: 0.9, py: '2px' }}>
+            <b style={{ fontVariantNumeric: 'tabular-nums' }}>{k.count}</b> {k.label}{k.count === 1 ? '' : 's'}
+          </Box>
+        ))}
+        {f.open > 0 && <Typography sx={{ fontSize: 12.5, color: tokens.muted }}>{f.open} with a next step</Typography>}
+      </Box>
 
       <Box sx={{ px: 2, py: 1.5 }}>
         {b.error && (
@@ -148,34 +255,13 @@ export function LogBriefPanel({ entityId }: { entityId: string }) {
         {!text && !b.writing && !b.error && !askError && (
           <Typography sx={{ fontSize: 13, color: tokens.muted }}>No brief has been written yet.</Typography>
         )}
+        {text && <BriefBody text={text} companyName={companyName} />}
         {text && (
-          <>
-            <Typography sx={{ fontSize: 14.5, lineHeight: 1.6, color: tokens.ink, maxWidth: '86ch' }}>{text.brief}</Typography>
-            {text.parties.length > 0 && (
-              <Box sx={{ mt: 1.75 }}>
-                <Typography sx={{ fontSize: 11.5, fontWeight: 700, color: tokens.muted, textTransform: 'uppercase', letterSpacing: 0.4, mb: 0.5 }}>
-                  Where it stands with each
-                </Typography>
-                <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'minmax(120px, 220px) 1fr' }, columnGap: 2, rowGap: { xs: 0.25, sm: 0.6 } }}>
-                  {text.parties.map((p) => (
-                    <Box key={p.party} sx={{ display: 'contents' }}>
-                      <Typography sx={{ fontSize: 13.5, fontWeight: 600, color: tokens.ink, mt: { xs: 0.75, sm: 0 } }}>{p.party}</Typography>
-                      <Typography sx={{ fontSize: 13.5, lineHeight: 1.5, color: tokens.ink }}>{p.status}</Typography>
-                    </Box>
-                  ))}
-                </Box>
-              </Box>
-            )}
-            <Stack direction={{ xs: 'column', md: 'row' }} spacing={{ xs: 1.5, md: 3 }} sx={{ mt: 1.75 }}>
-              <BriefList title="Open next steps" items={text.open} empty="None open in the log." />
-              <BriefList title="To watch" items={text.watch} empty="Nothing flagged in the log." />
-            </Stack>
-            <Typography sx={{ mt: 1.5, fontSize: 12, color: tokens.muted }}>
-              Written{(b.engine || '').startsWith('sarvam') ? ' with Sarvam' : ''} on {dayTime(b.written_at)} from {many(b.covers, 'entry', 'entries')}
-              {!b.writing && b.stale && b.new_since > 0 ? ` · ${many(b.new_since, 'entry', 'entries')} added since` : ''}
-              . A summary of the log below — open an entry on the company's timeline for its full note.
-            </Typography>
-          </>
+          <Typography sx={{ mt: 1.75, pt: 1.25, borderTop: `1px solid ${tokens.line}`, fontSize: 12, color: tokens.muted }}>
+            Written{(b.engine || '').startsWith('sarvam') ? ' with Sarvam' : ''} on {dayTime(b.written_at)} from {many(b.covers, 'entry', 'entries')}
+            {!b.writing && b.stale && b.new_since > 0 ? ` · ${many(b.new_since, 'entry', 'entries')} added since` : ''}
+            . A summary of the log below — open an entry on the company's timeline for its full note.
+          </Typography>
         )}
       </Box>
     </Box>
@@ -334,7 +420,7 @@ export function FolderEntries({ code, entityId, companyName, records }: {
 
   return (
     <>
-      {log && entityId && <LogBriefPanel entityId={entityId} />}
+      {log && entityId && <LogBriefPanel entityId={entityId} companyName={companyName} />}
       {news && live.isFetching && rows.length === 0 && (
         <Typography role="status" sx={{ fontSize: 13, color: tokens.muted, mb: 1.5 }}>Searching PULSE for {companyName}…</Typography>
       )}

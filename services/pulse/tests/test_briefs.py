@@ -100,6 +100,13 @@ def test_the_brief_is_tidied_where_the_model_does_not_follow_the_prompt():
     assert [p["party"] for p in got["parties"]] == ["IndusInd Bank", "Inframat Industries Pvt Ltd"]
     assert got["parties"][0]["status"] == "As of 14 Dec 2026 it awaits the accepted letter."
     assert got["open"] == ["Evam Finance to send the KFS by 5 Jan 2027."]
+    # 430: a stage the screen knows is kept in its own spelling; any other is left out
+    got = briefs.tidy({"brief": "x", "parties": [{"party": "A Bank", "stage": "term sheet", "status": "s"},
+                                                  {"party": "B Bank", "stage": "Nearly done", "status": "s"}],
+                       "open": [{"who": "EVM Finance", "what": "Send the KFS", "by": "2027-01-05"}]}, "Acme")
+    assert got["parties"] == [{"party": "A Bank", "status": "s", "stage": "Term sheet"},
+                              {"party": "B Bank", "status": "s"}]
+    assert got["open"] == [{"who": "Evam Finance", "what": "Send the KFS", "by": "5 Jan 2027"}]
     # a figure that only looks like a date is left alone
     assert briefs.tidy({"brief": "Ref 2026-13-40 and A/c 12026-12-291.", "parties": []}, "X")["brief"] == (
         "Ref 2026-13-40 and A/c 12026-12-291.")

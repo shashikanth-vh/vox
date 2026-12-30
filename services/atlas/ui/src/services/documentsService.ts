@@ -161,7 +161,14 @@ export interface FolderRecord {
 /** The brief of everything logged against a company (release 427). PULSE writes it with
  *  Sarvam; the register says what it covers and whether the log has moved on since. */
 export interface LogBrief {
-  brief: { brief: string; parties: { party: string; status: string }[]; open: string[]; watch: string[] } | null;
+  brief: {
+    brief: string;
+    /** `stage` from release 430: Disbursed, Sanctioned, Term sheet, In discussion, Stalled, Declined. */
+    parties: { party: string; status: string; stage?: string }[];
+    /** A plain sentence in briefs written before 430; who / what / by after. */
+    open: (string | { what: string; who?: string; by?: string })[];
+    watch: string[];
+  } | null;
   written_at?: string | null; engine?: string | null;
   covers: number; total: number; new_since: number;
   stale: boolean; writing: boolean; stuck: boolean; error?: string | null;
