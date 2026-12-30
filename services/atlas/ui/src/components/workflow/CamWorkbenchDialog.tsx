@@ -310,8 +310,11 @@ export default function CamWorkbenchDialog({ action, subjectId, entityId, onClos
           defaults.example?.id);
       }
       const unread = (state.documents || []).filter((d: any) => d.reason);
+      // From 429 the draft is also filed in the company's documents, under Cipher › CAM.
+      const filed = state.filed_document ? ' A copy is filed in Documents › Cipher › CAM.'
+        : state.filed_note ? ` The copy for the company's documents was ${state.filed_note}.` : '';
       return `CAM generated (${state.calls} drafting steps) and downloaded as Word — verify it, `
-        + 'make any updates, then upload the completed CAM.'
+        + 'make any updates, then upload the completed CAM.' + filed
         + (unread.length ? ` ${unread.length} item(s) could not be used: `
           + unread.map((d: any) => `${d.document || d.section}: ${d.reason}`).join('; ') : '')
         + usageLine(state.usage);

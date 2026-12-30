@@ -1431,6 +1431,42 @@ def mount_cam(app: Any, settings: Any, *, denied: Any, verified_email: Any,
             raise RuntimeError(f"the register refused the workbench turn "
                                f"(HTTP {r.status_code}): {r.text[:300]}")
 
+    async def _file_draft(request: Request, caller: Any, who: str, lending_id: str,
+                          report: dict[str, Any], draft: str) -> dict[str, Any]:
+        """Put a CAM draft PRISM has just written in the company's Cipher › CAM folder, as a
+        Word file (release 429). Until now a draft lived only in the workbench until it was
+        finalised, and the folder made for it stayed empty for every CAM still in work.
+        Filed as the person who generated it. A draft that cannot be filed is still the
+        workbench's draft: the reason goes back beside it, the generation is never failed."""
+        version = report.get("report_version")
+        now = _dt.datetime.now(_dt.UTC)
+        title = f"CAM v{version} draft – {now:%d %b %Y}"
+        try:
+            blob = markdown_to_docx(draft, None, cam=True)
+            up_path = f"/v1/lending/{lending_id}/documents/upload"
+            up = await request.app.state.http.post(
+                f"{base}{up_path}",
+                files={"file": (f"CAM v{version} draft - {now:%Y-%m-%d %H%M}.docx", blob,
+                                "application/vnd.openxmlformats-officedocument."
+                                "wordprocessingml.document")},
+                data={"section": "Sanction", "title": title, "doc_type": "CAM", "status": "On File"},
+                headers=_reg_headers(request, caller, who, "POST", up_path))
+        except Exception as exc:  # noqa: BLE001 — the draft itself is safe in the workbench
+            _tlog.warning("cam_draft_not_filed lending=%s error=%s", lending_id, exc)
+            return {"filed_document": None,
+                    "filed_note": f"not filed in Cipher › CAM ({type(exc).__name__})"}
+        if up.status_code == 409:               # the very same file is there already
+            return {"filed_document": None, "filed_note": None}
+        if up.status_code >= 300:
+            _tlog.warning("cam_draft_not_filed lending=%s http=%s", lending_id, up.status_code)
+            return {"filed_document": None,
+                    "filed_note": "not filed in Cipher › CAM (the Register answered "
+                                  f"HTTP {up.status_code})"}
+        try:
+            return {"filed_document": str((up.json() or {}).get("id") or "") or None, "filed_note": None}
+        except ValueError:
+            return {"filed_document": None, "filed_note": None}
+
     @app.get("/v1/cam/doc-text", tags=["CAM"],
              summary="What the engine will actually read from one document")
     async def cam_doc_text(doc_id: str, request: Request) -> Any:
@@ -1780,8 +1816,9 @@ def mount_cam(app: Any, settings: Any, *, denied: Any, verified_email: Any,
         except RuntimeError as exc:
             return problem(502, "Drafting failed", f"{exc} The CAM version stays open — "
                            "retry the generation; nothing was filed.")
+        filed = await _file_draft(request, caller, who, lending_id, report, draft)
         return {"report_id": report["id"], "report_version": report["report_version"],
-                "engine": engine.name, "draft_md": draft,
+                "engine": engine.name, "draft_md": draft, **filed,
                 "included": included, "skipped": skipped, "usage": meter.summary()["llm"]}
 
     @app.post("/v1/cam/{lending_id}/refine", tags=["CAM"],
@@ -2224,6 +2261,7 @@ def mount_cam(app: Any, settings: Any, *, denied: Any, verified_email: Any,
                                f"[generate — {job.get('mode')}] documents: "
                                + ", ".join(d.name for d in docs))
             await _record_turn(ctx, caller, who, report["id"], "assistant", draft, draft=draft)
+            job.update(await _file_draft(ctx, caller, who, str(job["lending_id"]), report, draft))
             if undrafted:
                 # Filed with gaps: what was paid for stays for the regenerate, which asks only
                 # for the missing parts, and the job says the earlier memo was replaced.

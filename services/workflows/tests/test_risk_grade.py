@@ -104,7 +104,8 @@ class _Register:
         u = str(url)
         if u.endswith("/v1/irg-versions"):
             self.versions = [*getattr(self, "versions", []), kw["json"]]
-            return httpx.Response(201, json={"version_no": len(self.versions)},
+            return httpx.Response(201, json={"version_no": len(self.versions), "document_id": "doc-irg-1",
+                                             "filing_note": None},
                                   request=httpx.Request("POST", u))
         raise AssertionError(f"unexpected write {u}")
 

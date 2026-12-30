@@ -31,6 +31,7 @@ per company AND per visible-section set (24 h, in memory; "Regrade" computes afr
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import re
 import time
@@ -1158,6 +1159,12 @@ def mount_risk_grade(app: Any, settings: Any, *, denied: Any, verified_email: An
                             for x in grade.get("pillars") or [] if isinstance(x, dict)],
                 "report_md": md, "qa": qa if isinstance(qa, dict) else None,
                 "manifest": man, "fingerprint": fp}
+        # The Word report goes with it: the Register files it in the company's
+        # Cipher › IRG folder (release 429), so the grade is on file, not only a download.
+        try:
+            body["report_docx_b64"] = base64.b64encode(markdown_to_docx(md, None, cam=True)).decode()
+        except Exception as exc:  # noqa: BLE001 — the version is still kept, with its text
+            log.warning("irg_docx_failed", extra={"company": company, "error": str(exc)})
         try:
             r = await ctx.app.state.http.post(f"{base}{path}", json=body,
                                               headers=reg_headers(ctx, caller, who, "POST", path))
@@ -1327,7 +1334,9 @@ def mount_risk_grade(app: Any, settings: Any, *, denied: Any, verified_email: An
                     except Exception as exc:  # noqa: BLE001 — the report is never lost to this
                         kept, why_not = None, f"not kept in the IRG history ({type(exc).__name__})"
                         log.warning("irg_version_failed", extra={"company": company, "error": str(exc)})
-                    job.update(version=(kept or {}).get("version_no"), version_note=why_not)
+                    job.update(version=(kept or {}).get("version_no"),
+                               version_note=why_not or (kept or {}).get("filing_note"),
+                               filed_document=(kept or {}).get("document_id"))
                 else:
                     job.update(version_note="not kept in the IRG history: the company has no "
                                             "client master record")

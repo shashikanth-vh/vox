@@ -665,7 +665,9 @@ def people_of(docs: Any, company: list[str] | None = None) -> dict[str, Any]:
 _NOT_A_NAME = frozenset("""bank banks limited ltd private pvt llp loan loans no number mobile percentage
 category series party branch gst gstin gstn invoice finance financial funding reasons reason material
 paper demand capital working facility institution equity inventory channel beneficiary buyer seller
-credit debit days total amount account statement certificate details nagar road street india""".split())
+credit debit days total amount account statement certificate details nagar road street india
+microsoft excel worksheet workbook spreadsheet word office powerpoint presentation untitled adobe acrobat
+camscanner scanner whatsapp whats app image screenshot google sheets slides notepad""".split())
 
 
 def _a_persons_name(name: str, company: list[str]) -> bool:
@@ -781,8 +783,9 @@ def place(doc: Any, products: dict[str, list[dict[str, Any]]] | None = None,
             read = ""
         who = said or whose or read
         if not who and people is not None:
+            spelt = persons.from_name(name, company) or ""
             who = (persons.match(name, people.get("known") or [], company)
-                   or persons.from_name(name, company) or "")
+                   or (spelt if _a_persons_name(spelt, company) else ""))
             if who:
                 who = next((k for k in people.get("known") or [] if persons.same(k, who)), who)
         out["person"] = alias.get(who, who) or None

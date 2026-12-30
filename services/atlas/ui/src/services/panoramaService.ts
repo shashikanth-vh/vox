@@ -308,10 +308,11 @@ export const panoramaService = {
   /** The IRG report: the CAM's reading of every document, the rubric's grade on it,
    *  and every pillar explained — a job of minutes (about 20 the first time, faster
    *  after a CAM on the same file). ``onProgress`` gets the job's stage as it moves;
-   *  the Word file lands in the browser's downloads. */
+   *  the Word file lands in the browser's downloads and, for a new version, in the
+   *  company's Cipher › IRG folder. */
   async fullIrgReport(entityId: string | null, company: string,
                       onProgress?: (stage: string, done: number, total: number) => void,
-                      ): Promise<void> {
+                      ): Promise<{ version?: number; filed: boolean; note?: string }> {
     const start = await orchestrator.post<any>('/v1/panorama/risk-grade/full',
       { company, entity_id: entityId }, { timeoutMs: 90_000 });
     const id = start.job_id as string;
@@ -330,7 +331,8 @@ export const panoramaService = {
         a.click();
         a.remove();
         setTimeout(() => URL.revokeObjectURL(a.href), 30_000);
-        return;
+        // From 429 a new version's report is also filed in the company's Cipher › IRG folder.
+        return { version: job.version || undefined, filed: !!job.filed_document, note: job.version_note || undefined };
       }
     }
     throw new Error('The IRG report is still running — try again later.');

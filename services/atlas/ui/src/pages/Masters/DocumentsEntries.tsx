@@ -13,7 +13,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Box, Button, Chip, Skeleton, Stack, TextField, Typography } from '@mui/material';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { documentsService, type FolderRecord, type LogBrief } from '../../services/documentsService';
-import { classify, SEV_LABEL, SEV_OF } from '../../services/newsService';
+import { classify, SEV_LABEL, SEV_OF, tradingName } from '../../services/newsService';
 import { pulseService } from '../../services/pulseService';
 import { tokens } from '../../theme';
 
@@ -190,23 +190,73 @@ const when = (seen: string) => {
   return m ? `${m[1]}-${m[2]}-${m[3]}T00:00:00Z` : undefined;
 };
 
-/** What PULSE's own search finds for the company now, as entries of the folder. */
-async function pulseNews(name: string): Promise<{ items: FolderRecord[]; error?: string }> {
+const ENTITY: Record<string, string> = { nbsp: ' ', amp: '&', quot: '"', apos: "'", lt: '<', gt: '>', ndash: '–', mdash: '—', rsquo: '’', lsquo: '‘' };
+/** A feed's text as words: its HTML entities read, its tags and doubled spaces gone. */
+export const plain = (t: unknown) => String(t ?? '')
+  .replace(/<[^>]+>/g, ' ')
+  .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+  .replace(/&([a-z]+);/gi, (m, n) => ENTITY[n.toLowerCase()] ?? m)
+  .replace(/\s+/g, ' ').trim();
+const squash = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, '');
+
+// Words too common to name a company by themselves: "Quality Bio Green" is not every
+// headline with "quality" in it.
+const COMMON = new Set(('quality green bio energy energies solar power renewable renewables sustainable sustainability '
+  + 'solutions industries enterprises india indian infra capital finance financial tech technologies systems global '
+  + 'international national premier prime royal super shree shri sri sai new first united universal advanced modern '
+  + 'standard general clean eco natural future smart digital classic supreme perfect excel star golden silver').split(' '));
+
+/**
+ * Whether a headline (with its excerpt) names this company. A news search by name also
+ * returns its namesakes — "Srichakra Polyplast" brought back TVS Srichakra, the tyre
+ * maker, and "Quality Bio Green" brought back Bio Green Med (staging, 30 Dec 2026).
+ * It names the company when it carries the first two words of the name together, or the
+ * first word alone when that word is the company's own (six letters or more, not a common
+ * word) and is not the tail of another firm's name ("TVS Srichakra").
+ */
+export function namesCompany(company: string): (text: string) => boolean {
+  const words = tradingName(company).replace(/\(.*?\)/g, ' ').split(/[^A-Za-z0-9&]+/).filter(Boolean);
+  const first = (words[0] || '').toLowerCase();
+  const two = words.length >= 2 ? squash(words.slice(0, 2).join('')) : '';
+  const own = first.length >= 6 && !COMMON.has(first);
+  return (text: string) => {
+    if (!first) return true;
+    const flat = squash(text);
+    if (two ? flat.includes(two) : flat.includes(first)) return true;
+    if (!own) return false;
+    const re = new RegExp(`\\b${first.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'gi');
+    for (let m = re.exec(text); m; m = re.exec(text)) {
+      const before = text.slice(0, m.index).trimEnd().split(/\s+/).pop() || '';
+      if (!/^[A-Z][A-Z&.]+$/.test(before)) return true;       // not "TVS Srichakra", "JSW Acme"
+    }
+    return false;
+  };
+}
+
+/** What PULSE's own search finds for the company now, as entries of the folder: those
+ *  that name the company, and the rest of what the search returned. */
+async function pulseNews(name: string): Promise<{ items: FolderRecord[]; others: FolderRecord[]; error?: string }> {
   const r = await pulseService.search(name);
-  if (!r.ok) return { items: [], error: r.error };
+  if (!r.ok) return { items: [], others: [], error: r.error };
+  const about = namesCompany(name);
   const items: FolderRecord[] = [];
+  const others: FolderRecord[] = [];
   for (const a of r.data?.articles || []) {
-    const title = String(a.title || a.headline || '').trim();
+    const title = plain(a.title || a.headline);
     const url = String(a.url || '');
     if (!title || !/^https?:\/\//i.test(url)) continue;
     const sev: keyof typeof SEV_LABEL = (a.severity && SEV_OF[a.severity]) || classify(title)[0];
-    items.push({
+    // An excerpt that only repeats the headline says nothing more.
+    const excerpt = plain(a.reason || a.snippet || a.description);
+    const more = excerpt && !squash(excerpt).startsWith(squash(title).slice(0, 40)) ? excerpt : '';
+    const rec: FolderRecord = {
       id: `pulse:${url}`, title, url, at: when(a.seendate || a.when || a.published_at || ''),
-      note: [a.source || a.domain, a.via, a.reason].filter(Boolean).join(' · '),
+      note: [plain(a.source || a.domain), plain(a.via), more].filter(Boolean).join(' · '),
       tone: SEV_LABEL[sev].toLowerCase() as FolderRecord['tone'], kind: 'news', kind_label: 'News',
-    });
+    };
+    (about(`${title}. ${excerpt}`) ? items : others).push(rec);
   }
-  return { items };
+  return { items, others };
 }
 
 /* ------------------------------------------------------------------ the entries of a folder */
@@ -247,12 +297,23 @@ export function FolderEntries({ code, entityId, companyName, records }: {
     enabled: code === 'in_pulse' && !!companyName && documentsService.live, staleTime: 5 * 60_000, retry: false,
   });
 
+  const byDate = (a: FolderRecord, b: FolderRecord) => (b.at || '').localeCompare(a.at || '');
   const rows = useMemo(() => {
     if (code !== 'in_pulse') return records;
     const seen = new Set(records.map((r) => r.url).filter(Boolean));
     const found = (live.data?.items || []).filter((r) => !seen.has(r.url));
-    return [...records, ...found].sort((a, b) => (b.at || '').localeCompare(a.at || ''));
+    return [...records.map((r) => ({ ...r, title: plain(r.title), note: plain(r.note) })), ...found].sort(byDate);
   }, [code, records, live.data]);
+  // What the search returned that does not name the company: shown apart, never mixed in.
+  const others = useMemo(() => {
+    if (code !== 'in_pulse') return [];
+    const seen = new Set(records.map((r) => r.url).filter(Boolean));
+    return (live.data?.others || []).filter((r) => !seen.has(r.url)).sort(byDate);
+  }, [code, records, live.data]);
+  // Folded away beside news that names the company; open when they are all there is.
+  const [othersOpen, setOthersOpen] = useState<boolean | null>(null);
+  useEffect(() => { setOthersOpen(null); }, [code, entityId]);
+  const showOthers = othersOpen ?? rows.length === 0;
 
   const kinds = useMemo(() => {
     const n = new Map<string, { label: string; count: number }>();
@@ -303,7 +364,7 @@ export function FolderEntries({ code, entityId, companyName, records }: {
             )}
             {rows.length > 8 && (
               <TextField size="small" placeholder={log ? 'Find in the log' : 'Find'} value={text} onChange={(e) => setText(e.target.value)}
-                inputProps={{ 'aria-label': log ? 'Find in the log' : 'Find in these entries' }} sx={{ width: { xs: '100%', sm: 200 }, bgcolor: tokens.card }} />
+                inputProps={{ 'aria-label': log ? 'Find in the log' : 'Find in these entries', autoComplete: 'off' }} sx={{ width: { xs: '100%', sm: 200 }, bgcolor: tokens.card }} />
             )}
           </Box>
           {cut.map((r) => <EntryRow key={r.id} r={r} />)}
@@ -318,6 +379,32 @@ export function FolderEntries({ code, entityId, companyName, records }: {
             </Box>
           )}
         </Box>
+      )}
+      {news && rows.length === 0 && !live.isFetching && (
+        <Typography sx={{ fontSize: 13, color: tokens.muted, mb: 1.5 }}>
+          {others.length > 0 ? `PULSE has found no news that names ${companyName || 'this company'} — good, bad or ugly.`
+            : 'PULSE has found no news on this company yet — good, bad or ugly.'}
+        </Typography>
+      )}
+      {news && others.length > 0 && (
+        <Box sx={{ mb: 2, border: `1px solid ${tokens.line}`, borderRadius: 1.5, overflow: 'hidden' }}>
+          <Box sx={{ bgcolor: tokens.paper, px: 1.5, py: 1, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
+            <Typography sx={{ fontSize: 12, color: tokens.muted, mr: 'auto' }}>
+              <b>{many(others.length, 'other result')} of the search</b> {others.length === 1 ? 'does' : 'do'} not name the
+              company — {others.length === 1 ? 'it' : 'they'} may be about another firm with a similar name.
+            </Typography>
+            <Button size="small" onClick={() => setOthersOpen(!showOthers)} aria-expanded={showOthers}>
+              {showOthers ? 'Hide' : 'Show'}
+            </Button>
+          </Box>
+          {showOthers && others.map((r) => <EntryRow key={r.id} r={r} />)}
+        </Box>
+      )}
+      {log && rows.length === 0 && (
+        <Typography sx={{ fontSize: 13, color: tokens.muted, mb: 1.5 }}>
+          Nothing has been logged for this company yet. Its e-mails, calls, meetings and VOX conversations show here,
+          under a brief of them all.
+        </Typography>
       )}
     </>
   );

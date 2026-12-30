@@ -37,6 +37,9 @@ director directors promoter promoters guarantor guarantors family tree personal 
 required requirement company firm ltd limited pvt private llp india list form forms letter
 jan feb mar apr may jun jul aug sep sept oct nov dec january february march april june july august
 september october november december
+microsoft excel worksheet workbook spreadsheet word office powerpoint presentation untitled adobe
+acrobat camscanner scanner whatsapp whats app image img screenshot screen shot google sheets slides
+notepad text book
 """.split())
 _INITIALS = re.compile(r"[a-z]{1,5}")
 

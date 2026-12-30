@@ -758,6 +758,9 @@ def test_the_person_a_files_name_means(name, who):
     ("Namrata_Madam_Aadhar_Card.pdf", None), ("MSC PAN.pdf", None),             # one name, or initials
     ("YRS Networth Data as on 31Mar2026.pdf", None), ("Networth_Format 2025.docx", None),
     ("Family Tree_Inframat.docx", None), ("Detail Sheet.xlsx", None), ("Directors_KYC.rar", None),
+    # 429: Srichakra's Promoter KYC had a person called "Microsoft Excel Worksheet"
+    ("New Microsoft Excel Worksheet.xlsx", None), ("Microsoft Excel Worksheet (2).xlsx", None),
+    ("Microsoft Word Document.docx", None), ("WhatsApp Image 2026-12-01.jpeg", None),
 ])
 def test_a_persons_name_spelt_out_in_a_files_name(name, who):
     from app.repositories import persons
@@ -798,6 +801,10 @@ def test_a_promoters_papers_go_under_that_person_by_the_files_name():
     misread = {"person_read": "Srichakra Polyplast"}
     assert where("fin", "itr~x_1", "IT Computation FY25.pdf", misread)[0] == "fin_stmt"
     assert where("kyc", "pan", "MSC PAN.pdf")[0] == "kyc_borrower", "a person's upload"
+    # 429: a program's name is nobody's — not off the file's name, not off its page
+    assert where("prom", "pnw~x_1", "New Microsoft Excel Worksheet.xlsx") == ("kyc_promoter", None)
+    office = {"person_read": "Microsoft Excel Worksheet"}
+    assert where("prom", "pnw~x_1", "x.xlsx", office) == ("kyc_promoter", None)
     assert where("kyc", "pan~x_1", "MSC PAN.pdf", {"moved": {"by": "a"}})[0] == "kyc_borrower"
     # nobody known yet: a full name in the file's name is enough
     nobody = folders.people_of([], ["Inframat Alloys Private Limited"])

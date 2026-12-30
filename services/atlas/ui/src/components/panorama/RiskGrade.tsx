@@ -249,21 +249,29 @@ function FullReportButton({ grade }: { grade: RiskGrade }) {
   const [busy, setBusy] = useState(false);
   const [stage, setStage] = useState('');
   const [err, setErr] = useState('');
+  const [done, setDone] = useState('');
   return (
+    <>
     <Tooltip title={err || (busy ? stage : 'The IRG report: every document read the CAM way, '
-      + 'the grade on it and each pillar explained, as a Word document (about 20 minutes)')}>
+      + 'the grade on it and each pillar explained, as a Word document (about 20 minutes). '
+      + 'A new version is also filed in the company\'s documents, under Cipher › IRG.')}>
       <Button size="small" startIcon={busy ? <CircularProgress size={12} /> : <DownloadIcon />}
         disabled={busy} sx={{ fontSize: 11, color: err ? tokens.bad : undefined }}
         onClick={async () => {
-          setBusy(true); setErr(''); setStage('Starting');
+          setBusy(true); setErr(''); setDone(''); setStage('Starting');
           try {
-            await panoramaService.fullIrgReport(grade.entity_id ?? null, grade.company,
+            const r = await panoramaService.fullIrgReport(grade.entity_id ?? null, grade.company,
               (s, d, t) => setStage(t ? `${s} ${d}/${t}` : s));
+            setDone(r.filed ? `Downloaded, and filed as IRG v${r.version} in Documents › Cipher › IRG.`
+              : r.note ? `Downloaded. ${r.note.charAt(0).toUpperCase()}${r.note.slice(1)}.`
+                : 'Downloaded. Nothing on file has changed since the last version, so none was added.');
           } catch (e: any) {
             setErr(e?.message || 'The IRG report could not be created.');
           } finally { setBusy(false); }
         }}>{busy ? stage || 'Working' : 'Full IRG report'}</Button>
     </Tooltip>
+    {done && <Typography role="status" sx={{ fontSize: 11.5, color: tokens.muted, ml: 0.5 }}>{done}</Typography>}
+    </>
   );
 }
 

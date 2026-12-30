@@ -73,3 +73,46 @@ async def test_history_is_append_only_and_kept_from_outsiders(client: AsyncClien
     assert (await client.get(f"/v1/irg-versions/latest?entity_id={other}", headers=ADMIN)).status_code == 404
     # A machine caller records nothing: a grade is always someone's.
     assert (await client.post("/v1/irg-versions", json=_body(eid))).status_code == 403
+
+
+async def test_the_report_is_filed_in_the_companys_cipher_irg_folder(client: AsyncClient):
+    """Release 429. A finished IRG was kept as a version and offered as a download; the
+    Cipher › IRG folder made for it stayed empty. The Register files the report there with
+    the version — as PRISM's own paper, so a Credit Head who cannot upload still gets it."""
+    import base64
+    import io
+    import zipfile
+
+    eid = (await client.post("/v1/entities", json={"code": "IRG-9", "legal_name": "Sunrise Agro"},
+                             headers=ADMIN)).json()["id"]
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("word/document.xml", "<w:document>IRG report for Sunrise Agro</w:document>")
+    word = base64.b64encode(buf.getvalue()).decode()
+
+    first = await client.post("/v1/irg-versions", json=_body(eid, report_docx_b64=word), headers=CREDIT_HEAD)
+    assert first.status_code == 201, first.text
+    assert first.json()["document_id"] and first.json()["filing_note"] is None
+    # an older orchestrator sends no Word file: the report's text is filed instead
+    second = await client.post("/v1/irg-versions", json=_body(eid, rating="RED", score=41), headers=ADMIN)
+    assert second.json()["document_id"], second.text
+    # no report at all: the version is kept and the reason is told
+    third = await client.post("/v1/irg-versions", json=_body(eid, report_md=None), headers=ADMIN)
+    assert third.status_code == 201 and third.json()["document_id"] is None
+    assert "nothing was filed" in third.json()["filing_note"]
+
+    docs = {d["id"]: d for d in (await client.get(f"/v1/entities/{eid}/documents", headers=ADMIN)).json()}
+    one, two = docs[first.json()["document_id"]], docs[second.json()["document_id"]]
+    assert one["section"] == "cipher_irg" and one["doc_type"] == "IRG" and one["status"] == "On File"
+    assert one["title"].startswith("IRG v1 – AMBER (58.5) – ") and one["meta"]["irg_version"] == 1
+    assert one["original_filename"].startswith("IRG v1 - Sunrise Agro - ")
+    assert one["original_filename"].endswith(".docx")
+    assert two["original_filename"].endswith(".md") and two["title"].startswith("IRG v2 – RED (41) – ")
+    places = (await client.get(f"/v1/entities/{eid}/documents/places", headers=ADMIN)).json()["places"]
+    assert places[one["id"]]["path"] == ["Evam Intelligence", "Cipher", "IRG"]
+    # the folder lists a version as an entry only when it has no file
+    rec = (await client.get(f"/v1/entities/{eid}/documents/records", headers=ADMIN)).json()["records"]
+    assert [r["title"] for r in rec["cipher_irg"]] == ["IRG version 3: AMBER (58.5)"]
+    # the history is unchanged
+    hist = (await client.get(f"/v1/irg-versions?entity_id={eid}", headers=ADMIN)).json()["items"]
+    assert [h["version_no"] for h in hist] == [3, 2, 1] and "report_docx_b64" not in hist[0]

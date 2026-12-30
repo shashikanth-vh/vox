@@ -85,6 +85,26 @@ async def test_a_long_log_is_read_in_parts_and_every_entry_is_read():
     assert out["brief"].startswith("IndusInd")
 
 
+def test_the_brief_is_tidied_where_the_model_does_not_follow_the_prompt():
+    """From the briefs on staging: dates came as 2026-12-29, the desk as "EVM Finance", and
+    the company itself stood in the list of parties it is dealing with."""
+    got = briefs.tidy({
+        "brief": "On 2026-12-29 Inframat asked EVM Finance for signatures; a call is set for 2026-12-03.",
+        "parties": [{"party": "IndusInd Bank", "status": "As of 2026-12-14 it awaits the accepted letter."},
+                    {"party": "Inframat Alloys Private Limited", "status": "Paid stamp duty."},
+                    {"party": "Evam Finance", "status": "Chasing."},
+                    {"party": "Inframat Industries Pvt Ltd", "status": "Sister company; a guarantor."}],
+        "open": ["EVM Finance to send the KFS by 2027-01-05."], "watch": []}, "Inframat Alloys Pvt. Ltd.")
+    assert got["brief"] == ("On 29 Dec 2026 Inframat asked Evam Finance for signatures; a call is set for "
+                            "3 Dec 2026.")
+    assert [p["party"] for p in got["parties"]] == ["IndusInd Bank", "Inframat Industries Pvt Ltd"]
+    assert got["parties"][0]["status"] == "As of 14 Dec 2026 it awaits the accepted letter."
+    assert got["open"] == ["Evam Finance to send the KFS by 5 Jan 2027."]
+    # a figure that only looks like a date is left alone
+    assert briefs.tidy({"brief": "Ref 2026-13-40 and A/c 12026-12-291.", "parties": []}, "X")["brief"] == (
+        "Ref 2026-13-40 and A/c 12026-12-291.")
+
+
 async def test_an_empty_answer_is_a_failure_not_a_blank_brief():
     with pytest.raises(ExtractError):
         await briefs.write(FakeSarvam(empty=True), "Acme", [_entry(1)])  # type: ignore[arg-type]

@@ -156,11 +156,16 @@ async def test_changes_endpoint_from_no_history_to_a_recorded_grade(monkeypatch)
 async def test_a_finished_irg_is_kept_with_its_manifest(monkeypatch):
     app, _eng, job = await _run(monkeypatch, _AiHost())
     assert job["status"] == "done" and job["version"] == 1 and job.get("version_note") is None
+    assert job["filed_document"] == "doc-irg-1"
     reg = app.state.http
     [kept] = reg.versions
     assert kept["entity_id"] == "e-1" and kept["rating"] == "AMBER – PROVISIONAL"
     assert kept["manifest"]["documents"] and kept["report_md"]
     assert kept["pillars"][0]["key"] == "A"
+    # 429: the Word report travels with the version, for the Register to file in Cipher › IRG
+    import base64
+
+    assert base64.b64decode(kept["report_docx_b64"])[:2] == b"PK"
 
 
 async def test_a_history_that_cannot_be_kept_never_costs_the_report(monkeypatch):

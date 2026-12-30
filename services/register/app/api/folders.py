@@ -136,7 +136,14 @@ async def folder_records(entity_id: uuid.UUID, ctx: RequestContext = Depends(get
         IrgVersion.tenant_id == ctx.tenant_id, IrgVersion.entity_id == entity_id,
         IrgVersion.deleted_at.is_(None)).order_by(IrgVersion.version_no.desc())
         .limit(RECORDS_KEPT))).scalars().all()
+    # A version whose report is in the folder as a file (release 429) is that file: it is
+    # not listed a second time as an entry.
+    filed = {(m or {}).get("irg_version") for m in (await ctx.session.execute(select(Document.meta).where(
+        Document.tenant_id == ctx.tenant_id, Document.entity_id == entity_id, Document.deleted_at.is_(None),
+        Document.section == "cipher_irg", Document.status.notin_(DEAD)))).scalars()}
     for g in grades:
+        if g.version_no in filed:
+            continue
         score = f" ({float(g.score):g})" if g.score is not None else ""
         out["cipher_irg"].append({"id": str(g.id), "at": g.created_at.isoformat(), "note": g.action or "",
                                   "title": f"IRG version {g.version_no}: {g.rating or 'no grade'}{score}"})

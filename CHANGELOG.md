@@ -61,6 +61,36 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **Cipher holds what PRISM writes: IRG reports and CAM drafts are filed; and what a
+  recording of staging on 427 showed (release 429).**
+  - **IRG → Cipher › IRG.** A finished Full IRG report was kept as a version and handed over
+    as a download; the folder made for it stayed empty. The orchestrator now sends the Word
+    report with the version (`report_docx_b64` on `POST /v1/irg-versions`) and the Register
+    files it in the company's Cipher › IRG folder as "IRG v3 – AMBER (58.5) – 30 Dec 2026".
+    It is filed by the Register itself under the rule for recording a grade, so a Credit
+    Head who cannot upload still gets it. A version with a file is listed once, as the file.
+    The quick "Grade risk" reading is not an IRG version and is not filed.
+  - **CAM → Cipher › CAM.** A CAM draft lived only in the workbench until it was finalised.
+    Generating one (from Company 360 or from the lending line, both generation routes) now
+    files it as a Word file, "CAM v2 draft – 30 Dec 2026", as the person who generated it.
+    A refusal to file never costs the draft: the reason is shown beside it. Finalising
+    still files the committee copy as before.
+  - Both screens say where the copy went when the job ends.
+  - **PULSE folder: news about another firm with a similar name is set apart.** The search
+    by name brought back TVS Srichakra (tyres) for Srichakra Polyplast and Bio Green Med for
+    Quality Bio Green. Results that name the company are listed; the rest are counted under
+    "other results of the search" and opened on request (they open by themselves when they
+    are all there is). Nothing is dropped. Excerpts no longer show `&nbsp;` or repeat the
+    headline, and "PULSE has found no news" no longer stands under a list of news.
+  - **A program is not a person.** Srichakra's Promoter KYC had a folder "Microsoft Excel
+    Worksheet", and a "WhatsApp Image" would have made one called "Whats App".
+  - **The brief:** dates read "29 Dec 2026" not "2026-12-29"; "EVM Finance" is put right;
+    the company itself and Evam are no longer listed among the parties. Applied to each
+    brief as it is written (and asked of Sarvam); a brief already written changes when it
+    is next written — **Write again** does it at once.
+  - **The filter boxes** on the Documents screen no longer drop the browser's own
+    suggestions over the files.
+
 - **Deploy: an upgrade no longer stops when its terminal freezes (release 428).** The 427
   upgrade on staging sat for an hour at "Preparing metadata" with the machine idle (load
   0.25, the console log untouched for fifty minutes); killing the build made the script

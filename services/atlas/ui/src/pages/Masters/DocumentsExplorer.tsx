@@ -748,7 +748,7 @@ export default function DocumentsExplorer() {
             )}
           </Stack>
           <TextField size="small" fullWidth placeholder="Filter by name or code" value={compQ}
-            onChange={(e) => setCompQ(e.target.value)} inputProps={{ 'aria-label': 'Filter companies' }} />
+            onChange={(e) => setCompQ(e.target.value)} inputProps={{ 'aria-label': 'Filter companies', autoComplete: 'off' }} />
           <TextField select size="small" fullWidth value={order} onChange={(e) => setOrder(e.target.value as typeof order)}
             sx={{ mt: 1 }} inputProps={{ 'aria-label': 'Sort companies' }}>
             <MenuItem value="recent">Latest activity first</MenuItem>
@@ -798,7 +798,7 @@ export default function DocumentsExplorer() {
       <Box sx={{ minWidth: 0 }}>
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} alignItems={{ sm: 'center' }} sx={{ mb: 1.5 }}>
           <TextField size="small" fullWidth placeholder="Search every company's files — file name or company"
-            value={q} onChange={(e) => setQ(e.target.value)} inputProps={{ 'aria-label': 'Search all documents' }}
+            value={q} onChange={(e) => setQ(e.target.value)} inputProps={{ 'aria-label': 'Search all documents', autoComplete: 'off' }}
             InputProps={{ startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment>,
               endAdornment: q ? <InputAdornment position="end"><IconButton size="small" aria-label="Clear search" onClick={() => setQ('')}><CloseIcon fontSize="small" /></IconButton></InputAdornment> : undefined }} />
           <FormControlLabel sx={{ whiteSpace: 'nowrap', mr: 0 }}
@@ -875,7 +875,7 @@ export default function DocumentsExplorer() {
                     if (e.key === 'Enter' && found.length) setOpen(found[0]);
                   }}
                   sx={{ flex: 1, maxWidth: { sm: 520 }, bgcolor: tokens.card }}
-                  inputProps={{ 'aria-label': `Find in ${company.name}'s files`, 'aria-keyshortcuts': '/' }}
+                  inputProps={{ 'aria-label': `Find in ${company.name}'s files`, 'aria-keyshortcuts': '/', autoComplete: 'off' }}
                   InputProps={{
                     startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment>,
                     endAdornment: (
@@ -965,14 +965,13 @@ export default function DocumentsExplorer() {
                 {node?.leaf?.examples && <Typography sx={{ fontSize: 12.5, color: tokens.muted, mb: 1 }}>{node.leaf.examples}</Typography>}
                 {(ownFiles.length > 0 || inFolderQ) && (
                   <TextField size="small" placeholder={`Filter ${ownFiles.length} file(s) in this folder`} value={inFolderQ}
-                    onChange={(e) => setInFolderQ(e.target.value)} sx={{ mb: 1, minWidth: { sm: 340 } }} inputProps={{ 'aria-label': 'Filter files in this folder' }} />
+                    onChange={(e) => setInFolderQ(e.target.value)} sx={{ mb: 1, minWidth: { sm: 340 } }} inputProps={{ 'aria-label': 'Filter files in this folder', autoComplete: 'off' }} />
                 )}
                 {!tiles.length && !ownFiles.length
                   ? (recordsOf(node).length > 0 && !inFolderQ ? null
                     : <Typography sx={{ fontSize: 13, color: tokens.muted }}>{inFolderQ ? 'No file matches.'
-                      : node?.leaf?.code === 'in_vox' ? 'Nothing has been logged for this company yet. Its e-mails, calls, meetings and VOX conversations show here, under a brief of them all.'
-                        : node?.leaf?.code === 'in_pulse' ? 'PULSE has found no news on this company yet — good, bad or ugly.'
-                          : 'Nothing in this folder yet.'}</Typography>)
+                      : node?.leaf?.code === 'in_vox' || node?.leaf?.code === 'in_pulse' ? ''   // said beside the entries
+                        : 'Nothing in this folder yet.'}</Typography>)
                   : <IconsView tiles={tiles} counts={perFolder} files={[...ownFiles].sort(newestFirst)} onFolder={(k) => { setFolder(k); setInFolderQ(''); }} onOpen={setOpen} />}
               </>
             )}

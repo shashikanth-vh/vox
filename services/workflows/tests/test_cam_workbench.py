@@ -104,6 +104,12 @@ class _RegisterStub:
             return httpx.Response(200, json=self.reports[rid],
                                   request=httpx.Request("POST", u))
         if "/documents/upload" in u:
+            name, blob, ctype = (kw.get("files") or {}).get("file") or ("", b"", "")
+            self.__dict__.setdefault("uploads", []).append(
+                {"url": u, "name": name, "bytes": blob, "type": ctype, **(kw.get("data") or {})})
+            refuse = self.__dict__.get("upload_status")
+            if refuse:
+                return httpx.Response(refuse, json={"detail": "refused"}, request=httpx.Request("POST", u))
             return httpx.Response(201, json={"id": "doc-cam-1", "checksum": "c" * 64},
                                   request=httpx.Request("POST", u))
         if "/decide" in u:
@@ -153,6 +159,34 @@ async def test_generate_refine_finalise_with_the_stub_engine(monkeypatch):
     out = fin.json()
     assert out["status"] == "Submitted" and out["document_id"] == "doc-cam-1"
     assert stub.reports[out["report_id"]]["status"] == "Submitted"
+
+
+async def test_a_generated_draft_is_filed_in_cipher_cam_as_a_word_file(monkeypatch):
+    """Release 429. A CAM draft lived only in the workbench until it was finalised, so the
+    company's Cipher › CAM folder stayed empty for every CAM still in work. Generating one
+    files it there as a Word file, as the person who generated it; a refusal to file never
+    costs the draft."""
+    app = _app(monkeypatch)
+    stub = _RegisterStub()
+    app.state.http = stub
+    gen = await _call(app, "POST", f"/v1/cam/{LENDING}/generate", json={
+        "source_doc_ids": ["fin-1"], "prompt_doc_id": "prompt-1"})
+    assert gen.status_code == 201, gen.text
+    assert gen.json()["filed_document"] == "doc-cam-1" and gen.json()["filed_note"] is None
+    (up,) = stub.uploads
+    assert up["url"].endswith(f"/v1/lending/{LENDING}/documents/upload")
+    assert up["section"] == "Sanction" and up["doc_type"] == "CAM" and up["status"] == "On File"
+    assert up["title"].startswith("CAM v1 draft – ") and up["name"].startswith("CAM v1 draft - ")
+    assert up["name"].endswith(".docx") and up["bytes"][:2] == b"PK" and "wordprocessingml" in up["type"]
+
+    refused = _RegisterStub()
+    refused.upload_status = 403
+    app.state.http = refused
+    gen = await _call(app, "POST", f"/v1/cam/{LENDING}/generate", json={
+        "source_doc_ids": ["fin-1"], "prompt_doc_id": "prompt-1"})
+    assert gen.status_code == 201 and "CAM" in gen.json()["draft_md"], gen.text
+    assert gen.json()["filed_document"] is None
+    assert gen.json()["filed_note"] == "not filed in Cipher › CAM (the Register answered HTTP 403)"
 
 
 async def test_an_uploaded_cam_document_files_without_submitting(monkeypatch):

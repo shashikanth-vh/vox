@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -42,7 +43,9 @@ SYSTEM = (
     '"watch": ["a risk or concern the entries raise"]}. '
     "Name every lender or financier that appears, the most recently active first: at most 12 "
     "parties, 8 open steps, 6 points to watch. A next step that a later entry shows as done is "
-    "not open.")
+    "not open. The company itself and Evam Finance are not parties: what they did belongs in "
+    "the brief and the open steps. The desk's name is spelt Evam Finance. Write every date as "
+    "29 Dec 2026, never as 2026-12-29.")
 
 MINUTES_SYSTEM = (
     "You condense ONE PART of a company's interaction log at an Indian debt-advisory desk into "
@@ -58,6 +61,37 @@ def brief_engine(mail_engine: str) -> str:
     Sarvam's default otherwise."""
     e = (mail_engine or "").strip()
     return e if e.startswith("sarvam:") and e.split(":", 1)[1] else f"sarvam:{SARVAM_DEFAULT_MODEL}"
+
+
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_ISO_DATE = re.compile(r"\b(20\d\d)-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b")
+_NAME_TAIL = re.compile(r"\b(private|pvt|limited|ltd|llp|india|the|and|co|company)\b|[^a-z0-9]+")
+
+
+def _core(name: str) -> str:
+    return _NAME_TAIL.sub("", (name or "").lower())
+
+
+def tidy(brief: dict[str, Any], company: str) -> dict[str, Any]:
+    """What the prompt asks for and the model does not always do (staging, 30 Dec 2026):
+    dates as people write them ("29 Dec 2026", not "2026-12-29"), the desk's name spelt
+    right ("EVM Finance"), and the company itself — or Evam — not listed among the parties
+    it is dealing with."""
+    def words(v: Any) -> Any:
+        if isinstance(v, str):
+            v = _ISO_DATE.sub(lambda m: f"{int(m.group(3))} {_MONTHS[int(m.group(2)) - 1]} {m.group(1)}", v)
+            return re.sub(r"\bEVM Finance\b", "Evam Finance", v)
+        if isinstance(v, list):
+            return [words(x) for x in v]
+        if isinstance(v, dict):
+            return {k: words(x) for k, x in v.items()}
+        return v
+
+    out = words(brief)
+    own = {c for c in (_core(company), "evamfinance", "evam") if c}
+    out["parties"] = [p for p in out.get("parties") or []
+                      if not (isinstance(p, dict) and _core(str(p.get("party") or "")) in own)]
+    return out
 
 
 def entry_text(e: dict[str, Any]) -> str:
@@ -137,8 +171,8 @@ async def write(extractor: Extractor, company: str, entries: list[dict[str, Any]
     ans = await extractor.ask_json(SYSTEM, content, key="brief", max_tokens=3072)
     if not str(ans.get("brief") or "").strip():
         raise ExtractError("Sarvam answered without a brief")
-    return {"brief": ans.get("brief"), "parties": ans.get("parties") or [],
-            "open": ans.get("open") or [], "watch": ans.get("watch") or []}
+    return tidy({"brief": ans.get("brief"), "parties": ans.get("parties") or [],
+                 "open": ans.get("open") or [], "watch": ans.get("watch") or []}, company)
 
 
 Owed = Callable[[str], Awaitable[dict[str, Any]]]
