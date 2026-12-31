@@ -1,10 +1,11 @@
 /**
  * What PRISM itself holds in a folder, beside the files (release 427).
  *
- *   VOX    the company's whole log — every e-mail, call, meeting and VOX conversation on its
- *          timeline — under one brief of all of it, written with Sarvam. The brief is asked
- *          for when the folder is opened and the log has moved on; PULSE writes it in about
- *          a minute and this screen waits for it.
+ *   VOCX   the company's VOCX conversations, under one brief of its WHOLE log — every e-mail,
+ *          call, meeting and VOCX conversation on its timeline — written with Sarvam. The
+ *          list opens on the VOCX conversations; the e-mails and calls are one tap away. The
+ *          brief is asked for when the folder is opened and the log has moved on; PULSE
+ *          writes it in about a minute and this screen waits for it.
  *   PULSE  the news about the company: what PULSE filed, and what its search finds for the
  *          company's name now (the same search as the PULSE screen), graded good, bad, ugly.
  *   IRG    the grade's versions.
@@ -21,7 +22,7 @@ const day = (iso?: string | null) => {
   if (!iso) return '';
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? iso.slice(0, 10)
-    : d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+    : d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }).replace('Sept', 'Sep');
 };
 const dayTime = (iso?: string | null) => {
   if (!iso) return '';
@@ -32,7 +33,7 @@ const many = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one
 
 const KIND_MARK: Record<string, { mark: string; bg: string; fg: string }> = {
   email: { mark: 'MAIL', bg: '#E8EEF7', fg: tokens.lend },
-  vox: { mark: 'VOX', bg: '#EFE9FA', fg: tokens.synd },
+  vox: { mark: 'VOCX', bg: '#EFE9FA', fg: tokens.synd },
   call: { mark: 'CALL', bg: '#E3F2EE', fg: tokens.teal },
   meeting: { mark: 'MEET', bg: '#FBF1E2', fg: '#8A5A10' },
   message: { mark: 'MSG', bg: '#E3F2EE', fg: tokens.teal },
@@ -84,12 +85,23 @@ function lead(text: string): [string, string] {
 
 /** The brief itself: what a colleague reads in a minute. The summary and where it stands
  *  with each lender on the left; what is owed and what to watch beside them, not under. */
-function BriefBody({ text, companyName }: { text: NonNullable<LogBrief['brief']>; companyName?: string }) {
+const ISO_DAY = /^20\d\d-\d\d-\d\d$/;
+const daysBetween = (from: string, to: string) => Math.round((Date.parse(to.slice(0, 10)) - Date.parse(from)) / 86_400_000);
+/** A step this many days older than the log's last entry may have been overtaken since. */
+const STEP_AGES_AT = 10;
+
+function BriefBody({ text, companyName, lastAt }: { text: NonNullable<LogBrief['brief']>; companyName?: string; lastAt?: string | null }) {
   const own = companyName ? squash(tradingName(companyName)) : '';
   const parties = text.parties.filter((p) => !own || squash(tradingName(p.party)) !== own);
   const [first, rest] = lead(human(text.brief));
   const staged = STAGE_ORDER.map((st) => [st, parties.filter((p) => p.stage === st).length] as const).filter(([, n]) => n > 0);
   const steps = text.open.map((o) => (typeof o === 'string' ? { what: human(o) } : { ...o, what: human(o.what), by: o.by ? human(o.by) : undefined }));
+  const events = (text.timeline || []).filter((e) => e.what);
+  const span = (p: { since?: string; as_of?: string }) => {
+    const a = p.since && ISO_DAY.test(p.since) ? day(p.since) : '';
+    const z = p.as_of && ISO_DAY.test(p.as_of) ? day(p.as_of) : '';
+    return a && z && a !== z ? `${a} – ${z}` : z || a;
+  };
   return (
     // Side by side on a wide screen; on a narrow one what is owed comes straight after the
     // summary, before the lender-by-lender detail.
@@ -101,6 +113,22 @@ function BriefBody({ text, companyName }: { text: NonNullable<LogBrief['brief']>
         <Typography sx={{ ...label, mb: 0.6 }}>Summary</Typography>
         {first && <Typography sx={{ fontSize: 16, fontWeight: 600, lineHeight: 1.5, color: tokens.ink, mb: 0.75, maxWidth: '74ch' }}>{first}</Typography>}
         <Typography sx={{ fontSize: 14.5, lineHeight: 1.65, color: tokens.ink, maxWidth: '74ch' }}>{rest}</Typography>
+        {events.length > 0 && (
+          <Box sx={{ mt: 1.75 }}>
+            <Typography sx={{ ...label, mb: 0.5 }}>How it got here</Typography>
+            <Box component="ol" sx={{ m: 0, p: 0, listStyle: 'none', maxWidth: '74ch' }}>
+              {events.map((e, i) => (
+                <Box component="li" key={`${e.at}-${i}`} sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '104px 1fr' }, columnGap: 1.5,
+                  py: 0.55, borderTop: i ? `1px solid ${tokens.line}` : 'none' }}>
+                  <Typography sx={{ fontSize: 12.5, color: tokens.muted, fontVariantNumeric: 'tabular-nums', pt: '1px' }}>
+                    {ISO_DAY.test(e.at) ? day(e.at) : human(e.at)}
+                  </Typography>
+                  <Typography sx={{ fontSize: 13.5, lineHeight: 1.5, color: tokens.ink }}>{human(e.what)}</Typography>
+                </Box>
+              ))}
+            </Box>
+          </Box>
+        )}
       </Box>
 
       <Box sx={{ minWidth: 0, gridArea: 'side', display: 'flex', flexDirection: 'column', gap: 1.5 }}>
@@ -115,7 +143,18 @@ function BriefBody({ text, companyName }: { text: NonNullable<LogBrief['brief']>
                     <Typography sx={{ fontSize: 13.5, lineHeight: 1.5, color: tokens.ink }}>
                       {'who' in o && o.who ? <b>{o.who}: </b> : null}{o.what}
                     </Typography>
-                    {'by' in o && o.by && <Typography sx={{ fontSize: 12, color: tokens.muted }}>by {o.by}</Typography>}
+                    {(() => {
+                      const by = 'by' in o && o.by ? `due ${o.by}` : '';
+                      const since = 'since' in o && o.since && ISO_DAY.test(o.since) ? o.since : '';
+                      const old = since && lastAt ? daysBetween(since, lastAt) >= STEP_AGES_AT : false;
+                      if (!by && !since) return null;
+                      return (
+                        <Typography sx={{ fontSize: 12, color: tokens.muted }}>
+                          {[by, since ? `from the entry of ${day(since)}` : ''].filter(Boolean).join(' · ')}
+                          {old && <Box component="span" sx={{ color: '#8A5A10', fontWeight: 600 }}> · check it is still open</Box>}
+                        </Typography>
+                      );
+                    })()}
                   </Box>
                 </Box>
               ))}
@@ -151,6 +190,7 @@ function BriefBody({ text, companyName }: { text: NonNullable<LogBrief['brief']>
                 <Box sx={{ minWidth: 0 }}>
                   <Typography sx={{ fontSize: 14, fontWeight: 700, color: tokens.ink, overflowWrap: 'anywhere' }}>{p.party}</Typography>
                   {p.stage && <Box sx={{ mt: 0.4 }}><StageChip stage={p.stage} /></Box>}
+                  {span(p) && <Typography sx={{ fontSize: 12, color: tokens.muted, mt: 0.35 }}>{span(p)}</Typography>}
                 </Box>
                 <Typography sx={{ fontSize: 13.5, lineHeight: 1.55, color: tokens.ink }}>{human(p.status)}</Typography>
               </Box>
@@ -223,12 +263,11 @@ export function LogBriefPanel({ entityId, companyName }: { entityId: string; com
       </Box>
       <Box sx={{ px: 2, pt: 0.75, display: 'flex', alignItems: 'center', flexWrap: 'wrap', columnGap: 1.25, rowGap: 0.5 }}>
         {span && <Typography sx={{ fontSize: 12.5, color: tokens.muted }}>{span}</Typography>}
-        {f.kinds.map((k) => (
+        {[...f.kinds].sort((a, z) => Number(z.kind === 'vox') - Number(a.kind === 'vox')).map((k) => (
           <Box key={k.kind} component="span" sx={{ fontSize: 12, color: tokens.ink, bgcolor: tokens.paper, borderRadius: '5px', px: 0.9, py: '2px' }}>
             <b style={{ fontVariantNumeric: 'tabular-nums' }}>{k.count}</b> {k.label}{k.count === 1 ? '' : 's'}
           </Box>
         ))}
-        {f.open > 0 && <Typography sx={{ fontSize: 12.5, color: tokens.muted }}>{f.open} with a next step</Typography>}
       </Box>
 
       <Box sx={{ px: 2, py: 1.5 }}>
@@ -255,12 +294,13 @@ export function LogBriefPanel({ entityId, companyName }: { entityId: string; com
         {!text && !b.writing && !b.error && !askError && (
           <Typography sx={{ fontSize: 13, color: tokens.muted }}>No brief has been written yet.</Typography>
         )}
-        {text && <BriefBody text={text} companyName={companyName} />}
+        {text && <BriefBody text={text} companyName={companyName} lastAt={f.last} />}
         {text && (
           <Typography sx={{ mt: 1.75, pt: 1.25, borderTop: `1px solid ${tokens.line}`, fontSize: 12, color: tokens.muted }}>
-            Written{(b.engine || '').startsWith('sarvam') ? ' with Sarvam' : ''} on {dayTime(b.written_at)} from {many(b.covers, 'entry', 'entries')}
+            Written{(b.engine || '').startsWith('sarvam') ? ' with Sarvam' : ''} on {dayTime(b.written_at)} from {b.covers === 1 ? 'the one entry' : `all ${b.covers} entries`} —
+            e-mails, calls and meetings as well as VOCX conversations
             {!b.writing && b.stale && b.new_since > 0 ? ` · ${many(b.new_since, 'entry', 'entries')} added since` : ''}
-            . A summary of the log below — open an entry on the company's timeline for its full note.
+            . Open an entry on the company's timeline for its full note.
           </Typography>
         )}
       </Box>
@@ -369,13 +409,15 @@ function EntryRow({ r }: { r: FolderRecord }) {
   );
 }
 
-/** A folder's entries: the log under its brief (VOX), the news (PULSE), the grades (IRG). */
+/** A folder's entries: the log under its brief (VOCX), the news (PULSE), the grades (IRG). */
 export function FolderEntries({ code, entityId, companyName, records }: {
   code?: string; entityId?: string; companyName?: string; records: FolderRecord[] }) {
-  const [kind, setKind] = useState('');
+  // The VOCX folder opens on the VOCX conversations; '' is every kind of entry.
+  const home = code === 'in_vox' ? 'vox' : '';
+  const [kind, setKind] = useState(home);
   const [text, setText] = useState('');
   const [all, setAll] = useState(false);
-  useEffect(() => { setKind(''); setText(''); setAll(false); }, [code, entityId]);
+  useEffect(() => { setKind(home); setText(''); setAll(false); }, [code, entityId, home]);
 
   const live = useQuery({
     queryKey: ['explorer', 'pulse-news', companyName],
@@ -409,7 +451,7 @@ export function FolderEntries({ code, entityId, companyName, records }: {
       k.count += 1;
       n.set(r.kind, k);
     }
-    return [...n.entries()].sort((a, b) => b[1].count - a[1].count);
+    return [...n.entries()].sort((a, b) => Number(b[0] === 'vox') - Number(a[0] === 'vox') || b[1].count - a[1].count);
   }, [rows]);
   const words = text.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const shown = rows.filter((r) => (!kind || r.kind === kind)
@@ -417,6 +459,10 @@ export function FolderEntries({ code, entityId, companyName, records }: {
   const cut = all || words.length > 0 ? shown : shown.slice(0, SHOWN_AT_FIRST);
   const log = code === 'in_vox';
   const news = code === 'in_pulse';
+  // What the log holds besides VOCX conversations: "92 e-mails · 1 phone call".
+  const voxCount = rows.filter((r) => r.kind === 'vox').length;
+  const rest = kinds.filter(([k]) => k !== 'vox').map(([, v]) => many(v.count, v.label.toLowerCase())).join(' · ');
+  const kindLabel = kinds.find(([k]) => k === kind)?.[1].label || 'VOCX conversation';
 
   return (
     <>
@@ -433,19 +479,24 @@ export function FolderEntries({ code, entityId, companyName, records }: {
         <Box sx={{ mb: 2, border: `1px solid ${tokens.line}`, borderRadius: 1.5, overflow: 'hidden' }}>
           <Box sx={{ bgcolor: tokens.paper, px: 1.5, py: 1, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
             <Typography sx={{ fontSize: 12, fontWeight: 700, color: tokens.muted, mr: 'auto' }}>
-              {log ? `The log · ${many(rows.length, 'entry', 'entries')}${rows.length >= 500 ? ', the most recent' : ''}`
+              {log ? (kind ? `${kindLabel}s · ${rows.filter((r) => r.kind === kind).length}`
+                : `Everything logged · ${many(rows.length, 'entry', 'entries')}${rows.length >= 500 ? ', the most recent' : ''}`)
                 : news ? `News from PULSE · ${rows.length}${live.isFetching ? ' · searching…' : ''}`
                   : `From PRISM · ${rows.length}${rows.length >= 100 ? ' most recent' : ''}`}
             </Typography>
-            {log && kinds.length > 1 && (
+            {log && (kinds.length > 1 || voxCount === 0) && (
               <Stack direction="row" spacing={0.5} sx={{ flexWrap: 'wrap', rowGap: 0.5 }} role="group" aria-label="Show one kind of entry">
-                <Chip size="small" label={`All ${rows.length}`} color={!kind ? 'primary' : 'default'} variant={!kind ? 'filled' : 'outlined'}
-                  onClick={() => setKind('')} aria-pressed={!kind} sx={{ fontSize: 11.5 }} />
+                {voxCount === 0 && (
+                  <Chip size="small" label="VOCX conversations 0" color={kind === 'vox' ? 'primary' : 'default'} variant={kind === 'vox' ? 'filled' : 'outlined'}
+                    onClick={() => setKind('vox')} aria-pressed={kind === 'vox'} sx={{ fontSize: 11.5 }} />
+                )}
                 {kinds.map(([k, v]) => (
-                  <Chip key={k} size="small" label={`${v.label} ${v.count}`} color={kind === k ? 'primary' : 'default'}
-                    variant={kind === k ? 'filled' : 'outlined'} onClick={() => setKind(kind === k ? '' : k)} aria-pressed={kind === k}
+                  <Chip key={k} size="small" label={`${v.label}s ${v.count}`} color={kind === k ? 'primary' : 'default'}
+                    variant={kind === k ? 'filled' : 'outlined'} onClick={() => setKind(k)} aria-pressed={kind === k}
                     sx={{ fontSize: 11.5 }} />
                 ))}
+                <Chip size="small" label={`Everything ${rows.length}`} color={!kind ? 'primary' : 'default'} variant={!kind ? 'filled' : 'outlined'}
+                  onClick={() => setKind('')} aria-pressed={!kind} sx={{ fontSize: 11.5 }} />
               </Stack>
             )}
             {rows.length > 8 && (
@@ -456,12 +507,23 @@ export function FolderEntries({ code, entityId, companyName, records }: {
           {cut.map((r) => <EntryRow key={r.id} r={r} />)}
           {shown.length === 0 && (
             <Typography sx={{ fontSize: 13, color: tokens.muted, px: 1.5, py: 2, borderTop: `1px solid ${tokens.line}` }}>
-              Nothing matches. <Button size="small" onClick={() => { setKind(''); setText(''); }}>Show all</Button>
+              {log && kind === 'vox' && voxCount === 0 && !words.length
+                ? `No VOCX conversation has been logged for this company yet. Its log holds ${rest}.`
+                : 'Nothing matches.'}{' '}
+              <Button size="small" onClick={() => { setKind(''); setText(''); }}>{log ? 'Show everything logged' : 'Show all'}</Button>
             </Typography>
           )}
           {cut.length < shown.length && (
             <Box sx={{ borderTop: `1px solid ${tokens.line}`, px: 1.5, py: 0.75 }}>
               <Button size="small" onClick={() => setAll(true)}>Show all {shown.length}</Button>
+            </Box>
+          )}
+          {log && kind === 'vox' && voxCount > 0 && rest && (
+            <Box sx={{ borderTop: `1px solid ${tokens.line}`, px: 1.5, py: 0.75, display: 'flex', alignItems: 'center', flexWrap: 'wrap', columnGap: 1 }}>
+              <Typography sx={{ fontSize: 12.5, color: tokens.muted }}>
+                Also logged for this company: {rest}. The brief above covers them too.
+              </Typography>
+              <Button size="small" onClick={() => setKind('')}>Show everything logged</Button>
             </Box>
           )}
         </Box>
@@ -488,8 +550,8 @@ export function FolderEntries({ code, entityId, companyName, records }: {
       )}
       {log && rows.length === 0 && (
         <Typography sx={{ fontSize: 13, color: tokens.muted, mb: 1.5 }}>
-          Nothing has been logged for this company yet. Its e-mails, calls, meetings and VOX conversations show here,
-          under a brief of them all.
+          Nothing has been logged for this company yet. Its VOCX conversations show here, with its e-mails, calls
+          and meetings a tap away, under a brief of them all.
         </Typography>
       )}
     </>

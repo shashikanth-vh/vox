@@ -61,6 +61,35 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **VOCX, and a brief that covers the whole period (release 435).** From a review of the
+  brief written for Inframat on staging (99 entries, Feb–Dec 2026).
+  - **The folder is VOCX**, not VOX, in Evam Intelligence, and so is the word on its entries.
+    It opens on the company's VOCX conversations and counts those; *E-mails*, *Phone calls*
+    and *Everything* beside the list show the rest. The brief above still covers all of it.
+  - **What was wrong with the brief.** It told of the last fortnight and one bank: the log
+    has about fourteen lenders in it and the brief named two. A guarantor and the company's own CFO
+    stood under "where it stands with each". Six open steps carried no date, and at least
+    three look overtaken by later entries. "74 with a next step" counted steps months old and
+    entries whose step read "None stated". The cause of the first: a long log's minutes were
+    condensed a second time and then cut from the front, so the early months never reached
+    the writer.
+  - **What changed.** Each fact in the minutes names its organisation; the facts are gathered
+    into a ledger by organisation, and the writer is handed the whole ledger with the newest
+    entries word for word. Every lender in the ledger is answered for — the writer's line, or
+    the last fact logged where it wrote none — with the dates it was first and last heard of.
+    People and the company are not parties. Open steps are dated by their entry and come
+    newest first; one ten days older than the last entry says *check it is still open*. The
+    brief has a timeline, *How it got here*. The prompt now asks for the whole arc (who was
+    approached, who fell away and why), for old red flags that nothing later settles, and for
+    who did what exactly as the entry says.
+  - Also: a summary cut mid-word at the end of its column is shown to its last whole word; a
+    next step that says there is none is not one; "Sept" is "Sep".
+  **Not checked with Sarvam itself** — there is no key here. The gathering, the dating and the
+  lists are tested with a stand-in that answers as Sarvam did on staging; whether Sarvam
+  writes better sentences from the new prompt will show on staging. Briefs already written
+  keep their old shape until **Write again**. The entries themselves are not corrected: one
+  that misreads its mail is still carried into the brief.
+
 - **The summary band above the folders is gone (release 434).** Review comment: remove the
   strip showing "On file / Required papers / Coverage · last 24 months". It is removed from
   both screens that showed it — Masters › Documents and the Data Register on a deal — which

@@ -201,7 +201,7 @@ Customer Provided Info
                        Project Documents & Agreements
                        Operational Data   (Stock · Bank · GST statements · Supplier & Customer Data · Order Book)
                        Customer Clarifications & Correspondence
-Evam Intelligence    VOX · PULSE · Probe · ScoreMe · Bureau reports · Lender & market inputs ·
+Evam Intelligence    VOCX · PULSE · Probe · ScoreMe · Bureau reports · Lender & market inputs ·
                      Other independent reports · Cipher (CAM · IRG · Chitti)
 Evam Workings        FY27 / Lending – Nov 2026      Analyst Workings · Final Sanction Letter & CAM & Spreads ·
                                                     Monitoring & Collections
@@ -237,7 +237,7 @@ Admin's Move and a reviewer's move write.
 | sanc_disb | Final Sanction Letter & CAM & Spreads (Project Documents & Agreements for a signed agreement or deed) |
 | monitor | Monitoring & Collections (Stock Statements for stock and ageing) |
 | corr | Customer Clarifications & Correspondence |
-| meet | VOX |
+| meet | VOCX |
 
 **The levels a document is not told.**
 
@@ -282,7 +282,7 @@ that, from 414:
   whose paper it is. Sent to the Register with the file (`meta.fy`, `meta.person`).
 - *A file whose name and folders say nothing* is read (the model, as before); the list it
   chooses from is now the new folders, each with what goes in it. It is never offered
-  PRISM's own shelves (VOX, PULSE, Cipher).
+  PRISM's own shelves (VOCX, PULSE, Cipher).
 - *A reviewer's move* (Review queue → Documents placed by PRISM) offers the new folders,
   and the name is learnt as before.
 - Files already on record are not sorted again at the upgrade.
@@ -333,7 +333,7 @@ lower resolution, step by step; a scan that still does not fit is drawn page by 
 Nothing on record changes and nothing is stored. A file with nothing to give (text, a zip)
 comes as it is, and one that cannot fit comes at its smallest, and the screen says so.
 
-**What PRISM itself made.** Filed VOX conversations, PULSE alerts and IRG versions are
+**What PRISM itself made.** Filed VOCX conversations, PULSE alerts and IRG versions are
 listed in their folders above the files (`GET /v1/entities/{id}/documents/records`):
 title and date, and the source link of an alert. A CAM draft is a file in Cipher › CAM.
 
@@ -697,9 +697,11 @@ seen on hover. A person uploading a file the company already holds is told where
 
 ### The log and its brief (release 427)
 
-Every conversation the reader files becomes an entry on the company's timeline. In
-**Documents › Evam Intelligence › VOX** the whole timeline is listed — e-mails, VOX
-conversations, calls and meetings — under one brief of all of it.
+Every conversation the reader files becomes an entry on the company's timeline. **Documents
+› Evam Intelligence › VOCX** (named VOX before release 435) opens on the company's VOCX
+conversations, under one brief of its whole timeline — e-mails, calls and meetings as well.
+The folder's count is its VOCX conversations; **E-mails**, **Phone calls** and **Everything**
+beside the list show the rest.
 
 The brief is written with Sarvam, by PULSE, on the key the mail reader already uses. It is
 asked for when somebody opens the folder and the brief is missing or older than the log; it
@@ -713,6 +715,22 @@ outage) with **Try again**; "Still waiting after ten minutes" means PULSE is not
 `PULSE_BRIEFS_TICK_S` (45), `PULSE_BRIEFS_BUDGET_CHARS` (14000) and
 `PULSE_BRIEFS_CHUNK_CHARS` (9000) — how much of a log one Sarvam request reads, and the size
 of the parts a longer log is read in.
+
+**What the brief holds (release 435).** A long log is read in parts; each fact taken from it
+names the organisation it is about, and the facts are gathered by organisation before the
+brief is written. So:
+
+- *Where it stands with each* lists every lender in the log, from the first month to the
+  last, each with the dates it was first and last heard of. A lender the writer passes over
+  is still listed, with the last fact logged about it and no stage. People — a guarantor, the
+  company's officers, a banker by name — and the company itself are never listed.
+- *How it got here* is the handful of events that moved the financing, in order of date.
+- *Open next steps* come newest first, each with the entry it is from; one that is ten days
+  or more older than the log's last entry is marked **check it is still open**.
+- An entry whose next step says there is none ("None stated…") has no next step.
+
+What the brief cannot do: it is as right as the entries under it. An entry that misreads its
+mail, or a VOCX note with a wrong day, is carried into the brief as written.
 
 **PULSE** in the same place shows the news about the company: what PULSE filed and what its
 search finds for the company's name now.

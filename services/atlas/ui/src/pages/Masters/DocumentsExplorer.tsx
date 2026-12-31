@@ -22,7 +22,7 @@ import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import { useQuery } from '@tanstack/react-query';
 import { FolderEntries } from './DocumentsEntries';
 import {
-  documentsService, explorerService, needsReview,
+  countedRecords, documentsService, explorerService, needsReview,
   type ExplorerCompany, type ExplorerFile, type FolderRecord, type Preview,
 } from '../../services/documentsService';
 import { TOP, buildTree, countTree, keyOf, rowName, within, type FolderNode } from '../../services/folderTree';
@@ -621,7 +621,7 @@ export default function DocumentsExplorer() {
     enabled: !!company, staleTime: 60_000,
   });
   const fileList = files.data?.items;
-  // What PRISM itself holds for the company — filed VOX conversations, PULSE findings, IRG
+  // What PRISM itself holds for the company — filed VOCX conversations, PULSE findings, IRG
   // versions. They are entries, not files, so the folders showed "empty" here while the
   // Data Register on a deal listed them (release 424).
   const recs = useQuery({
@@ -656,7 +656,7 @@ export default function DocumentsExplorer() {
     const at: Record<string, ExplorerFile[]> = {};
     (fileList || []).forEach((f) => { (at[f.at] = at[f.at] || []).push(f); });
     return countTree(tree, (k) => at[k] || [], (f) => needsReview(f.entry),
-      (n) => (n.leaf && !n.person ? ((recs.data || {})[n.leaf.code] || []).length : 0));
+      (n) => (n.leaf && !n.person ? countedRecords(n.leaf.code, (recs.data || {})[n.leaf.code]) : 0));
   }, [tree, fileList, recs.data]);
   const node: FolderNode | undefined = folder ? tree.nodes[folder] : undefined;
   const tiles = useMemo(() => (node ? node.children : tree.roots).map((n) => ({ k: n.key, t: n.title })), [node, tree.roots]);

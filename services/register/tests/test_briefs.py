@@ -36,7 +36,8 @@ def test_the_writers_answer_is_cut_to_what_the_screen_shows():
     out = briefs.clean(BRIEF)
     assert out == {"brief": "Inframat is raising ₹30 Cr; IndusInd has issued a revised sanction.",
                    "parties": [{"party": "IndusInd Bank", "status": "Revised sanction, 14 Dec"}],
-                   "open": [{"what": "Send AU details on letterhead"}], "watch": ["CEO's past defaults"]}
+                   "open": [{"what": "Send AU details on letterhead"}], "watch": ["CEO's past defaults"],
+                   "timeline": []}
     assert briefs.clean({"brief": " "}) is None and briefs.clean("text") is None
     # 430: a lender's stage, and who owes each step by when
     out = briefs.clean({"brief": "x", "parties": [
@@ -49,6 +50,38 @@ def test_the_writers_answer_is_cut_to_what_the_screen_shows():
         {"party": "Credlix", "status": "Waiting on GST data"}]
     assert out["open"] == [{"what": "Send the signed KFS", "who": "Evam Finance", "by": "5 Jan 2027"},
                            {"what": "Chase HDFC"}]
+    # 435: when a lender was first and last heard of, which entry a step is from, the timeline —
+    # a date is a whole date or it is left out
+    out = briefs.clean({"brief": "x", "parties": [
+        {"party": "IndusInd Bank", "status": "s", "since": "2026-04-02", "as_of": "2026-12-29"},
+        {"party": "Kotak", "status": "s", "since": "March", "as_of": 20260310}],
+        "open": [{"what": "Send the KFS", "since": "2026-12-29"}, {"what": "Chase", "since": "last week"}],
+        "timeline": [{"at": "2026-04-03", "what": "The IM went out"}, {"at": "Sept 2026", "what": "Dropped"},
+                     {"at": "2026-05-01"}, "a string", {"what": "no date"}]})
+    assert out["parties"] == [
+        {"party": "IndusInd Bank", "status": "s", "since": "2026-04-02", "as_of": "2026-12-29"},
+        {"party": "Kotak", "status": "s"}]
+    assert out["open"] == [{"what": "Send the KFS", "since": "2026-12-29"}, {"what": "Chase"}]
+    assert out["timeline"] == [{"at": "2026-04-03", "what": "The IM went out"},
+                               {"at": "Sept 2026", "what": "Dropped"}]
+
+
+def test_a_next_step_that_says_there_is_none_is_not_one():
+    """Staging: "next: None stated; data already shared via Fixed Asset Excel attachment"
+    stood in the log as a next step and was counted among the entries that have one."""
+    from types import SimpleNamespace as E
+
+    for said in ("None stated; data already shared via Fixed Asset Excel attachment", "N/A", "nil",
+                 "No further action", "Nothing pending", " none ", "", None):
+        assert briefs.next_step(said) == "", said
+    for said in ("Send AU details", "Nonetheless, chase HDFC", "Note the margin and revert",
+                 "No reply yet: chase"):
+        assert briefs.next_step(said) == said
+    from datetime import UTC, datetime
+
+    rows = [E(interaction_type="Phone Call", source="Manual", direction="Inbound", next_action=n,
+              occurred_at=datetime(2026, 12, 1, tzinfo=UTC)) for n in ("None stated", "Send the KFS", None)]
+    assert briefs.facts(rows)["open"] == 1
 
 
 async def test_a_brief_is_asked_for_written_and_goes_stale_with_the_log(client: AsyncClient):
@@ -79,7 +112,7 @@ async def test_a_brief_is_asked_for_written_and_goes_stale_with_the_log(client: 
     mine = [i for i in owed["items"] if i["entity_id"] == eid]
     assert len(mine) == 1 and mine[0]["total"] == 2 and mine[0]["left_out"] == 0
     first, last = mine[0]["entries"]                         # oldest first, as the writer reads it
-    assert first == {"at": "2026-09-22", "kind": "VOX conversation", "by": "Prateek Seth",
+    assert first == {"at": "2026-09-22", "kind": "VOCX conversation", "by": "Prateek Seth",
                      "summary": "Spoke with Siemens on the ₹10 Cr term loan"}
     assert last["decisions"] == ["Margin stays at 25%"] and last["amounts"] == ["₹30.00 Cr"]
     assert last["signal"] == "AMBER: Guarantee not yet released" and last["next"] == "Send AU details"

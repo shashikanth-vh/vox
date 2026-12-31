@@ -7,6 +7,7 @@ which entries make up a company's log, what kind each is, the facts that need no
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections import Counter
 from datetime import UTC, datetime
@@ -22,8 +23,20 @@ from app.models.interactions import Interaction
 MAX_ENTRIES = 1500          # a brief reads this many of a company's entries, the newest
 STUCK_AFTER_S = 600         # asked this long ago and nothing written: say so on the screen
 
-KIND_LABEL = {"email": "E-mail", "vox": "VOX conversation", "call": "Phone call", "meeting": "Meeting",
+KIND_LABEL = {"email": "E-mail", "vox": "VOCX conversation", "call": "Phone call", "meeting": "Meeting",
               "message": "Message", "note": "Note"}
+
+# "None stated; data already shared", "N/A", "No further action" — a next step that says
+# there is none (staging, Dec 2026: such entries counted among those "with a next step").
+_NO_STEP = re.compile(r"^\W*(none|nil|n\.?/?a\.?|not applicable|no (next|further|follow[- ]?up) "
+                      r"(step|steps|action|actions)|nothing( further)?( required| needed| pending)?)\b", re.I)
+_ISO = re.compile(r"20\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])")
+
+
+def next_step(text: Any) -> str:
+    """The entry's next step, or "" when it has none or says it has none."""
+    said = " ".join(str(text or "").split())
+    return "" if _NO_STEP.match(said) else said
 
 
 def kind_of(t: Any) -> str:
@@ -72,7 +85,7 @@ def facts(rows: list[Interaction]) -> dict[str, Any]:
         "last": rows[0].occurred_at.isoformat() if rows else None,
         "kinds": [{"kind": k, "label": KIND_LABEL[k], "count": kinds[k]} for k in KIND_LABEL if kinds[k]],
         "inbound": ways["inbound"], "outbound": ways["outbound"],
-        "open": sum(1 for t in rows if (t.next_action or "").strip()),
+        "open": sum(1 for t in rows if next_step(t.next_action)),
     }
 
 
@@ -93,7 +106,7 @@ def line(t: Interaction) -> dict[str, Any]:
         "direction": t.direction or None, "with": _short(t.contact_name or t.lender_name, 120) or None,
         "by": _short(t.performed_by, 80) or None, "summary": _short(t.summary or t.notes, 400),
         "decisions": some("decisions"), "amounts": some("amounts"),
-        "next": _short(t.next_action, 300) or None,
+        "next": _short(next_step(t.next_action), 300) or None,
     }
     signal = str(intel.get("signal") or "").upper()
     if signal in ("RED", "AMBER"):
@@ -106,20 +119,27 @@ STAGES = ("Disbursed", "Sanctioned", "Term sheet", "In discussion", "Stalled", "
 
 def clean(brief: Any) -> dict[str, Any] | None:
     """The writer's answer cut to the shape the screen shows; None when it says nothing.
-    ``parties`` may carry a ``stage`` (one of STAGES); an open step is ``{"what", "who",
-    "by"}`` — a plain sentence, as briefs before release 430 had, becomes its ``what``."""
+    ``parties`` may carry a ``stage`` (one of STAGES) and, from release 435, when the party
+    was first and last heard of (``since``, ``as_of``); an open step is ``{"what", "who",
+    "by", "since"}`` — a plain sentence, as briefs before release 430 had, becomes its
+    ``what``; ``timeline`` is ``[{"at", "what"}]``. A date field holds a whole date
+    (2026-12-29) or is left out."""
     if not isinstance(brief, dict):
         return None
     text = " ".join(str(brief.get("brief") or "").split())[:2400]
     if not text:
         return None
     stage = {x.lower(): x for x in STAGES}
+
+    def dates(src: dict[str, Any], *keys: str) -> dict[str, str]:
+        return {k: str(src[k]) for k in keys if isinstance(src.get(k), str) and _ISO.fullmatch(src[k])}
+
     parties = []
     for p in brief.get("parties") or []:
         if isinstance(p, dict) and _short(p.get("party"), 80) and _short(p.get("status"), 400):
             row = {"party": _short(p.get("party"), 80), "status": _short(p.get("status"), 400)}
             said = stage.get(_short(p.get("stage"), 40).lower())
-            parties.append({**row, **({"stage": said} if said else {})})
+            parties.append({**row, **({"stage": said} if said else {}), **dates(p, "since", "as_of")})
 
     def strings(key: str, most: int) -> list[str]:
         v = brief.get(key) or []
@@ -130,12 +150,17 @@ def clean(brief: Any) -> dict[str, Any] | None:
     for x in (v if isinstance(v, list) else [v]):
         if isinstance(x, dict):
             step = {"what": _short(x.get("what"), 300), "who": _short(x.get("who"), 80),
-                    "by": _short(x.get("by"), 40)}
+                    "by": _short(x.get("by"), 40), **dates(x, "since")}
         else:
             step = {"what": _short(x, 300)}
         if step["what"]:
             steps.append({k: val for k, val in step.items() if val})
-    return {"brief": text, "parties": parties[:14], "open": steps[:10], "watch": strings("watch", 8)}
+    events = []
+    for x in brief.get("timeline") or []:
+        if isinstance(x, dict) and _short(x.get("what"), 300) and _short(x.get("at"), 24):
+            events.append({"at": _short(x.get("at"), 24), "what": _short(x.get("what"), 300)})
+    return {"brief": text, "parties": parties[:24], "open": steps[:10], "watch": strings("watch", 8),
+            "timeline": events[:12]}
 
 
 async def stored(session: AsyncSession, tenant_id: uuid.UUID,

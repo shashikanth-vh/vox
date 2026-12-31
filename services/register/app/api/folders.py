@@ -90,7 +90,7 @@ async def document_places(entity_id: uuid.UUID, ctx: RequestContext = Depends(ge
             summary="What PRISM itself holds for a company, by Evam Intelligence folder")
 async def folder_records(entity_id: uuid.UUID, ctx: RequestContext = Depends(get_context)) -> Any:
     """The entries PRISM made that belong in a folder beside its files: the company's log
-    of interactions (VOX), the news PULSE filed (PULSE) and IRG versions (a CAM draft is a
+    of interactions (VOCX), the news PULSE filed (PULSE) and IRG versions (a CAM draft is a
     file already; the Chitti folder is empty until Chitti saves answers). Titles and dates
     only — each is opened on its own screen, with that screen's own access rules."""
     from app.models.irg import IrgVersion
@@ -98,17 +98,22 @@ async def folder_records(entity_id: uuid.UUID, ctx: RequestContext = Depends(get
 
     await _ensure_company_read(ctx, entity_id)
     out: dict[str, list[dict[str, Any]]] = {"in_vox": [], "in_pulse": [], "cipher_irg": []}
-    # VOX: the company's whole log (release 427) — every VOX conversation, e-mail, call and
-    # meeting on its timeline, each with what was said and agreed. (425 listed only what
-    # was logged from VOX itself: one entry for a company with a hundred on its timeline.)
+    # VOCX: the company's whole log (release 427) — every VOCX conversation, e-mail, call
+    # and meeting on its timeline, each with what was said and agreed. (425 listed only what
+    # was logged from VOCX itself: one entry for a company with a hundred on its timeline.)
+    # The screen opens on the VOCX conversations and shows the rest when asked (435).
     for t in await briefs.entries(ctx.session, ctx.tenant_id, entity_id, limit=LOG_KEPT):
         kind = briefs.kind_of(t)
-        said = " ".join((t.summary or "").split()) or f"{briefs.KIND_LABEL[kind]} logged"
+        said = _whole(" ".join((t.summary or "").split())) or f"{briefs.KIND_LABEL[kind]} logged"
+        step = briefs.next_step(t.next_action)
+        if len(step) > 240:                      # to its last whole word (it was cut at 160, mid-word)
+            step = step[:240].rsplit(" ", 1)[0] + " …"
         note = " · ".join(x for x in (
-            t.interaction_type, (t.direction or "").lower(),
+            (t.interaction_type or "").replace("VOX conversation", "VOCX conversation"),
+            (t.direction or "").lower(),
             f"with {t.contact_name}" if t.contact_name else "",
             f"logged by {t.performed_by}" if t.performed_by else "",
-            f"next: {' '.join(t.next_action.split())[:160]}" if t.next_action else "") if x)
+            f"next: {step}" if step else "") if x)
         out["in_vox"].append({"id": str(t.id), "title": said, "at": t.occurred_at.isoformat(),
                               "note": note, "kind": kind, "kind_label": briefs.KIND_LABEL[kind]})
     # PULSE: the news about the company — good, bad and ugly — and what the official records
@@ -151,6 +156,14 @@ async def folder_records(entity_id: uuid.UUID, ctx: RequestContext = Depends(get
 
 
 _TONE_OF = {"RED": "ugly", "AMBER": "bad", "GREEN": "good", "BLUE": "policy"}
+
+
+def _whole(said: str) -> str:
+    """A summary that was cut where its column ends (300 characters, mid-word: "seeking
+    corrected prope") is shown to its last whole word, with the sign that it goes on."""
+    if len(said) < 295 or said[-1] in ".!?)”\"'":
+        return said
+    return said.rsplit(" ", 1)[0].rstrip(",;:–-") + " …"
 
 
 class MoveIn(BaseModel):

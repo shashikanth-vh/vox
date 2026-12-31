@@ -38,7 +38,7 @@ def test_the_structure_is_the_one_proposed_with_cipher_added():
     assert [x["title"] for x in data["children"][3]["children"]] == [
         "Stock Statements", "Bank Statements", "GST Statements", "Supplier & Customer Data", "Order Book"]
     intel = t["tops"][1]["children"]
-    assert [x["title"] for x in intel] == ["VOX", "PULSE", "Probe", "ScoreMe", "Bureau reports",
+    assert [x["title"] for x in intel] == ["VOCX", "PULSE", "Probe", "ScoreMe", "Bureau reports",
                                            "Lender & market inputs", "Other independent reports", "Cipher"]
     assert [x["title"] for x in intel[-1]["children"]] == ["CAM", "IRG", "Chitti"]
     deals = {p["title"]: [c["title"] for c in p["children"]] for p in t["tops"][2]["products"]}
@@ -99,7 +99,7 @@ def test_every_checklist_row_and_every_old_folder_has_a_place():
      "Customer Provided Info › Business Data › FY27 › Project Documents & Agreements"),
     (_d("lend_agmt", "x_j", "Disbursement memo.pdf"),
      "Evam Workings › FY27 › Lending – Nov 2026 › Final Sanction Letter & CAM & Spreads"),
-    (_d("meet", "x_d", "Meeting notes.docx"), "Evam Intelligence › VOX"),
+    (_d("meet", "x_d", "Meeting notes.docx"), "Evam Intelligence › VOCX"),
     (_d("From Drive", "x_a", "document (5).pdf"), "To be sorted › From Drive"),
     (_d("test folder", "x_b", "a.pdf"), "Other folders › test folder"),
     # a folder's own code, with a year a person set
@@ -410,10 +410,12 @@ async def test_the_vox_folder_is_the_companys_whole_log(client: AsyncClient):
         assert r.status_code == 201, r.text
     rec = (await client.get(f"/v1/entities/{eid}/documents/records", headers=ADMIN)).json()["records"]
     assert [(x["kind"], x["kind_label"], x["title"][:20]) for x in rec["in_vox"]] == [
-        ("email", "E-mail", "IndusInd sent the re"), ("vox", "VOX conversation", "Spoke with Siemens o"),
+        ("email", "E-mail", "IndusInd sent the re"), ("vox", "VOCX conversation", "Spoke with Siemens o"),
         ("call", "Phone call", "Received the sanctio"), ("email", "E-mail", "Evam sent the IM to ")]
     assert rec["in_vox"][0]["note"] == ("Email / Written Correspondence · inbound · with Praveen Moses · "
                                         "logged by prateek@evamfinance.com")
+    # 435: the folder is VOCX, and so is the word on its entries
+    assert rec["in_vox"][1]["note"].startswith("VOCX conversation · with Praveen Moses")
     assert [(x["kind"], x["title"]) for x in rec["in_pulse"]] == [("news", "Acme Steels wins a 40 MW order")]
 
 
@@ -837,3 +839,17 @@ def test_queries_and_board_papers_from_the_review():
     assert folders.leaf_of("meet", "x_1", "Srichakra Godrej BR on Letterhead 2.pdf")[1] == "kyc_borrower"
     assert folders.leaf_of("meet", "x_1", "Discussion_INFRAMET.docx")[1] == "in_vox"
     assert folders.leaf_of("bank", "x_1", "Debtors ageing (as on 31.03.2026) Bank.xlsx")[1] == "op_stock"
+
+
+def test_a_summary_cut_mid_word_is_shown_to_its_last_whole_word():
+    """Staging, Dec 2026: "…and the corporate guarantee, and seeking corrected prope" — the
+    summary column ends at 300 characters and the log showed the stump."""
+    from app.api.folders import _whole
+
+    said = ("Re: IndusInd Bank responded to the requests on its revised sanction, largely retaining "
+            "terms, " + "and conditions " * 11 + "and the margins and seeking corrected property details")
+    cut = said[:300]
+    assert len(cut) == 300 and cut.endswith("seeking corrected pro")
+    assert _whole(cut).endswith("and seeking corrected …") and len(_whole(cut)) < 300
+    whole = "x" * 299 + "."
+    assert _whole(whole) == whole and _whole("Short and whole") == "Short and whole" and _whole("") == ""

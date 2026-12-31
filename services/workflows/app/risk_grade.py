@@ -130,7 +130,7 @@ NEW_SECTION_NAMES = {
     "op_bank": "Operational Data › Bank Statements", "op_gst": "Operational Data › GST Statements",
     "op_supcust": "Operational Data › Supplier & Customer Data",
     "op_orders": "Operational Data › Order Book", "cust_corr": "Customer Clarifications & Correspondence",
-    "in_vox": "VOX", "in_pulse": "PULSE", "in_probe": "Probe", "in_scoreme": "ScoreMe",
+    "in_vox": "VOCX", "in_pulse": "PULSE", "in_probe": "Probe", "in_scoreme": "ScoreMe",
     "in_bureau": "Bureau reports", "in_lender": "Lender & market inputs",
     "in_other": "Other independent reports", "cipher_cam": "Cipher › CAM", "cipher_irg": "Cipher › IRG",
     "cipher_chitti": "Cipher › Chitti", "lend_work": "Lending › Analyst Workings",

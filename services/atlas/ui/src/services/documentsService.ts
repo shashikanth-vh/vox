@@ -134,7 +134,7 @@ function toEntry(r: any): DocEntry {
 /** A company's Data Register: every live file under the key of the folder it is in
  *  (folderTree.keyOf(path)), and what the tree is drawn from. */
 export interface RegisterView { docs: DocIndex; places: Place[]; products: ProductRef[] }
-/** An entry PRISM itself made that belongs in a folder beside its files: a filed VOX
+/** An entry PRISM itself made that belongs in a folder beside its files: a filed VOCX
  *  conversation, a PULSE alert, an IRG version. Title and date only. */
 /** What the server said went wrong. A download asks for a blob, so the error body is one
  *  too: read it, and give its "detail" (the reason) rather than a bare status code. */
@@ -160,14 +160,23 @@ export interface FolderRecord {
 
 /** The brief of everything logged against a company (release 427). PULSE writes it with
  *  Sarvam; the register says what it covers and whether the log has moved on since. */
+/** How many of a folder's entries its badge counts. The VOCX folder holds the company's
+ *  whole log so that its brief can cover all of it, but it is the VOCX folder: it counts,
+ *  and opens on, the VOCX conversations (release 435). */
+export const countedRecords = (code: string | undefined, list: FolderRecord[] | undefined): number =>
+  (code === 'in_vox' ? (list || []).filter((r) => r.kind === 'vox').length : (list || []).length);
+
 export interface LogBrief {
   brief: {
     brief: string;
     /** `stage` from release 430: Disbursed, Sanctioned, Term sheet, In discussion, Stalled, Declined. */
-    parties: { party: string; status: string; stage?: string }[];
-    /** A plain sentence in briefs written before 430; who / what / by after. */
-    open: (string | { what: string; who?: string; by?: string })[];
+    parties: { party: string; status: string; stage?: string; since?: string; as_of?: string }[];
+    /** A plain sentence in briefs written before 430; who / what / by after; `since` (the
+     *  date of the entry the step comes from) from 435. */
+    open: (string | { what: string; who?: string; by?: string; since?: string })[];
     watch: string[];
+    /** From 435: what moved the financing, oldest first. */
+    timeline?: { at: string; what: string }[];
   } | null;
   written_at?: string | null; engine?: string | null;
   covers: number; total: number; new_since: number;

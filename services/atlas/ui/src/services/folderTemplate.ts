@@ -291,7 +291,7 @@ export const FOLDER_TEMPLATE = {
    "children": [
     {
      "code": "in_vox",
-     "title": "VOX",
+     "title": "VOCX",
      "examples": "Dated voice notes, meeting transcripts and company-specific extracts.",
      "by": null,
      "rows": []

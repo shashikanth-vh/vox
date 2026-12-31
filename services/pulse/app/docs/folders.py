@@ -42,7 +42,7 @@ LEAVES: dict[str, tuple[str, list[str], str]] = {
         "Dated order book, pending execution and customer-wise orders."),
     "cust_corr": ("Business Data › Customer Clarifications & Correspondence", [],
         "Customer explanations, emails and WhatsApp messages by date and subject."),
-    "in_vox": ("Evam Intelligence › VOX", [],
+    "in_vox": ("Evam Intelligence › VOCX", [],
         "Dated voice notes, meeting transcripts and company-specific extracts."),
     "in_pulse": ("Evam Intelligence › PULSE", [],
         "Dated company alerts with original article or source link."),

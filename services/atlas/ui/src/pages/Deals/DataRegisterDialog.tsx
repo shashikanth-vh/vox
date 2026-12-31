@@ -11,7 +11,7 @@ import FileUploadOutlinedIcon from '@mui/icons-material/FileUploadOutlined';
 import CreateNewFolderOutlinedIcon from '@mui/icons-material/CreateNewFolderOutlined';
 import AddIcon from '@mui/icons-material/Add';
 import MoreVertIcon from '@mui/icons-material/MoreVert';
-import { coverageOf, documentsService, needsReview } from '../../services/documentsService';
+import { countedRecords, coverageOf, documentsService, needsReview } from '../../services/documentsService';
 import type { DocEntry, FolderRecord, RegisterView } from '../../services/documentsService';
 import { LEAVES, PRODUCT_KINDS, REQUIRED_ROWS, TOP, buildTree, countTree, fyList, keyOf } from '../../services/folderTree';
 import type { FolderNode } from '../../services/folderTree';
@@ -178,7 +178,7 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
   const fileRef = useRef<HTMLInputElement>(null);
   const pickRef = useRef<Pick | null>(null);
 
-  // What PRISM itself made that belongs in a folder: filed VOX conversations, PULSE alerts,
+  // What PRISM itself made that belongs in a folder: filed VOCX conversations, PULSE alerts,
   // IRG versions. Listed above the folder's files; each is opened on its own screen.
   const [records, setRecords] = useState<Record<string, FolderRecord[]>>({});
   const reload = useCallback(() => {
@@ -196,7 +196,7 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
     [view.places, view.products, newFolders, newPersons]);
   const nodes = tree.nodes;
   const counts = useMemo(() => countTree(tree, (k) => Object.values(docs[k] || {}), needsReview,
-    (n) => (n.leaf && !n.person ? (records[n.leaf.code] || []).length : 0)), [tree, docs, records]);
+    (n) => (n.leaf && !n.person ? countedRecords(n.leaf.code, records[n.leaf.code]) : 0)), [tree, docs, records]);
   const folder: FolderNode | undefined = nodes[sel] || (layout === 'tree' ? nodes[FIRST] : undefined);
   const overview = layout === 'board' && !folder;
   const go = (key: string) => {
@@ -629,7 +629,7 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
                     {busy === folder.key + '#accept' ? 'Accepting…' : `Accept all needing review (${pendingIn(folder.key).length})`}
                   </Button>
                 )}
-                {entityId && (counts[folder.key]?.n || 0) > recordsOf(folder).length && Object.values(docs).some((s) => Object.values(s).some((e) => e.id)) && (
+                {entityId && (counts[folder.key]?.n || 0) > countedRecords(folder.leaf?.code, recordsOf(folder)) && Object.values(docs).some((s) => Object.values(s).some((e) => e.id)) && (
                   <Tooltip describeChild title="This folder and the folders inside it, as one zip — as the files are, or each made to fit a size">
                     <Button variant="outlined" startIcon={<DownloadIcon />} disabled={!!busy}
                       onClick={() => setSizeFor({ name: folder.title, folder })}
