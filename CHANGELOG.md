@@ -61,6 +61,14 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **Overview always opens the overview (release 436).** From a recording on staging: inside a
+  folder (Borrower KYC, Sanction Letters) the Overview button was pressed and nothing changed —
+  it was already lit, and the folder's files stayed on screen. The overview is one screen, the
+  whole register, so the button now goes there from any folder, from any other view and from a
+  search within the company, in Masters › Documents and in the Data Register on a deal. Inside
+  a folder the lit button is the view the files are actually shown in (Icons), not Overview.
+  Seen in a browser at 1600 and 390 wide with sample data; not on staging.
+
 - **VOCX, and a brief that covers the whole period (release 435).** From a review of the
   brief written for Inframat on staging (99 entries, Feb–Dec 2026).
   - **The folder is VOCX**, not VOX, in Evam Intelligence, and so is the word on its entries.

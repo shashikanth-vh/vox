@@ -161,6 +161,8 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
     setLayoutState(l);
     try { localStorage.setItem(LAYOUT_KEY, l); } catch { /* private window */ }
     if (l === 'tree' && !sel) setSel(FIRST);
+    // Overview always means the whole register on one screen, from any folder (release 436).
+    if (l === 'board') setSel('');
   };
   const [openKeys, setOpenKeys] = useState<Set<string>>(new Set(OPEN_AT_START));
   const [tab, setTab] = useState<(typeof TABS)[number]>('Files');
@@ -567,7 +569,9 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
                 </Box>
               ))}
             </Box>
-            <ToggleButtonGroup size="small" exclusive value={layout} onChange={(_, v) => v && setLayout(v as Layout)} aria-label="How the folders are shown">
+            <ToggleButtonGroup size="small" exclusive value={layout} aria-label="How the folders are shown"
+              // Pressed again inside a folder, Overview goes back to the overview.
+              onChange={(_, v) => { if (v) setLayout(v as Layout); else if (layout === 'board') setSel(''); }}>
               <ToggleButton value="board" aria-label="Overview, as in Documents" sx={{ px: 1 }}>
                 <Tooltip title="Overview — as in Masters › Documents"><SpaceDashboardOutlinedIcon sx={{ fontSize: 18 }} /></Tooltip>
               </ToggleButton>

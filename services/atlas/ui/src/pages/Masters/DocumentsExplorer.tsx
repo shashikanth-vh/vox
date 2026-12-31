@@ -341,7 +341,9 @@ function ViewSwitch({ view, onChange, columns = true, board = true }: {
     ...(columns ? [['columns', 'Columns', <ViewColumnIcon fontSize="small" />] as [View, string, JSX.Element]] : []),
     ['gallery', 'Gallery', <ViewCarouselIcon fontSize="small" />]];
   return (
-    <ToggleButtonGroup size="small" exclusive value={view} onChange={(_, v) => { if (v) onChange(v); }} aria-label="View">
+    <ToggleButtonGroup size="small" exclusive value={view} aria-label="View"
+      // Overview pressed while it is already the view (a search is showing) still goes to it.
+      onChange={(_, v) => { if (v) onChange(v); else if (view === 'board') onChange('board'); }}>
       {opts.map(([v, label, icon]) => (
         <Tooltip key={v} title={`${label} view`}><ToggleButton value={v} aria-label={`${label} view`} sx={{ px: 1.1, py: 0.5 }}>{icon}</ToggleButton></Tooltip>
       ))}
@@ -607,6 +609,12 @@ export default function DocumentsExplorer() {
   const setView = (v: View) => { setViewState(v); try { localStorage.setItem(VIEW_KEY, v); } catch { /* private window */ } };
   const phone = useMediaQuery(useTheme().breakpoints.down('md'));
   const shown: View = phone && view === 'columns' ? 'list' : view;   // three columns need a wide screen
+  // Overview is one screen — the whole register — so choosing it always goes there, from any
+  // folder and any other view (release 436). Inside a folder it used to change nothing.
+  const pickView = (v: View) => {
+    setView(v);
+    if (v === 'board') { setFolder(null); setInFolderQ(''); setFind(''); }
+  };
 
   useEffect(() => { const t = setTimeout(() => setDebouncedQ(q.trim()), 300); return () => clearTimeout(t); }, [q]);
 
@@ -843,7 +851,7 @@ export default function DocumentsExplorer() {
                   : <Link key={i} component="button" underline="hover" onClick={() => { setFolder(keyOf(all.slice(0, i + 1))); setInFolderQ(''); }}>{seg}</Link>))}
               </Breadcrumbs>
               <Stack direction="row" spacing={1} alignItems="center" sx={{ flexWrap: 'wrap', rowGap: 1 }}>
-                <ViewSwitch view={shown} onChange={setView} columns={!phone} />
+                <ViewSwitch view={folder && shown === 'board' ? 'icons' : shown} onChange={pickView} columns={!phone} />
                 <Tooltip title="Company 360 — everything PRISM knows">
                   <Button size="small" variant="outlined" startIcon={<TrackChangesIcon />} onClick={() => setC360(true)}>Company 360</Button>
                 </Tooltip>
