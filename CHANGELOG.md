@@ -61,6 +61,22 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **Documents › PULSE shows what PULSE shows (release 438).** On staging the PULSE screen
+  listed 22 articles for "Srichakra Polyplast (India) Pvt. Ltd." while the company's PULSE
+  folder listed 21 others, most about TVS Srichakra, the tyre maker. The folder showed what
+  PULSE's monitor had *filed* under the company — namesakes included, unsifted — and sifted
+  the search's own results by name.
+  - The folder lists the results of the PULSE screen's search for the company's name: the
+    same call, every result, the same grades.
+  - *All / Good / Bad / Ugly* chips (and *Policy* when there is any) with a count on each.
+  - A story PULSE filed that the search does not return is added when it names the company;
+    an official record always. Filed stories that do not name the company are folded under
+    the list ("3 stories PULSE filed under this company do not name it").
+  Seen in a browser at 1600 and 390 wide with invented news, and with PULSE answering 502.
+  Not on staging. The folder's count in the tree is still the number filed, so it can differ
+  from the list. **Not fixed here:** PULSE's monitor still files a namesake's news under the
+  company, which is why those stories exist and show on the PULSE screen's own stored list.
+
 - **"Download all" works for a large company (release 437).** The team could not download
   Greenpill (266 files): "The files are over 200 MB together". The Register built the zip
   in memory and so refused anything over 200 MB; the gateway then held the whole zip a

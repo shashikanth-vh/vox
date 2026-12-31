@@ -741,8 +741,12 @@ brief is written. So:
 What the brief cannot do: it is as right as the entries under it. An entry that misreads its
 mail, or a VOCX note with a wrong day, is carried into the brief as written.
 
-**PULSE** in the same place shows the news about the company: what PULSE filed and what its
-search finds for the company's name now.
+**PULSE** in the same place shows the news about the company. From release 438 the list is
+what **Tools › PULSE** lists when the company's name is searched there — the same search, the
+same results and grades — with *All / Good / Bad / Ugly* chips above it. Stories PULSE has
+filed for the company that the search does not return are added when they name the company
+(official records always are). Filed stories that do not name it — the monitor also files
+namesakes — are folded under the list, never mixed in.
 
 ### Whose paper it is (release 426)
 

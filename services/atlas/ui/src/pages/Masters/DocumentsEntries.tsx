@@ -6,8 +6,9 @@
  *          list opens on the VOCX conversations; the e-mails and calls are one tap away. The
  *          brief is asked for when the folder is opened and the log has moved on; PULSE
  *          writes it in about a minute and this screen waits for it.
- *   PULSE  the news about the company: what PULSE filed, and what its search finds for the
- *          company's name now (the same search as the PULSE screen), graded good, bad, ugly.
+ *   PULSE  the news about the company: what the PULSE screen's own search finds for the
+ *          company's name now — the same list, graded good, bad, ugly, with a chip for each
+ *          (release 438) — and what PULSE has filed that names the company.
  *   IRG    the grade's versions.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -359,14 +360,13 @@ export function namesCompany(company: string): (text: string) => boolean {
   };
 }
 
-/** What PULSE's own search finds for the company now, as entries of the folder: those
- *  that name the company, and the rest of what the search returned. */
-async function pulseNews(name: string): Promise<{ items: FolderRecord[]; others: FolderRecord[]; error?: string }> {
+/** What PULSE's own search finds for the company now, as entries of the folder — every
+ *  result, as Tools › PULSE lists them for the same name (release 438). Before, the results
+ *  were sifted here by name, and the folder and the PULSE screen showed different news. */
+async function pulseNews(name: string): Promise<{ items: FolderRecord[]; error?: string }> {
   const r = await pulseService.search(name);
-  if (!r.ok) return { items: [], others: [], error: r.error };
-  const about = namesCompany(name);
+  if (!r.ok) return { items: [], error: r.error };
   const items: FolderRecord[] = [];
-  const others: FolderRecord[] = [];
   for (const a of r.data?.articles || []) {
     const title = plain(a.title || a.headline);
     const url = String(a.url || '');
@@ -375,14 +375,13 @@ async function pulseNews(name: string): Promise<{ items: FolderRecord[]; others:
     // An excerpt that only repeats the headline says nothing more.
     const excerpt = plain(a.reason || a.snippet || a.description);
     const more = excerpt && !squash(excerpt).startsWith(squash(title).slice(0, 40)) ? excerpt : '';
-    const rec: FolderRecord = {
+    items.push({
       id: `pulse:${url}`, title, url, at: when(a.seendate || a.when || a.published_at || ''),
       note: [plain(a.source || a.domain), plain(a.via), more].filter(Boolean).join(' · '),
       tone: SEV_LABEL[sev].toLowerCase() as FolderRecord['tone'], kind: 'news', kind_label: 'News',
-    };
-    (about(`${title}. ${excerpt}`) ? items : others).push(rec);
+    });
   }
-  return { items, others };
+  return { items };
 }
 
 /* ------------------------------------------------------------------ the entries of a folder */
@@ -417,7 +416,8 @@ export function FolderEntries({ code, entityId, companyName, records }: {
   const [kind, setKind] = useState(home);
   const [text, setText] = useState('');
   const [all, setAll] = useState(false);
-  useEffect(() => { setKind(home); setText(''); setAll(false); }, [code, entityId, home]);
+  const [tone, setTone] = useState('');          // PULSE: good, bad, ugly — '' is all of it
+  useEffect(() => { setKind(home); setText(''); setAll(false); setTone(''); }, [code, entityId, home]);
 
   const live = useQuery({
     queryKey: ['explorer', 'pulse-news', companyName],
@@ -426,18 +426,24 @@ export function FolderEntries({ code, entityId, companyName, records }: {
   });
 
   const byDate = (a: FolderRecord, b: FolderRecord) => (b.at || '').localeCompare(a.at || '');
-  const rows = useMemo(() => {
-    if (code !== 'in_pulse') return records;
-    const seen = new Set(records.map((r) => r.url).filter(Boolean));
-    const found = (live.data?.items || []).filter((r) => !seen.has(r.url));
-    return [...records.map((r) => ({ ...r, title: plain(r.title), note: plain(r.note) })), ...found].sort(byDate);
-  }, [code, records, live.data]);
-  // What the search returned that does not name the company: shown apart, never mixed in.
-  const others = useMemo(() => {
-    if (code !== 'in_pulse') return [];
-    const seen = new Set(records.map((r) => r.url).filter(Boolean));
-    return (live.data?.others || []).filter((r) => !seen.has(r.url)).sort(byDate);
-  }, [code, records, live.data]);
+  // PULSE: the search's results as the PULSE screen lists them, and what PULSE has filed for
+  // the company besides. A filed story is kept only when it names the company (or is an
+  // official record): the monitor also files namesakes — TVS Srichakra, the tyre maker,
+  // under Srichakra Polyplast (staging, 31 Dec 2026) — and those are shown apart.
+  const [rows, others] = useMemo((): [FolderRecord[], FolderRecord[]] => {
+    if (code !== 'in_pulse') return [records, []];
+    const found = live.data?.items || [];
+    const seen = new Set(found.map((r) => r.url).filter(Boolean));
+    const about = namesCompany(companyName || '');
+    const filed: FolderRecord[] = [];
+    const apart: FolderRecord[] = [];
+    for (const r of records) {
+      if (r.url && seen.has(r.url)) continue;                 // the search has it already
+      const t = { ...r, title: plain(r.title), note: plain(r.note) };
+      (/^official record/i.test(t.note || '') || about(`${t.title}. ${t.note || ''}`) ? filed : apart).push(t);
+    }
+    return [[...found, ...filed].sort(byDate), apart.sort(byDate)];
+  }, [code, records, live.data, companyName]);
   // Folded away beside news that names the company; open when they are all there is.
   const [othersOpen, setOthersOpen] = useState<boolean | null>(null);
   useEffect(() => { setOthersOpen(null); }, [code, entityId]);
@@ -454,7 +460,12 @@ export function FolderEntries({ code, entityId, companyName, records }: {
     return [...n.entries()].sort((a, b) => Number(b[0] === 'vox') - Number(a[0] === 'vox') || b[1].count - a[1].count);
   }, [rows]);
   const words = text.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const shown = rows.filter((r) => (!kind || r.kind === kind)
+  const tones = useMemo(() => {
+    const n: Record<string, number> = {};
+    for (const r of rows) if (r.tone) n[r.tone] = (n[r.tone] || 0) + 1;
+    return n;
+  }, [rows]);
+  const shown = rows.filter((r) => (!kind || r.kind === kind) && (!tone || r.tone === tone)
     && words.every((w) => `${r.title} ${r.note || ''}`.toLowerCase().includes(w)));
   const cut = all || words.length > 0 ? shown : shown.slice(0, SHOWN_AT_FIRST);
   const log = code === 'in_vox';
@@ -472,7 +483,7 @@ export function FolderEntries({ code, entityId, companyName, records }: {
       )}
       {news && live.data?.error && (
         <Typography sx={{ fontSize: 12.5, color: tokens.muted, mb: 1 }}>
-          PULSE's search could not be run just now ({live.data.error}); the news it has filed is listed.
+          PULSE's search could not be run just now ({live.data.error}); the news it has filed for the company is listed.
         </Typography>
       )}
       {rows.length > 0 && (
@@ -481,7 +492,7 @@ export function FolderEntries({ code, entityId, companyName, records }: {
             <Typography sx={{ fontSize: 12, fontWeight: 700, color: tokens.muted, mr: 'auto' }}>
               {log ? (kind ? `${kindLabel}s · ${rows.filter((r) => r.kind === kind).length}`
                 : `Everything logged · ${many(rows.length, 'entry', 'entries')}${rows.length >= 500 ? ', the most recent' : ''}`)
-                : news ? `News from PULSE · ${rows.length}${live.isFetching ? ' · searching…' : ''}`
+                : news ? `News from PULSE · ${tone ? `${shown.length} of ${rows.length}` : rows.length}${live.isFetching ? ' · searching…' : ''}`
                   : `From PRISM · ${rows.length}${rows.length >= 100 ? ' most recent' : ''}`}
             </Typography>
             {log && (kinds.length > 1 || voxCount === 0) && (
@@ -499,6 +510,18 @@ export function FolderEntries({ code, entityId, companyName, records }: {
                   onClick={() => setKind('')} aria-pressed={!kind} sx={{ fontSize: 11.5 }} />
               </Stack>
             )}
+            {news && (
+              <Stack direction="row" spacing={0.5} sx={{ flexWrap: 'wrap', rowGap: 0.5 }} role="group" aria-label="Show good, bad or ugly news">
+                <Chip size="small" label={`All ${rows.length}`} color={!tone ? 'primary' : 'default'} variant={!tone ? 'filled' : 'outlined'}
+                  onClick={() => setTone('')} aria-pressed={!tone} sx={{ fontSize: 11.5 }} />
+                {(['good', 'bad', 'ugly', 'policy'] as const).filter((t) => t !== 'policy' || tones.policy).map((t) => (
+                  <Chip key={t} size="small" label={`${t[0].toUpperCase()}${t.slice(1)} ${tones[t] || 0}`} onClick={() => setTone(t)} aria-pressed={tone === t}
+                    variant={tone === t ? 'filled' : 'outlined'}
+                    sx={{ fontSize: 11.5, ...(tone === t ? { bgcolor: TONE_BG[t], color: '#fff', '&:hover': { bgcolor: TONE_BG[t] } }
+                      : { borderColor: TONE_BG[t], color: TONE_BG[t] }) }} />
+                ))}
+              </Stack>
+            )}
             {rows.length > 8 && (
               <TextField size="small" placeholder={log ? 'Find in the log' : 'Find'} value={text} onChange={(e) => setText(e.target.value)}
                 inputProps={{ 'aria-label': log ? 'Find in the log' : 'Find in these entries', autoComplete: 'off' }} sx={{ width: { xs: '100%', sm: 200 }, bgcolor: tokens.card }} />
@@ -509,8 +532,9 @@ export function FolderEntries({ code, entityId, companyName, records }: {
             <Typography sx={{ fontSize: 13, color: tokens.muted, px: 1.5, py: 2, borderTop: `1px solid ${tokens.line}` }}>
               {log && kind === 'vox' && voxCount === 0 && !words.length
                 ? `No VOCX conversation has been logged for this company yet. Its log holds ${rest}.`
-                : 'Nothing matches.'}{' '}
-              <Button size="small" onClick={() => { setKind(''); setText(''); }}>{log ? 'Show everything logged' : 'Show all'}</Button>
+                : news && tone && !words.length ? `No ${tone} news in this list.`
+                  : 'Nothing matches.'}{' '}
+              <Button size="small" onClick={() => { setKind(''); setText(''); setTone(''); }}>{log ? 'Show everything logged' : 'Show all'}</Button>
             </Typography>
           )}
           {cut.length < shown.length && (
@@ -530,16 +554,15 @@ export function FolderEntries({ code, entityId, companyName, records }: {
       )}
       {news && rows.length === 0 && !live.isFetching && (
         <Typography sx={{ fontSize: 13, color: tokens.muted, mb: 1.5 }}>
-          {others.length > 0 ? `PULSE has found no news that names ${companyName || 'this company'} — good, bad or ugly.`
-            : 'PULSE has found no news on this company yet — good, bad or ugly.'}
+          PULSE has found no news on this company yet — good, bad or ugly.
         </Typography>
       )}
       {news && others.length > 0 && (
         <Box sx={{ mb: 2, border: `1px solid ${tokens.line}`, borderRadius: 1.5, overflow: 'hidden' }}>
           <Box sx={{ bgcolor: tokens.paper, px: 1.5, py: 1, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
             <Typography sx={{ fontSize: 12, color: tokens.muted, mr: 'auto' }}>
-              <b>{many(others.length, 'other result')} of the search</b> {others.length === 1 ? 'does' : 'do'} not name the
-              company — {others.length === 1 ? 'it' : 'they'} may be about another firm with a similar name.
+              <b>{many(others.length, 'story', 'stories')} PULSE filed under this company</b> {others.length === 1 ? 'does' : 'do'} not
+              name it — {others.length === 1 ? 'it' : 'they'} may be about another firm with a similar name.
             </Typography>
             <Button size="small" onClick={() => setOthersOpen(!showOthers)} aria-expanded={showOthers}>
               {showOthers ? 'Hide' : 'Show'}
