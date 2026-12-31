@@ -23,9 +23,10 @@ from typing import Any
 
 from evam_register_client.errors import ConflictError as RegisterConflict
 
-from app.docs.archive import filed_as, ingest_file
+from app.docs.archive import filed_as, ingest_file, is_zip
 from app.docs.classify import evam_own_reason, keep_reason, section_for
 from app.docs.fetch import DriveLinkFetcher, FetchError
+from app.docs.passwords import passwords_in
 from app.drive.google import EXPORTS, version_of
 from app.google_workspace import Workspace, WorkspaceDeniedError, access_for
 from app.google_workspace import due as _due
@@ -61,6 +62,7 @@ LEFT_OUT_LISTED = {"automated sender", "service provider", "service or marketing
                    "Evam fee record", "PRISM's own mail", "excluded subject", "no new information",
                    "internal meeting notes", "meeting invitation"}
 RETRY_PASSES = 3               # a thread that fails is tried on this many passes
+ATTACHMENT_SERVICE = "E-mail attachment"   # on the Fetch list: an attachment that never filed
 QUEUE_SWEEP = 409              # bump to have every mailbox re-check its queued conversations once
 # What a queued conversation is told again when it is re-read (a person's "this one
 # matters" and the day it was queued are kept).
@@ -876,6 +878,9 @@ class MailReader:
             return
         docs = stats.setdefault("documents", {})
         failures: list[str] = []
+        # Release 440: the password the customer wrote in the mail opens a locked
+        # attachment. It goes to the Register with the file and is kept nowhere.
+        passwords = passwords_in((m.body or m.text) for m in t.messages)
         for m in t.messages:
             from_us = m.sender.domain in self.config.internal_domains
             for i, a in enumerate(m.attachments):
@@ -885,7 +890,10 @@ class MailReader:
                     docs["left out"] = docs.get("left out", 0) + 1
                     continue
                 ref = self.attachment_ref(m.message_id, m.id, i, a.filename, a.size)
-                if self.store.attachment_seen(tenant, ref):
+                if self.store.attachment_seen(tenant, ref) and not (
+                        passwords and (self.store.attachment_mark(tenant, ref) or {}).get("locked")):
+                    # (a file still locked is handed in again when the conversation has
+                    # a password to try — it may have come in a later mail)
                     docs["seen"] = docs.get("seen", 0) + 1
                     continue
                 try:
@@ -899,10 +907,19 @@ class MailReader:
                             "kind": "email", "source_ref": ref, "account": mailbox,
                             "section": section_for(a.filename, None, [firm.name, firm.legal_name]),
                             "meta": {"subject": t.subject, "from": m.sender.email,
-                                     "date": _iso(m.date), "mailbox": mailbox, "conversation": key}})
+                                     "date": _iso(m.date), "mailbox": mailbox, "conversation": key}},
+                        passwords=passwords)
                     outcomes = _count(docs, answers, left)
+                    opened = sum(1 for x in answers if x.get("unlocked"))
+                    if opened:
+                        docs["unlocked"] = docs.get("unlocked", 0) + opened
+                    still = len(answers) == 1 and not answers[0].get("unlocked") and bool(
+                        ((answers[0].get("document") or {}).get("meta") or {}).get("locked")) \
+                        and not is_zip(a.filename, content)
+                    if still:
+                        docs["locked"] = docs.get("locked", 0) + 1
                     self.store.mark_attachment(tenant, ref, {
-                        **filed_as(outcomes, answers),
+                        **filed_as(outcomes, answers), **({"locked": True} if still else {}),
                         "entity_id": firm.id, "at": time.time()})
                 except (TokenDeadError, RateLimitedError):
                     raise
@@ -914,7 +931,23 @@ class MailReader:
                     docs["on another company"] = docs.get("on another company", 0) + 1
                 except Exception as exc:  # noqa: BLE001 - one file never sinks the others
                     docs["failed"] = docs.get("failed", 0) + 1
-                    failures.append(f"{a.filename}: {type(exc).__name__}: {exc}"[:200])
+                    why = f"{a.filename}: {type(exc).__name__}: {exc}"[:200]
+                    fails = self.store.tenant(tenant).setdefault("attachment_fails", {})
+                    fails[ref] = int(fails.get(ref, 0)) + 1
+                    if fails[ref] < RETRY_PASSES:
+                        failures.append(why)
+                        continue
+                    # Release 440: it failed on every try. It used to be dropped with only
+                    # a log line; now it is listed for a person (Review queue → Files to
+                    # fetch) with the mail it came in, and not tried again.
+                    fails.pop(ref, None)
+                    self.store.mark_attachment(tenant, ref, {
+                        "outcome": "failed", "entity_id": firm.id, "at": time.time()})
+                    self._fetch_later(tenant, firm, f"mail-attachment:{ref}", ATTACHMENT_SERVICE, {
+                        "mailbox": mailbox, "from": m.sender.email, "subject": t.subject,
+                        "date": _iso(m.date)},
+                        f"{a.filename} could not be filed after {RETRY_PASSES} tries "
+                        f"({type(exc).__name__}) — ask for it again or upload it")
         failures += await self._links_of(tenant, mailbox, t, firm, docs)
         known = self.store.conversation(tenant, key)
         if known is not None:

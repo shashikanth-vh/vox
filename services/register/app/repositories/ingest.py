@@ -265,7 +265,33 @@ async def ingest_document(
     title: str | None = None,
     meta: dict[str, Any] | None = None,
     row: str | None = None,
+    passwords: list[str] | None = None,
 ) -> dict[str, Any]:
+    """``passwords``: what the mail this file came with says its password is. Tried on a
+    file that is locked — this one, or the locked copy already on file — and never kept
+    (release 440)."""
+    from app.repositories import unlock as _unlock
+
+    async def _kept(d: Document | None) -> Document | None:
+        # a locked file PRISM has since opened leads to its unlocked copy
+        for _ in range(4):
+            if d is None or d.status != "Superseded" or not d.superseded_by:
+                break
+            nxt = await session.get(Document, d.superseded_by)
+            if nxt is None or not (nxt.meta or {}).get("unlocked"):
+                break
+            d = nxt
+        return d
+
+    async def _opened(out: dict[str, Any]) -> dict[str, Any]:
+        d = out.get("document")
+        if passwords and d is not None and _unlock.is_locked(d):
+            got = await _unlock.unlock_document(session, tenant_id, actor, d, passwords,
+                                                how="the password written in the mail")
+            if got is not None:
+                out = {**out, "document": got, "unlocked": True}
+        return out
+
     if kind not in KINDS:
         raise ValidationAppError(f"kind must be one of {', '.join(KINDS)}.")
     source_ref = (source_ref or "").strip()
@@ -294,8 +320,8 @@ async def ingest_document(
         # nothing more — that company's file is not the caller's to see.
         if seen.entity_id != entity_id:
             raise ConflictError("This source item is already filed for another company.")
-        doc = await session.get(Document, seen.document_id)
-        return {"outcome": "seen", "document": doc, "source_id": seen.id}
+        doc = await _kept(await session.get(Document, seen.document_id))
+        return await _opened({"outcome": "seen", "document": doc, "source_id": seen.id})
 
     # A damaged PDF is put right first (so its copies match), and what it says is read.
     analysis = await analyse_file(data, filename, read_pictures=not section)
@@ -368,7 +394,7 @@ async def ingest_document(
             Document.status.in_(DEAD).asc(),
             Document.created_at.asc()).limit(1))).scalar_one_or_none()
     if same is not None:
-        return await _link(same, "duplicate")
+        return await _opened(await _link(await _kept(same) or same, "duplicate"))
 
     # 2b. the same CONTENT (release 401) — a copy saved again, downloaded again, sent by
     # mail and put in Drive. A copy PRISM itself folded into another (Superseded) leads
@@ -404,7 +430,7 @@ async def ingest_document(
             content_type=content_type, slot_key=prev.slot_key, section=prev.section,
             title=prev.title, is_required=prev.is_required, allow_duplicate=True,
             analysis=analysis)
-        return await _link(doc, "version")
+        return await _opened(await _link(doc, "version"))
 
     # 4. new: a loose paper in the folder the reader suggested
     slot = reader_slot("x_" + hashlib.sha256(f"{kind}:{source_ref}".encode()).hexdigest()[:12],
@@ -429,8 +455,8 @@ async def ingest_document(
         await whose_from_page(session, tenant_id, doc, analysis.get("head"), m, actor=actor)
         doc.meta = m
         await session.flush()
-    out = await _link(doc, "new")
-    if waits_unsorted(doc) and analysis.get("head"):
+    out = await _opened(await _link(doc, "new"))
+    if not out.get("unlocked") and waits_unsorted(doc) and analysis.get("head"):
         out["head"] = str(analysis["head"])[:HEAD_KEPT]
     return out
 

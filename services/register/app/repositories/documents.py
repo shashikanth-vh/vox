@@ -216,6 +216,13 @@ async def store_and_register(
         await _refuse_duplicate(session, tenant_id, subject_type, subject_id, subject,
                                 hashlib.sha256(data).hexdigest(), analysis.get("content_key"))
 
+    # Release 440: a file that needs a password to open is marked, so the screens say so
+    # and offer to unlock it (see app.repositories.locked).
+    import asyncio
+
+    from app.repositories import locked as _locked
+
+    lock = await asyncio.to_thread(_locked.kind_of, data, filename)
     payload: dict[str, Any] = {
         "subject_type": subject_type, "subject_id": subject_id,
         "section": section, "slot_key": slot_key, "doc_type": doc_type,
@@ -227,6 +234,7 @@ async def store_and_register(
         "content_key": analysis.get("content_key"),
         "scan_print": fingerprint.pack_scan(analysis.get("prints")),
         "meta": {"fp_v": fingerprint.FINGERPRINT_VERSION,
+                 **({"locked": lock} if lock else {}),
                  **_folders.read_page(analysis.get("head")),     # the year it is for, whose it is
                  **({"repaired": analysis["repaired"]} if analysis.get("repaired") else {}),
                  **({"file_modified": analysis["modified"]} if analysis.get("modified") else {})},

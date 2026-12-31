@@ -30,6 +30,7 @@ import DataRegisterDialog from '../Deals/DataRegisterDialog';
 import Company360Dialog from '../../components/panorama/Company360Dialog';
 import TrackChangesIcon from '@mui/icons-material/TrackChanges';
 import { PreviewPane } from '../../components/documents/FileView';
+import { CameLocked, LockedFile } from '../../components/documents/LockedFile';
 import { DownloadSizeDialog } from '../../components/documents/DownloadSize';
 import { BoardView } from './DocumentsBoard';
 import { tokens } from '../../theme';
@@ -79,7 +80,8 @@ function FileBadge({ name, px = 30 }: { name: string; px?: number }) {
 
 function Status({ f }: { f: ExplorerFile }) {
   const e = f.entry;
-  const [label, fg, bg] = e.status === 'Verified' ? ['Accepted', tokens.ok, tokens.okBg]
+  const [label, fg, bg] = e.locked ? ['Locked · needs a password', '#8A5D0F', '#FBEFD5']
+    : e.status === 'Verified' ? ['Accepted', tokens.ok, tokens.okBg]
     : e.review === 'team-drive' ? ['On file · team Drive', tokens.ink, tokens.paper]
       : e.review === 'placed' ? [e.placedBy?.startsWith('moved by') ? 'On file · moved here' : 'On file · placed by PRISM', tokens.ink, tokens.paper]
         : needsReview(e) ? ['Needs review', '#8A5D0F', '#FBEFD5'] : ['On file', tokens.ink, tokens.paper];
@@ -273,6 +275,8 @@ function PreviewDrawer({ file, onClose, onDownload, onOpenRegister, onChanged, o
             <Box sx={{ p: 2, borderLeft: { md: `1px solid ${tokens.line}` }, overflow: 'auto' }}>
               <Stack spacing={1.25}>
                 <Box><Status f={file} /></Box>
+                {e.locked && file.id && <LockedFile docId={file.id} kind={e.locked} onUnlocked={() => { onChanged(); onClose(); }} />}
+                {e.unlockedHow && <CameLocked how={e.unlockedHow} />}
                 {e.cameAs && (
                   <Box sx={{ p: 1, borderRadius: 1.5, bgcolor: '#F0F8F6', border: `1px solid ${tokens.line}` }}>
                     <Typography sx={{ fontSize: 12.5 }}>
@@ -523,7 +527,9 @@ function ColumnsView({ roots, counts, files, folder, onFolder, onOpen, onDownloa
               <Box sx={{ my: 0.75 }}><Status f={sel} /></Box>
               {[['Folder', whereOf(sel)], ['Checklist row', rowTitle(sel) || 'In the folder'], ['Period', periodText(sel.entry.period) || '—'],
                 ['Size', size(sel.entry.size) || '—'], ['Added', day(sel.uploadedAt)], ['Source', sourceOf(sel)], ['By', sel.entry.by || '—'],
-                ...(sel.entry.cameAs ? [['Came as', `${sel.entry.cameAs} — named by PRISM; Open to put it back`]] : [])].map(([k, v]) => (
+                ...(sel.entry.cameAs ? [['Came as', `${sel.entry.cameAs} — named by PRISM; Open to put it back`]] : []),
+                ...(sel.entry.locked ? [['Lock', 'Needs a password — Open to type it']] : []),
+                ...(sel.entry.unlockedHow ? [['Came locked', `Opened with ${sel.entry.unlockedHow}; the password is not stored`]] : [])].map(([k, v]) => (
                 <Stack key={k} direction="row" spacing={1} sx={{ fontSize: 12.5, py: 0.2 }}>
                   <Typography sx={{ fontSize: 12.5, color: tokens.muted, width: 104, flexShrink: 0 }}>{k}</Typography>
                   <Typography sx={{ fontSize: 12.5 }}>{v}</Typography>
@@ -691,7 +697,7 @@ export default function DocumentsExplorer() {
     if (!showFound) return [] as ExplorerFile[];
     const words = find.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return (fileList || []).filter((f) => words.every((w) =>
-      `${f.entry.name} ${whereOf(f)} ${rowTitle(f) || ''} ${periodText(f.entry.period) || ''} ${f.entry.cameAs || ''}`.toLowerCase().includes(w)))
+      `${f.entry.name} ${whereOf(f)} ${rowTitle(f) || ''} ${periodText(f.entry.period) || ''} ${f.entry.cameAs || ''} ${f.entry.locked ? 'locked password' : ''}`.toLowerCase().includes(w)))
       .sort(newestFirst);
   }, [showFound, fileList, find]);
   useEffect(() => {

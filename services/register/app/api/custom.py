@@ -1212,6 +1212,7 @@ async def ingest_entity_document(
     title: str | None = Form(default=None),
     meta: str | None = Form(default=None),
     row: str | None = Form(default=None),
+    passwords: str | None = Form(default=None),
     ctx: RequestContext = Depends(get_context),
 ) -> Any:
     """The mailbox and Drive readers' door. Answers ``{"outcome": "new" | "duplicate" |
@@ -1228,12 +1229,22 @@ async def ingest_entity_document(
         meta_d = _json.loads(meta) if meta else {}
     except ValueError as exc:
         raise ValidationAppError(f"meta is not valid JSON: {exc}") from None
+    # what the mail says the file's password is (a JSON list): tried on a locked file,
+    # never stored or logged (release 440)
+    try:
+        tries = _json.loads(passwords) if passwords else []
+    except ValueError:
+        tries = []
+    tries = [str(p) for p in tries if isinstance(p, str) and 0 < len(p) <= 64][:12] \
+        if isinstance(tries, list) else []
     out = await ingest_document(
         ctx.session, ctx.tenant_id, ctx.actor, entity_id=entity_id, data=await file.read(),
         filename=file.filename, content_type=file.content_type, kind=kind.strip().lower(),
         source_ref=source_ref, item_key=item_key, account=account, section=section,
-        title=title, meta=meta_d if isinstance(meta_d, dict) else {}, row=(row or "").strip() or None)
+        title=title, meta=meta_d if isinstance(meta_d, dict) else {}, row=(row or "").strip() or None,
+        passwords=tries)
     return {"outcome": out["outcome"], "source_id": str(out["source_id"]),
+            **({"unlocked": True} if out.get("unlocked") else {}),
             "document": s.DocumentRead.model_validate(out["document"]).model_dump(mode="json"),
             # the first page's words (a scan's by OCR), only for a new file nothing placed:
             # the reader has the model read them (release 416)

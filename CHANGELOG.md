@@ -61,6 +61,44 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **Password-locked files are opened with the password the customer gave (release 440).** A
+  locked bank statement, ITR or zip was filed as it came: PRISM could not read it, place it by
+  what it says, name it or show it, and the preview said "it may be password-protected or
+  damaged". The password the customer wrote in the same mail was not used.
+  - *The mail's password.* The mailbox reader looks in the conversation for a password that is
+    written out ("Password for the statement is …", "PWD: …", "Passcode - …", or on the next
+    line) and hands it to the Register with each attachment. The Register tries it on a locked
+    file; when it opens, an UNLOCKED COPY becomes the document people open, and the file as it
+    came is kept behind it (Superseded, nothing deleted). Sources, year, person and folder go
+    with the copy, which is then fingerprinted, named and placed like any readable file.
+  - *The password is kept nowhere.* It travels once from the reader to the Register and is
+    not stored, logged, shown or put in a note. A test searches every table of the Register's
+    database for it after an unlock and finds none; another checks the reader's own memory.
+  - *A password in a later mail.* A file still locked is handed in again when its conversation
+    gains a mail with a password. A password in a DIFFERENT conversation is not found: a
+    person types it.
+  - *A person types it.* A locked file says "Locked · needs a password" and opening it (in
+    Masters → Documents or in a deal's Data Register) offers a password field. Wrong password:
+    "That password does not open this file." `POST /v1/documents/{id}/unlock`; it needs the
+    same right as uploading. Typing "locked" in a company's find box lists its locked files.
+  - *One document.* The same locked file from another mailbox leads to the unlocked copy; a
+    copy the company already holds unlocked takes its place instead of a second one; six
+    hand-ins of a locked file with its password at the same moment make one document.
+  - *What opens:* PDFs (RC4 and AES), Excel / Word / PowerPoint files old and new, and zips
+    with the ordinary zip lock — a locked zip that came by mail is opened by the reader and
+    its documents filed one by one. A zip locked with AES is not opened (it says so). A
+    password the mail only DESCRIBES ("your PAN and date of birth") is not worked out. A PDF
+    that only forbids printing is not treated as locked.
+  - New libraries in the Register image: `cryptography`, `msoffcrypto-tool` (installed from
+    PyPI when the image is built).
+  - *The name a file came with, in the Data Register dialog.* Masters → Documents already
+    showed "came as …" for a file PRISM named from its content; a deal's Data Register now
+    shows it under the name too.
+  - *An attachment that never files is listed.* It was retried on three readings and then
+    dropped with only a log line. Now it appears in Tools → Review queue → Files to fetch
+    (with the unopened links), with the mail it came in, until someone dismisses it.
+  - Tests: `services/register/tests/test_locked.py`, `services/pulse/tests/test_locked_files.py`.
+
 - **The whole desk connected at once; meeting notes under the companies they name (release 439).**
   A check before the production upgrade, where everyone connects their mailbox and the
   shared Drive on the same day. Three faults were found and fixed, one gap closed. Long

@@ -489,6 +489,19 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
             </Typography>
           </Tooltip>
           {sub && <Typography noWrap sx={{ fontSize: 11.5, color: tokens.muted }}>{sub}</Typography>}
+          {f.e.cameAs && (
+            <Typography noWrap title={`PRISM named this file from ${f.e.namedFrom || 'its content'}. It came as ${f.e.cameAs}.`}
+              sx={{ fontSize: 11.5, color: tokens.muted }}>came as {f.e.cameAs}</Typography>
+          )}
+          {f.e.locked && (
+            <Typography noWrap sx={{ fontSize: 11.5, color: '#8A5D0F', fontWeight: 600 }}>
+              Locked — open it to type its password
+            </Typography>
+          )}
+          {f.e.unlockedHow && (
+            <Typography noWrap title={`It came locked. PRISM opened it with ${f.e.unlockedHow}; the password is not stored.`}
+              sx={{ fontSize: 11.5, color: tokens.muted }}>came locked · opened by PRISM</Typography>
+          )}
           {how && <Typography noWrap sx={{ fontSize: 11.5, color: tokens.warn }}>{how}{admin ? ' — Move sets it' : ''}</Typography>}
           <SourceTags e={f.e} />
         </Box>
@@ -957,7 +970,7 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
           <Button variant="contained" disabled={renBusy || !ren?.name.trim()} onClick={() => void renameSave()}>Rename</Button>
         </DialogActions>
       </Dialog>
-      <FileViewerDialog entry={viewing} onClose={() => setViewing(null)} onDownload={download} />
+      <FileViewerDialog entry={viewing} onClose={() => setViewing(null)} onDownload={download} onChanged={reload} />
       <DownloadSizeDialog open={!!sizeFor} busy={sizeBusy} progress={sizeSaid} onClose={() => setSizeFor(null)} onDownload={(kb) => void downloadSized(kb)}
         title={sizeFor?.file ? 'Download a smaller copy' : 'Download folder'} allowAsIs={!sizeFor?.file}
         what={sizeFor?.file ? `${sizeFor.name} — now ${fmtKB(sizeFor.file.size)}`

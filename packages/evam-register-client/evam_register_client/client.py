@@ -153,6 +153,7 @@ class AsyncRegisterClient:
                               item_key: str | None = None, account: str | None = None,
                               section: str | None = None, title: str | None = None,
                               meta: dict | None = None, row: str | None = None,
+                              passwords: list[str] | None = None,
                               request_id: str | None = None) -> dict:
         """Hand a found file to the Register's ingest door (one copy per company).
         Answers ``{"outcome": "new" | "duplicate" | "version" | "seen", "document": …}``.
@@ -166,6 +167,9 @@ class AsyncRegisterClient:
                 form[k] = v
         if meta:
             form["meta"] = _json.dumps(meta, default=str)
+        if passwords:
+            # what the mail says the file's password is: tried on a locked file, never kept
+            form["passwords"] = _json.dumps(list(passwords))
         return await self._send(_Plan(
             "POST", f"/v1/entities/{entity_id}/documents/ingest", request_id=request_id,
             files={"file": (filename or "document", content,

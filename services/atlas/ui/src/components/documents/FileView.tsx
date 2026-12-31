@@ -4,6 +4,7 @@ import CloseIcon from '@mui/icons-material/Close';
 import DownloadIcon from '@mui/icons-material/Download';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import { documentsService } from '../../services/documentsService';
+import { LockedFile } from './LockedFile';
 import type { DocEntry, Preview, Rendition } from '../../services/documentsService';
 import { tokens } from '../../theme';
 
@@ -171,8 +172,10 @@ export function useDocPreview(doc: { id?: string; name: string; type?: string; d
 }
 
 /** View a file where you are: a large dialog over the Data Register. */
-export function FileViewerDialog({ entry, onClose, onDownload }: {
+export function FileViewerDialog({ entry, onClose, onDownload, onChanged }: {
   entry: DocEntry | null; onClose: () => void; onDownload: (e: DocEntry) => void;
+  /** The file changed on the server (a locked file was unlocked): reload the list. */
+  onChanged?: () => void;
 }) {
   const theme = useTheme();
   const phone = useMediaQuery(theme.breakpoints.down('md'));
@@ -191,7 +194,13 @@ export function FileViewerDialog({ entry, onClose, onDownload }: {
             <IconButton aria-label="Close" onClick={onClose}><CloseIcon /></IconButton>
           </Stack>
           <Box sx={{ flex: 1, minHeight: 0, display: 'flex', alignItems: 'stretch', justifyContent: 'center', bgcolor: '#E9ECEE', overflow: 'hidden' }}>
-            <PreviewPane name={entry.name} pv={pv} err={err} loading={loading} onDownload={() => onDownload(entry)} />
+            {entry.locked && entry.id ? (
+              <Box sx={{ alignSelf: 'center', p: 2, width: '100%', display: 'flex', justifyContent: 'center' }}>
+                <LockedFile docId={entry.id} kind={entry.locked} wide onUnlocked={() => { onChanged?.(); onClose(); }} />
+              </Box>
+            ) : (
+              <PreviewPane name={entry.name} pv={pv} err={err} loading={loading} onDownload={() => onDownload(entry)} />
+            )}
           </Box>
         </Box>
       )}

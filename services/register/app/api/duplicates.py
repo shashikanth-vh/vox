@@ -144,3 +144,34 @@ async def restore_name(doc_id: uuid.UUID, ctx: RequestContext = Depends(get_cont
     await _ensure_subject_scope(ctx, "upload_remove_documents", "Entity", doc.entity_id)
     name = await naming.restore(ctx.session, ctx.tenant_id, doc, actor=ctx.actor)
     return {"id": str(doc.id), "name": name}
+
+
+class UnlockBody(BaseModel):
+    password: str = Field(min_length=1, max_length=128)
+
+
+@router.post("/v1/documents/{doc_id}/unlock", tags=["Documents"],
+             summary="Open a password-locked file: PRISM keeps an unlocked copy, not the password")
+async def unlock_document(doc_id: uuid.UUID, body: UnlockBody,
+                          ctx: RequestContext = Depends(get_context)) -> Any:
+    """Release 440. The password is used once, here, and is never stored or logged. The
+    unlocked copy takes the locked file's place; the file as it came stays behind it."""
+    from app.repositories import locked, unlock
+
+    doc = (await ctx.session.execute(select(Document).where(
+        Document.tenant_id == ctx.tenant_id, Document.id == doc_id,
+        Document.deleted_at.is_(None)))).scalar_one_or_none()
+    if doc is None:
+        raise NotFoundError(f"document '{doc_id}' not found.")
+    await _ensure_subject_scope(ctx, "upload_remove_documents", "Entity", doc.entity_id)
+    if not unlock.is_locked(doc):
+        raise ValidationAppError("This file is not locked.")
+    try:
+        new = await unlock.unlock_document(ctx.session, ctx.tenant_id, ctx.actor, doc, [body.password],
+                                           how=f"a password typed by {ctx.actor}")
+    except locked.CannotUnlockError as exc:
+        raise ValidationAppError(str(exc)) from None
+    if new is None:
+        raise ValidationAppError("That password does not open this file.")
+    return {"id": str(new.id), "name": new.original_filename or new.title, "section": new.section,
+            "locked_copy": str(doc.id)}

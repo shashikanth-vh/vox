@@ -966,3 +966,28 @@ The reader's memory is `/data/pulse/mail.json` on the pulse volume (connections,
 what was filed, the queue) with the tokens encrypted; `mail.key` beside it is the
 key when `PULSE_MAIL_TOKEN_KEY` is blank. Neither is in any backup set by default:
 a lost volume means people connect again, and what was filed is in the Register.
+
+
+## Password-locked files (release 440)
+
+A customer sends a statement or a return locked with a password and writes the password
+in the mail. PRISM opens it:
+
+- The reader finds a password the conversation **writes out** — "Password for the
+  statement is Hdfc@4521", "PWD: 12041986", "Passcode - ABCDE1234F", or the password on
+  the line below the word. Up to eight candidates, the latest mail's first.
+- They go to the Register with each attachment. On a locked file the Register tries them;
+  when one opens it, an **unlocked copy** becomes the document (same folder, sources,
+  year and person), and the locked file is kept behind it as *Superseded*.
+- **The password is not kept**: not in the Register's database, not in the reader's
+  memory, not in a log, not in the timeline note.
+- A file that stays locked is marked **Locked · needs a password**. Opening it offers a
+  password field; anyone who may upload for the company can unlock it.
+- The same conversation gaining a later mail with the password unlocks the file sent
+  before. A password sent in another conversation is typed by a person.
+- Opened: PDFs, Excel / Word / PowerPoint, zips with the ordinary lock (a mailed zip is
+  opened by the reader and filed document by document). Not opened: AES-locked zips, and
+  passwords the mail only describes ("your PAN in capitals and date of birth").
+
+An attachment PRISM could not file after three readings is no longer dropped: it is
+listed in Tools → Review queue → Files to fetch, next to the links it could not open.

@@ -42,6 +42,8 @@ function useWaiting() {
   return { queue, drive, links };
 }
 /** The same link sent in several mails is one thing to ask for. */
+/** An attachment PRISM could not file after its retries (release 440): listed with the links. */
+const ATTACHMENT = 'E-mail attachment';
 const linkLines = (items: FetchItem[]) => new Set(items.map((it) => `${it.entity_id}|${it.url}`)).size;
 
 /** A company's name without its corporate tail, to tell "Dexler Energy Private Limited",
@@ -324,7 +326,7 @@ function NeedsYou() {
         </Paper>
       )}
       <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap sx={{ mb: 1.5 }}>
-        {([['mail', 'Mail conversations'], ['drive', 'Drive folders and files'], ['links', 'Links to fetch']] as const).map(([k, t]) => (
+        {([['mail', 'Mail conversations'], ['drive', 'Drive folders and files'], ['links', 'Files to fetch']] as const).map(([k, t]) => (
           <Chip key={k} label={`${t} · ${counts[k]}`} onClick={() => setSec(k)}
             color={shown === k ? 'primary' : 'default'} variant={shown === k ? 'filled' : 'outlined'} />
         ))}
@@ -610,8 +612,8 @@ function FetchList({ items, oversees, onToast }: {
   return (
     <Box sx={{ mb: 2.5 }}>
       <Typography sx={{ fontSize: 13, color: tokens.muted, mb: 1 }}>
-        Files a customer sent as a link that PRISM could not open, by company. Ask the sender for the file, then dismiss
-        the line. Google Drive links are tried again by themselves once the file is shared or the mailbox owner connects Drive.
+        Files a customer sent as a link that PRISM could not open, and attachments it could not file after three
+        tries, by company. Ask the sender for the file, then dismiss the line. Google Drive links are tried again by themselves once the file is shared or the mailbox owner connects Drive.
       </Typography>
       <Stack spacing={0.75}>
         {cos.map(([k, co]) => {
@@ -642,7 +644,7 @@ function FetchList({ items, oversees, onToast }: {
                   <Chip size="small" label={it.service} variant="outlined" />
                   <Box sx={{ flex: 1, minWidth: 240 }}>
                     <Typography sx={{ fontSize: 12.5 }}>
-                      {it.subject ? `“${it.subject}”` : 'A linked file'}
+                      {it.subject ? `“${it.subject}”` : it.service === ATTACHMENT ? 'An attached file' : 'A linked file'}
                       {same.length > 1 ? <b> · sent {same.length} times</b> : null}
                     </Typography>
                     <Typography sx={{ fontSize: 12, color: tokens.muted }}>
@@ -650,7 +652,7 @@ function FetchList({ items, oversees, onToast }: {
                         .filter(Boolean).join(' · ')}
                     </Typography>
                   </Box>
-                  <Button size="small" href={it.url} target="_blank" rel="noreferrer">Open link</Button>
+                  {it.service !== ATTACHMENT && <Button size="small" href={it.url} target="_blank" rel="noreferrer">Open link</Button>}
                   <Button size="small" color="inherit" disabled={!!busy} onClick={() => void dismiss(it.key, same)}>
                     {busy === it.key ? 'Dismissing…' : 'Dismiss'}
                   </Button>

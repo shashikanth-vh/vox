@@ -26,6 +26,10 @@ dependencies = [
     # One copy per company, by CONTENT (release 401): read a PDF's text / a scan's pages,
     # an old .xls's cells; Pillow draws the small page pictures of a scanned PDF.
     "pypdf==5.1.0",
+    # Release 440: open password-locked files with the password the customer gave
+    # (AES-locked PDFs need cryptography; locked Excel / Word files need msoffcrypto).
+    "cryptography>=42,<51",
+    "msoffcrypto-tool==6.1.2",
     "xlrd==2.0.1",
     "pillow==11.0.0",
     # Release 405: draw a PDF's pages as they look (and read fonts pypdf cannot).
@@ -78,7 +82,7 @@ disallow_untyped_defs = false
 
 # Third-party libs without type stubs.
 [[tool.mypy.overrides]]
-module = ["openpyxl.*", "boto3.*", "botocore.*"]
+module = ["openpyxl.*", "boto3.*", "botocore.*", "msoffcrypto.*"]
 ignore_missing_imports = true
 
 # The generic CRUD router builds routes with per-resource schema classes supplied as

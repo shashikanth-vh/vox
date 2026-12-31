@@ -157,6 +157,11 @@ class MailStore:
         with self._lock:
             return ref in self.tenant(tenant)["attachments"]
 
+    def attachment_mark(self, tenant: str, ref: str) -> dict[str, Any] | None:
+        with self._lock:
+            got = self.tenant(tenant)["attachments"].get(ref)
+            return got if isinstance(got, dict) else None
+
     def mark_attachment(self, tenant: str, ref: str, record: dict[str, Any]) -> None:
         """Remembered so the next mailbox holding the same message does not fetch the
         file again. Losing this memory costs only a download: the Register answers

@@ -55,9 +55,29 @@ def _mime(name: str) -> str:
     return mimetypes.guess_type(name)[0] or "application/octet-stream"
 
 
-def unpack(content: bytes, *, depth: int = 1, budget: list[int] | None = None) -> tuple[list[Inner], int]:
+def _zip_password(zf: zipfile.ZipFile, infos: list[zipfile.ZipInfo], passwords: list[str]) -> bytes | None:
+    """Which of the mail's passwords opens this zip: the smallest locked file inside is
+    read whole (its checksum proves the password; the lock's own one-byte check does
+    not). None: none of them, or a lock Python cannot open (AES)."""
+    locked = sorted((i for i in infos if i.flag_bits & 0x1), key=lambda i: i.file_size)
+    if not locked or locked[0].file_size > MAX_BYTES:
+        return None
+    for p in passwords:
+        try:
+            zf.read(locked[0], pwd=p.encode())
+        except NotImplementedError:
+            return None
+        except Exception:  # noqa: BLE001, S112 - "Bad password", a failed checksum, bad data: not this one
+            continue
+        return p.encode()
+    return None
+
+
+def unpack(content: bytes, *, depth: int = 1, budget: list[int] | None = None,
+           passwords: list[str] | None = None) -> tuple[list[Inner], int]:
     """The files inside a zip worth filing, and how many were left out. Raises
-    ArchiveError when the zip cannot be opened safely."""
+    ArchiveError when the zip cannot be opened safely. ``passwords``: what the mail says
+    the password is, tried on a locked zip (release 440)."""
     budget = budget if budget is not None else [MAX_TOTAL_BYTES]
     try:
         zf = zipfile.ZipFile(io.BytesIO(content))
@@ -69,8 +89,11 @@ def unpack(content: bytes, *, depth: int = 1, budget: list[int] | None = None) -
         infos = [i for i in zf.infolist() if not i.is_dir()]
         if len(infos) > MAX_ENTRIES:
             raise ArchiveError(f"{len(infos)} files inside (limit {MAX_ENTRIES})")
+        pwd: bytes | None = None
         if any(i.flag_bits & 0x1 for i in infos):
-            raise ArchiveError("password-protected")
+            pwd = _zip_password(zf, infos, passwords or [])
+            if pwd is None:
+                raise ArchiveError("password-protected")
         for info in infos:
             path = info.filename.replace("\\", "/").lstrip("/")
             if _JUNK_RX.search(path):
@@ -85,7 +108,7 @@ def unpack(content: bytes, *, depth: int = 1, budget: list[int] | None = None) -
                 left_out += 1
                 continue
             try:
-                with zf.open(info) as fh:
+                with zf.open(info, pwd=pwd) as fh:
                     data = fh.read(MAX_BYTES + 1)      # never trust the declared size
             except (zipfile.BadZipFile, OSError, RuntimeError, ValueError) as exc:
                 raise ArchiveError(f"damaged entry {name} ({exc})") from exc
@@ -97,7 +120,7 @@ def unpack(content: bytes, *, depth: int = 1, budget: list[int] | None = None) -
                 raise ArchiveError("too large unpacked")
             if nested and is_zip(name, data):
                 try:
-                    inner, lo = unpack(data, depth=depth + 1, budget=budget)
+                    inner, lo = unpack(data, depth=depth + 1, budget=budget, passwords=passwords)
                 except ArchiveError:
                     inner, lo = [], 0
                     out.append(Inner(path, name, dirs, data, "application/zip"))
@@ -119,16 +142,21 @@ def _h(s: str) -> str:
 
 async def ingest_file(ingest: IngestFn, tenant: str, entity_id: str, content: bytes,
                       fname: str, mime: str, fields: dict[str, Any], *,
-                      folders: list[str] | None = None) -> tuple[list[dict[str, Any]], int]:
+                      folders: list[str] | None = None,
+                      passwords: list[str] | None = None) -> tuple[list[dict[str, Any]], int]:
     """File one found file; a zip is opened and each document inside filed on its own.
     Returns the Register's answers and the number of inner files left out. Each inner
     file has its own source_ref (``<zip ref>#<path hash>``), so a retry after a
     half-done zip finds the filed ones as *seen*; for Drive the item_key carries the
     inner path, so a new version of the zip supersedes file by file."""
+    if passwords:
+        # what the mail says the file's password is goes with the file — and with each
+        # file inside a zip: the Register tries it on a locked one and never keeps it
+        fields = {**fields, "passwords": list(passwords)}
     if not is_zip(fname, content):
         return [await ingest(tenant, entity_id, content, fname, mime, fields)], 0
     try:
-        inner, left_out = unpack(content)
+        inner, left_out = unpack(content, passwords=passwords)
     except ArchiveError as exc:
         meta = {**(fields.get("meta") or {}), "kept_as_zip": str(exc)[:200]}
         return [await ingest(tenant, entity_id, content, fname, mime, {**fields, "meta": meta})], 0

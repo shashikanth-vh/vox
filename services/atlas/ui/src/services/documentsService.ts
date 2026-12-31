@@ -30,6 +30,10 @@ export interface DocEntry {
    *  named the file from its first page — and what the name was read from. */
   cameAs?: string;
   namedFrom?: string;
+  /** Needs a password to open: 'pdf' | 'office' | 'zip' (release 440). */
+  locked?: string;
+  /** It came locked and PRISM opened it — with what ("the password written in the mail"). */
+  unlockedHow?: string;
   /** How PRISM placed a found document ("its name and folders", "read the document (0.86)"). */
   placedBy?: string;
   /** A zip PRISM could not open (password-protected, damaged…): why it stays as one file. */
@@ -126,6 +130,8 @@ function toEntry(r: any): DocEntry {
     placedBy: typeof r.meta?.placed_by === 'string' ? r.meta.placed_by : undefined,
     cameAs: typeof r.meta?.original_name === 'string' ? r.meta.original_name : undefined,
     namedFrom: typeof r.meta?.named?.how === 'string' ? r.meta.named.how : undefined,
+    locked: typeof r.meta?.locked === 'string' ? r.meta.locked : undefined,
+    unlockedHow: typeof r.meta?.unlocked?.how === 'string' ? r.meta.unlocked.how : undefined,
     period: r.meta?.period && typeof r.meta.period.from === 'string' && typeof r.meta.period.to === 'string'
       ? { from: r.meta.period.from, to: r.meta.period.to } : undefined,
   };
@@ -572,6 +578,19 @@ export const documentsService = {
       return { ok: true, preview: { url: URL.createObjectURL(typed), mime, text, kind } };
     } catch (e: any) {
       return { ok: false, error: errText(e?.response?.data) || `The file could not be opened (HTTP ${e?.response?.status ?? 'no response'}).` };
+    }
+  },
+
+  /** Open a password-locked file (release 440): the Register keeps an unlocked copy in its
+   *  place. The password goes in this one request and is not stored. */
+  async unlock(docId: string, password: string): Promise<{ ok: boolean; id?: string; error?: string }> {
+    try {
+      const r: any = await api.post(`/documents/${docId}/unlock`, { password });
+      return { ok: true, id: r?.id };
+    } catch (e: any) {
+      const why = errText(e?.response?.data);
+      return { ok: false, error: why && !why.startsWith('[') ? why
+        : `The file could not be unlocked (HTTP ${e?.response?.status ?? 'no response'}).` };
     }
   },
 
