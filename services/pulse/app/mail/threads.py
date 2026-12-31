@@ -129,6 +129,9 @@ class Message:
     # The whole text, quoted part included: a forwarded e-mail's content sits there.
     body: str = ""
 
+# Gemini's notes are read whole (a long meeting: the company may come up an hour in)
+NOTES_KEPT = 60_000
+
 
 @dataclass
 class Thread:
@@ -399,7 +402,7 @@ def parse_thread(raw: dict[str, Any]) -> Thread | None:
         body = _body({**payload, "snippet": m.get("snippet", "")})
         # Meeting notes are read whole (no quoted history to cut, and "Thanks" in a
         # summary is not a signature).
-        text = re.sub(r"\n{3,}", "\n\n", body).strip()[:20_000] if notes else own_words(body)
+        text = re.sub(r"\n{3,}", "\n\n", body).strip()[:NOTES_KEPT] if notes else own_words(body)
         messages.append(Message(
             id=str(m.get("id") or ""), message_id=h.get("message-id", "").strip(),
             sender=sender, to=_parties(h.get("to", "")), cc=_parties(h.get("cc", "")),

@@ -61,6 +61,48 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **The whole desk connected at once; meeting notes under the companies they name (release 439).**
+  A check before the production upgrade, where everyone connects their mailbox and the
+  shared Drive on the same day. Three faults were found and fixed, one gap closed. Long
+  meeting notes are also read whole now (60,000 characters, was 20,000).
+  - *A conversation could be filed more than once when several mailboxes read it at the
+    same moment.* A pass starts the moment its owner connects, so on the first day the
+    passes run side by side. Each one looked up "is this filed?", then waited for the model
+    to write the note, then filed — so six copies of one conversation all found "not filed".
+    Where the copies ended on the same message the Register's once-only key still made one
+    entry (but the model was paid six times); Gemini's meeting notes, which every attendee
+    gets as their own mail, became one entry PER ATTENDEE. Now one copy of a conversation is
+    read at a time (`app/turns.py`); the others wait and find it filed. Read one after the
+    other (the hourly loop) this never happened, which is why staging did not show it.
+  - *The same Drive file was downloaded and handed in once per person* when several
+    people's passes over the same shared folder ran together. The Register answered "seen"
+    so no duplicate was made, but every copy was fetched. Now a file is fetched by one pass
+    and the rest find it filed.
+  - *A shared folder that needs a person waited under one person only.* A customer folder
+    PRISM cannot name by itself waits until someone says whose it is. In a shared folder
+    it waited under whoever connected first: the colleagues who see the same folder were
+    not shown it and were refused ("Not your folder") if they tried, and if that first
+    person disconnected, the folder stayed stranded in the list. Now it waits for everyone
+    whose Drive shows it — any of them (or whoever oversees) may map or ignore it, once,
+    for all; when a person disconnects, it stays with the others.
+  - *Notes of the desk's own meetings now appear under the companies they name.* Gemini's
+    notes of a meeting with no outside invitee and no company in the title were left out
+    as "internal meeting notes" even when they were about a customer. Now such a meeting is
+    filed once under each company its notes name (up to six), as an Internal meeting, and
+    each entry keeps to that company's part: the model is told to leave out the other
+    companies and internal matters. The whole notes are searched (a company may come up an
+    hour in), by the client master's names and by a company's own first word written as a
+    name ("Inframat"). Naming no company, the meeting is left out as before; naming more
+    than six (a roll call of clients), it waits in the Review queue. Labels and subjects
+    that are never read (Private, HR, `PULSE_MAIL_EXCLUDE_SUBJECTS`) still apply.
+    `PULSE_MAIL_INTERNAL_MEETINGS=false` turns this off.
+  - Not changed: mail that only colleagues exchanged (minutes one colleague sends another)
+    is still never read. Notes left out before this release are not read again by
+    themselves; they can be placed from Left out.
+  - Tests: `services/pulse/tests/test_whole_team.py` (six mailboxes and six Drives reading
+    together; meetings), `services/register/tests/test_document_ingest.py` (fourteen
+    hand-ins of one paper at the same moment make one document).
+
 - **Documents › PULSE shows what PULSE shows (release 438).** On staging the PULSE screen
   listed 22 articles for "Srichakra Polyplast (India) Pvt. Ltd." while the company's PULSE
   folder listed 21 others, most about TVS Srichakra, the tyre maker. The folder showed what

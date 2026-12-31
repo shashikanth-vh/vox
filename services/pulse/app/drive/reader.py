@@ -43,6 +43,7 @@ from app.mail.match import _CORP_RX, Firm, Match, _norm, _short_names
 from app.mail.store import MailStore
 from app.reading_schedule import describe as describe_schedule
 from app.reading_schedule import next_run
+from app.turns import Turns
 
 log = logging.getLogger("pulse.drive")
 
@@ -222,6 +223,13 @@ DOC_FOLDER_RX = re.compile(
 _version = version_of
 
 
+def owners_of(entry: dict[str, Any]) -> list[str]:
+    """Everyone whose Drive shows a waiting folder (a shared folder sits in each
+    colleague's Drive): any of them may say whose it is. Entries queued before release
+    439 name one owner."""
+    return list(entry.get("owners") or ([entry["owner"]] if entry.get("owner") else []))
+
+
 class DriveReader:
     def __init__(self, store: MailStore, google: GoogleMail, drive: GoogleDrive, firms: FirmsFn,
                  ingest: IngestFn, config: DriveConfig, tenants: list[str], *,
@@ -235,6 +243,9 @@ class DriveReader:
         self.config = config
         self.tenants = [t.upper() for t in tenants]
         self.running: dict[str, asyncio.Task] = {}
+        # the same shared folder sits in every colleague's Drive and their passes run
+        # side by side: a file is fetched by one of them, the rest find it filed
+        self._turns = Turns()
 
     # ------------------------------------------------------------------ memory
     def _sec(self, tenant: str, name: str) -> dict[str, Any]:
@@ -421,9 +432,31 @@ class DriveReader:
         self.store.save()
         return self.status(tenant, email)
 
+    def _no_longer_shows(self, tenant: str, email: str, *, seen_in: Any = None) -> None:
+        """Take a person off the waiting folders their Drive does not show any more (all
+        of them, when they disconnect). A folder nobody's Drive shows leaves the list;
+        one a colleague's Drive still shows stays, under the colleague."""
+        q = self._sec(tenant, "drive_queue")
+        for fid, e in list(q.items()):
+            owners = owners_of(e)
+            if email not in owners:
+                continue
+            seen = (e.get("seen") or {}).get(email, e.get("seen_pass") if e.get("owner") == email else None)
+            if seen_in is not None and seen == seen_in:
+                continue
+            left = [o for o in owners if o != email]
+            if not left:
+                q.pop(fid, None)
+                continue
+            e["owners"] = left
+            e.get("seen", {}).pop(email, None)
+            if e.get("owner") == email:
+                e["owner"] = left[0]
+
     def disconnect(self, tenant: str, email: str) -> bool:
         gone = self.drives(tenant).pop(email.lower(), None) is not None
         if gone:
+            self._no_longer_shows(tenant, email.lower())
             self.store.save()
             log.info("pulse_drive_disconnected", extra={"tenant": tenant, "drive": email})
         return gone
@@ -437,7 +470,7 @@ class DriveReader:
         out["configured"] = self.google.configured
         out["reading"] = f"{tenant}:{email.lower()}" in self.running
         out["waiting"] = sum(1 for e in self._sec(tenant, "drive_queue").values()
-                             if e.get("owner") == email.lower())
+                             if email.lower() in owners_of(e))
         sched = self.store.tenant(tenant).get("reading_schedule")
         out["schedule"] = describe_schedule(sched, self.config.interval_s)
         out["next_run"] = next_run(rec, time.time(), sched, self.config.interval_s)
@@ -475,10 +508,7 @@ class DriveReader:
                 stats["note"] = "More files wait for the next pass."
             # The whole tree was read: what this person's Drive no longer shows as waiting
             # (renamed, now matched, now skipped, moved away) leaves the waiting list.
-            q = self._sec(tenant, "drive_queue")
-            for fid in [k for k, e in q.items()
-                        if e.get("owner") == email and e.get("seen_pass") != stats["pass_id"]]:
-                q.pop(fid, None)
+            self._no_longer_shows(tenant, email, seen_in=stats["pass_id"])
             rec["status"] = "connected"
             rec["error"] = None
             rec["last_ok"] = time.time()
@@ -655,19 +685,25 @@ class DriveReader:
         "container"/"root" — inside a folder of many companies (each its own)."""
         q = self._sec(tenant, "drive_queue")
         fid = item["id"]
-        if fid in q and q[fid].get("owner") == owner:
-            # seen again this pass: refresh what the reader now thinks
-            q[fid].update({"under": under, "seen_pass": stats.get("pass_id"), "book": book_of(trail),
-                           "path": "/".join([*trail, str(item.get("name") or "")]),
-                           "suggested": ({"entity_id": m.firm.id, "name": m.firm.name,
-                                          "confidence": m.confidence, "how": m.how} if m else None)})
-        if fid not in q:
+        if fid in q:
+            # seen again — this pass, or in a colleague's Drive (the same shared folder):
+            # refresh what the reader now thinks, and it waits for this person too
+            e = q[fid]
+            e.update({"under": under, "seen_pass": stats.get("pass_id"), "book": book_of(trail),
+                      "path": "/".join([*trail, str(item.get("name") or "")]),
+                      "suggested": ({"entity_id": m.firm.id, "name": m.firm.name,
+                                     "confidence": m.confidence, "how": m.how} if m else None)})
+            if owner not in owners_of(e):
+                e["owners"] = [*owners_of(e), owner]
+        else:
             q[fid] = {"folder_id": fid, "kind": kind, "name": item.get("name") or "", "owner": owner,
+                      "owners": [owner],
                       "path": "/".join([*trail, str(item.get("name") or "")]),
                       "link": item.get("webViewLink"), "queued_at": time.time(),
                       "under": under, "seen_pass": stats.get("pass_id"), "book": book_of(trail),
                       "suggested": ({"entity_id": m.firm.id, "name": m.firm.name,
                                      "confidence": m.confidence, "how": m.how} if m else None)}
+        q[fid].setdefault("seen", {})[owner] = stats.get("pass_id")
         stats["waiting"] += 1
 
     async def _walk(self, tenant: str, owner: str, access: str, root: dict[str, Any],
@@ -707,6 +743,16 @@ class DriveReader:
         if mime.startswith("application/vnd.google-apps.") and mime not in EXPORTS:
             self._skip(stats, "not a document")
             return
+        async with self._turns.of(f"{tenant}:{item['id']}"):
+            await self._one_document(tenant, owner, access, root, folder, mapping, item, path,
+                                     budget, stats, mime, name)
+
+    async def _one_document(self, tenant: str, owner: str, access: str, root: dict[str, Any],
+                            folder: dict[str, Any], mapping: dict[str, Any], item: dict[str, Any],
+                            path: list[str], budget: list[int], stats: dict[str, Any],
+                            mime: str, name: str) -> None:
+        """One file, in its turn: whether it is filed already is read HERE, after any
+        colleague's pass that reached the same file first has handed it in."""
         files = self._sec(tenant, "drive_files")
         version = _version(item)
         known = files.get(item["id"])
@@ -777,7 +823,7 @@ class DriveReader:
     # ------------------------------------------------------------------ the queue
     def queue(self, tenant: str, *, owner: str | None = None) -> list[dict[str, Any]]:
         items = [dict(e) for e in self._sec(tenant, "drive_queue").values()
-                 if owner is None or e.get("owner") == owner.lower()]
+                 if owner is None or owner.lower() in owners_of(e)]
         items.sort(key=lambda e: e.get("queued_at") or 0, reverse=True)
         return items
 

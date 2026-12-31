@@ -583,6 +583,9 @@ services:
       PULSE_MAIL_ATTACHMENTS: "${PULSE_MAIL_ATTACHMENTS:-true}"
       PULSE_MAIL_LINKS: "${PULSE_MAIL_LINKS:-true}"
       PULSE_MAIL_EXCLUDE_SUBJECTS: "${PULSE_MAIL_EXCLUDE_SUBJECTS:-}"
+      # Gemini's notes of the desk's own meetings appear under each company they name
+      # (release 439). false: internal meetings are left out, as before.
+      PULSE_MAIL_INTERNAL_MEETINGS: "${PULSE_MAIL_INTERNAL_MEETINGS:-true}"
       PULSE_DRIVE_ENABLED: "${PULSE_DRIVE_ENABLED:-true}"
       PULSE_DRIVE_INTERVAL_S: "${PULSE_DRIVE_INTERVAL_S:-3600}"
       PULSE_DRIVE_MAX_FILES_PER_RUN: "${PULSE_DRIVE_MAX_FILES_PER_RUN:-300}"

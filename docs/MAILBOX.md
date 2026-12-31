@@ -570,9 +570,18 @@ notes, and the outside invitees as attendees.
   Solar), else the company's name in the meeting's title. A name only inside the notes
   is a guess: the meeting waits in the Review queue as "Meeting: …".
 - **Internal meetings** (no outside invitee, no company in the title — a pipeline
-  review, a team sync) are left out and counted as *internal meeting notes*.
+  review, a catch-up) appear under each company their notes name, as an *Internal*
+  meeting (release 439). One entry per company, and each keeps to that company's part:
+  what was said about it, what was agreed, the next step. The whole notes are searched,
+  by the names in the client master and by a company's own first word written as a name
+  ("Inframat"). A meeting that names no company is left out and counted as *internal
+  meeting notes*; one that names more than six waits in the Review queue. Labels and
+  subjects that are never read still apply. `PULSE_MAIL_INTERNAL_MEETINGS=false` leaves
+  every internal meeting out.
 - **Once per meeting:** every attendee gets their own copy of the notes; the meeting
-  (title and day) is filed once.
+  (title and day) is filed once — also when all the attendees' mailboxes are read at the
+  same moment (release 439: one copy of a conversation is read at a time, the others
+  wait and find it filed).
 - **The notes' links** (the notes document, the recording) are Evam's and are never
   filed in the Data Register.
 

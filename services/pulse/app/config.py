@@ -163,6 +163,9 @@ class Settings(BaseSettings):
     # An extra regex of subjects never read, on top of the built-in exclusions
     # (Evam's fee records, multi-customer trackers, PRISM's own mail, calendar replies).
     mail_exclude_subjects: str = ""
+    # Gemini's notes of the desk's OWN meetings (no outside invitee, no company in the
+    # title) appear under each company the notes name. False: they are left out.
+    mail_internal_meetings: bool = True
     # Service providers whose mail naming no company never goes to the review queue
     # (office space, expense cards, data vendors, credit-bureau OTPs). Mail from them
     # that names a company is still filed. People add more from the queue
@@ -422,6 +425,7 @@ class Settings(BaseSettings):
             engine_concurrency=self.mail_engine_concurrency, attachments=self.mail_attachments,
             attachment_backfill_threads=self.mail_attachment_backfill_threads,
             links=self.mail_links, exclude_subjects=self.mail_exclude_subjects,
+            internal_meetings=self.mail_internal_meetings,
             service_domains={d.strip().lower() for d in self.mail_service_domains.split(",") if d.strip()},
             lender_domains={d.strip().lower() for d in self.mail_lender_domains.split(",") if d.strip()},
             news_senders=frozenset(d.strip().lower().lstrip("@") for d in

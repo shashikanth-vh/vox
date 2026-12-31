@@ -92,11 +92,40 @@ _MEETING_HEAD = (
     "if the notes name one.\n")
 
 
-def _conversation(t: Thread, company: str | None, *, meeting: bool = False) -> str:
+_ONLY = (
+    "This was the desk's OWN meeting and it covered more than one matter. Write the record "
+    "for {company} ONLY: what was said about {company}, what was agreed about it and the next "
+    "steps for it. Leave out every other company and every internal matter (people, leave, "
+    "pay, the office). If almost nothing was said about {company}, say that little and no more.\n")
+
+
+def _about(t: Thread, name: str, cap: int = 12_000) -> str:
+    """Long notes, cut to their opening and the passages that name the company — so its
+    part is what the model reads, wherever in the meeting it came up."""
+    raw = t.text(400_000)
+    if len(raw) <= cap:
+        return raw
+    keep = [(0, 2500)]
+    rx = re.compile(r"\W+".join(re.escape(w) for w in name.split()), re.I)
+    for m in rx.finditer(raw):
+        keep.append((max(0, m.start() - 1200), min(len(raw), m.end() + 1800)))
+    keep.sort()
+    spans: list[list[int]] = []
+    for a, b in keep:
+        if spans and a <= spans[-1][1]:
+            spans[-1][1] = max(spans[-1][1], b)
+        else:
+            spans.append([a, b])
+    return "\n[…]\n".join(raw[a:b] for a, b in spans)[:cap]
+
+
+def _conversation(t: Thread, company: str | None, *, meeting: bool = False, only: str = "") -> str:
     if meeting:
         head = _MEETING_HEAD + f"Meeting: {t.meeting_title}\nDate: {t.first.date.strftime('%Y-%m-%d')}\n"
     else:
         head = f"Subject: {t.subject}\n"
+    if company and only:
+        return head + _ONLY.format(company=company) + "\n" + _about(t, only)
     if company:
         head += f"The desk believes this {'meeting' if meeting else 'conversation'} concerns: {company}\n"
     return head + "\n" + t.text()
@@ -213,10 +242,14 @@ class Extractor:
     def model(self) -> str:
         return self.engine.split(":", 1)[1] if ":" in self.engine else ""
 
-    async def note(self, t: Thread, company: str | None = None, *, meeting: bool = False) -> dict[str, Any]:
+    async def note(self, t: Thread, company: str | None = None, *, meeting: bool = False,
+                   only: str = "") -> dict[str, Any]:
+        """``only`` (the company's name as the notes write it): the desk's own meeting,
+        which may cover several matters — the record keeps to what was said about
+        ``company``."""
         if self.provider == "stub":
             return stub_note(t)
-        convo = _conversation(t, company, meeting=meeting)
+        convo = _conversation(t, company, meeting=meeting, only=only)
         self.calls += 1
         if self.provider == "anthropic":
             return await self._anthropic(convo)

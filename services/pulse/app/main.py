@@ -2520,14 +2520,16 @@ def create_app() -> FastAPI:
         entry = dr._sec(tenant, "drive_queue").get(fid)  # noqa: SLF001 - the route's own reader
         if entry is None:
             return ORJSONResponse(status_code=404, content={"ok": False, "message": "Not waiting any more."})
-        if entry.get("owner") != email and not _oversees(roles):
+        if email not in driver.owners_of(entry) and not _oversees(roles):
             return ORJSONResponse(status_code=403, content={"ok": False, "message": "Not your folder."})
         try:
             entry = await dr.map_folder(tenant, fid, str(payload.get("entity_id") or ""), by=email)
         except (driver.DriveError, RegisterError) as exc:
             return _drive_refused(exc)
-        if entry.get("owner") in dr.drives(tenant):
-            _background(request, dr.run_drive(tenant, entry["owner"]))
+        # read it now from the Drive of whoever said so, else of a colleague who shows it
+        who = next((o for o in (email, *driver.owners_of(entry)) if o in dr.drives(tenant)), None)
+        if who:
+            _background(request, dr.run_drive(tenant, who))
         return {"ok": True}
 
     @app.post("/v1/drive/queue/ignore", tags=["Drive"], summary="Never read this folder")
@@ -2544,7 +2546,7 @@ def create_app() -> FastAPI:
         if entry is None:      # the same rule as the mailbox: only a queued folder
             return ORJSONResponse(status_code=404, content={
                 "ok": False, "message": "No such folder is waiting."})
-        if entry.get("owner") != email and not _oversees(roles):
+        if email not in driver.owners_of(entry) and not _oversees(roles):
             return ORJSONResponse(status_code=403, content={"ok": False, "message": "Not your folder."})
         return {"ok": True, "ignored": dr.ignore_folder(tenant, fid)}
 

@@ -206,11 +206,12 @@ async def test_meeting_notes_are_filed_once_as_a_meeting(tmp_path):
 
 @pytest.mark.asyncio
 async def test_internal_meeting_notes_are_left_out_and_outside_invitees_place_a_meeting(tmp_path):
-    internal = ("Summary\nPipeline review: Acme Solar term loan, Beta Power refinancing.\n"
+    # naming no company (one that names companies appears under them: test_whole_team)
+    internal = ("Summary\nLeave plan for December and the office move.\n"
                 "Invited Madhu Goud madhu@evamfinance.com")
     generic = NOTES.replace("ravi@acmesolar.in", "ravi@acmesolar.in")
     google = AttGoogle("madhu@evamfinance.com", {
-        "ti": _thread("ti", _notes_msg("n3", "madhu@evamfinance.com", "Notes: Weekly pipeline review",
+        "ti": _thread("ti", _notes_msg("n3", "madhu@evamfinance.com", "Notes: Weekly team sync",
                                        internal)),
         "tg": _thread("tg", _notes_msg("n4", "madhu@evamfinance.com", "Notes: Monday call",
                                        generic, when=D0 + timedelta(days=1)))})

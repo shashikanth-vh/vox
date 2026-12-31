@@ -642,3 +642,35 @@ async def test_two_readers_handing_in_the_same_file_at_the_same_moment_file_it_o
     outcomes = sorted(g["outcome"] for g in got)
     assert outcomes == ["duplicate"] * 7 + ["new"], outcomes
     assert len({g["document"]["id"] for g in got}) == 1 and len(await _live(client, eid)) == 1
+
+
+async def test_the_whole_desk_handing_in_one_paper_at_the_same_moment_makes_one_document(
+        client: AsyncClient):
+    """Release 439: everyone connects on the same day. The customer's mail went to one
+    and was copied to five (one Message-ID, six mailboxes), two of them forwarded it on
+    (new mails, the same attachment), and the file sits in the shared customer folder
+    that all six Drives show. All of it arrives together."""
+    import asyncio
+
+    eid = await _entity(client)
+    pdf = b"%PDF-1.4 sanction letter, as everyone received it"
+    people = [f"analyst{i}@evamfinance.com" for i in range(6)]
+    jobs = [_ingest(client, eid, pdf, "Sanction letter.pdf", kind="email",
+                    ref="email:4be1c0de77aa41d2:0a1b2c3d4e5f", account=p) for p in people]
+    jobs += [_ingest(client, eid, pdf, "Fwd Sanction letter.pdf", kind="email",
+                     ref=f"email:fwd{i}:0a1b2c3d4e5f", account=people[i]) for i in range(2)]
+    jobs += [_ingest(client, eid, pdf, "Sanction letter.pdf", kind="drive", ref="drive:sl1:v1",
+                     item="drive:sl1", account=p, section="sanction", meta=TEAM) for p in people]
+    got = await asyncio.gather(*jobs)
+    assert len({g["document"]["id"] for g in got}) == 1
+    assert sorted(g["outcome"] for g in got).count("new") == 1
+    [doc] = await _live(client, eid)
+    assert {s["kind"] for s in doc["meta"]["sources"]} == {"email", "drive"}
+    # one mail, two forwards and one Drive file: four hand-ins were new to the Register,
+    # the other ten were the same mail or the same Drive file in a colleague's account
+    assert sorted(g["outcome"] for g in got).count("seen") == 10
+    # and handed in again on the next pass, nothing changes
+    again = await asyncio.gather(*[
+        _ingest(client, eid, pdf, "Sanction letter.pdf", kind="drive", ref="drive:sl1:v1",
+                item="drive:sl1", account=p, section="sanction", meta=TEAM) for p in people])
+    assert {g["outcome"] for g in again} == {"seen"} and len(await _live(client, eid)) == 1

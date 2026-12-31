@@ -32,13 +32,23 @@ from app.google_workspace import due as _due
 from app.mail.extract import EngineUnavailableError, Extractor
 from app.mail.google import SCOPE as GMAIL_SCOPE
 from app.mail.google import GoogleError, GoogleMail, RateLimitedError, TokenDeadError, decode_b64url
-from app.mail.match import Firm, Hints, Match, hints, match_thread, meeting_outsiders
+from app.mail.match import (
+    MEETING_NAMED_MAX,
+    Firm,
+    Hints,
+    Match,
+    hints,
+    match_thread,
+    meeting_outsiders,
+    named_in_meeting,
+)
 from app.mail.privacy import mask, mask_deep
 from app.mail.store import MailStore
 from app.mail.threads import PUBLIC_DOMAINS, SERVICE_SUBJECT_RX, Thread, parse_thread, skip_reason
 from app.news import grokmail
 from app.reading_schedule import describe as describe_schedule
 from app.reading_schedule import next_run
+from app.turns import Turns
 
 log = logging.getLogger("pulse.mail")
 
@@ -82,6 +92,9 @@ class MailConfig:
     attachments: bool = True             # file the attachments of filed conversations
     links: bool = True                   # fetch Drive links in filed conversations
     exclude_subjects: str = ""           # an extra regex: subjects never read
+    # Gemini's notes of the desk's OWN meetings (no outside invitee, no company in the
+    # title): filed under each company the notes name. False: left out, as before 439.
+    internal_meetings: bool = True
     attachment_backfill_threads: int = 300   # per pass, re-reading already-filed threads once
     service_domains: set[str] = field(default_factory=set)   # vendors: unmatched mail is left out
     lender_domains: set[str] = field(default_factory=set)    # lenders: unmatched mail is low priority
@@ -145,6 +158,9 @@ class MailReader:
         self.tenants = [t.upper() for t in tenants]
         self.running: dict[str, asyncio.Task] = {}
         self._sem = asyncio.Semaphore(max(1, config.engine_concurrency))
+        # every colleague's mailbox holds its own copy of a conversation, and their
+        # passes run side by side: one copy is read at a time, the rest find it filed
+        self._turns = Turns()
 
     # ------------------------------------------------------------------ connect
     async def connect(self, tenant: str, email: str, code: str, *, since_months: int = 12,
@@ -458,6 +474,15 @@ class MailReader:
                 or self.store.is_ignored(tenant, t.legacy_key)):
             # filed, queued or ignored before under this copy's own first message
             t.key_override = key = t.legacy_key
+        async with self._turns.of(f"{tenant}:{key}"):
+            await self._one_conversation(tenant, mailbox, access, t, key, firms, stats,
+                                         attachments_only=attachments_only)
+
+    async def _one_conversation(self, tenant: str, mailbox: str, access: str, t: Thread, key: str,
+                                firms: list[Firm], stats: dict[str, Any], *,
+                                attachments_only: bool) -> None:
+        """One conversation, in its turn: what is known of it is read HERE, after any
+        colleague's copy that was ahead of this one has been filed."""
         if self.store.is_ignored(tenant, key):
             self._skip(stats, "ignored")
             return
@@ -748,10 +773,18 @@ class MailReader:
                              skip_domains=self._not_company_domains(tenant))
         weak = match is None or match.confidence < self.config.min_confidence
         if weak and not meeting_outsiders(t, self.config.internal_domains):
-            # No outside invitee and no company in the title: an internal meeting.
-            self._skip(stats, "internal meeting notes")
-            self._note_left_out(tenant, mailbox, t, "internal meeting notes")
-            return
+            # No outside invitee and no company in the title: the desk's own meeting.
+            # It appears under each company its notes name (release 439) — one entry per
+            # company, each keeping to that company's part. Naming none, it is left out;
+            # naming a long list (a roll call of clients), it waits for a person.
+            named = named_in_meeting(t, firms) if self.config.internal_meetings else []
+            if 1 <= len(named) <= MEETING_NAMED_MAX:
+                await self._internal_meeting(tenant, mailbox, t, named, stats)
+                return
+            if not named:
+                self._skip(stats, "internal meeting notes")
+                self._note_left_out(tenant, mailbox, t, "internal meeting notes")
+                return
         if weak:
             self._to_queue(tenant, t.key, self._queue_entry(
                 t, mailbox, match, tenant=tenant, hint=hints(t, firms, self.config.internal_domains)), stats)
@@ -759,6 +792,35 @@ class MailReader:
         assert match is not None
         await self.file_conversation(tenant, mailbox, t, match, None)
         stats["filed"] += 1
+        stats["meetings"] = int(stats.get("meetings") or 0) + 1
+
+    async def _internal_meeting(self, tenant: str, mailbox: str, t: Thread,
+                                named: list[tuple[Firm, str]], stats: dict[str, Any]) -> None:
+        """The desk's own meeting, filed once under each company its notes name. Each
+        company's entry has its own identity (the meeting and the company), so a pass
+        that stopped half-way files the rest next time and nothing twice."""
+        meeting = t.key
+        parts: list[str] = []
+        for firm, name in named:
+            part = Thread(t.thread_id, t.messages, key_override=hashlib.sha256(
+                f"{meeting}:{firm.id}".encode()).hexdigest()[:32])
+            if self.store.conversation(tenant, part.key) is None:
+                await self.file_conversation(
+                    tenant, mailbox, part, Match(firm, 0.6, f"named in the meeting's notes: {name}"),
+                    None, only=name)
+                stats["filed"] += 1
+            parts.append(part.key)
+        last = t.last
+        # the meeting itself: every other attendee's copy finds it here, already filed
+        self.store.put_conversation(tenant, meeting, {
+            "kind": "meeting", "entity_id": None, "parts": parts,
+            "entity_name": ", ".join(f.name for f, _ in named), "interaction_ids": [],
+            "last_message_id": last.id, "last_message_rfc": last.message_id or "",
+            "messages": len(t.messages), "rfcs": [_rfc(m) for m in t.messages][-RFC_MEMORY:],
+            "filed_at": time.time(), "mailboxes": [mailbox], "attachments_done": True,
+            "matched_on": "named in the meeting's notes", "subject": mask(t.meeting_title)[:200],
+            "last_at": _iso(last.date)})
+        self.store.dequeue(tenant, meeting)
         stats["meetings"] = int(stats.get("meetings") or 0) + 1
 
     def _sweep_sender(self, email: str) -> bool:
@@ -1056,11 +1118,13 @@ class MailReader:
 
     # ------------------------------------------------------------------ filing
     async def file_conversation(self, tenant: str, mailbox: str, t: Thread, match: Match,
-                                known: dict[str, Any] | None) -> dict[str, Any]:
+                                known: dict[str, Any] | None, *, only: str = "") -> dict[str, Any]:
         firm = match.firm
         meeting = t.is_meeting_notes
         async with self._sem:
-            note = await self.extractor.note(t, firm.name, meeting=meeting)
+            # ``only``: the desk's own meeting — the note keeps to this company's part
+            note = await (self.extractor.note(t, firm.name, meeting=meeting, only=only) if only
+                          else self.extractor.note(t, firm.name, meeting=meeting))
         # Account numbers, Aadhaar, OTPs and passwords never reach the timeline.
         note = mask_deep(note)
         subject_type, subject_id = await self._subject(tenant, firm.id)

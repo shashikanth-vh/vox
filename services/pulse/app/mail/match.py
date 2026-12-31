@@ -153,6 +153,28 @@ def meeting_outsiders(t: Thread, internal_domains: set[str]) -> list:
             if p.domain and p.domain not in internal_domains and p.domain != "google.com"]
 
 
+MEETING_NAMED_MAX = 6      # more companies than this in one meeting's notes is a list, not a discussion
+
+
+def named_in_meeting(t: Thread, firms: list[Firm]) -> list[tuple[Firm, str]]:
+    """PRISM's companies that the notes of a meeting name, each with the name as it was
+    found. The WHOLE notes are searched (a company may come up an hour in), by the names
+    the client master holds and by a company's own first word ("Inframat") — that one
+    only where the notes write it with a capital, as a name."""
+    raw = " ".join(m.text for m in t.messages)
+    body = f" {_norm(raw)} "
+    found: dict[str, tuple[Firm, str]] = {}
+    for f in firms:
+        n = next((n for n in _short_names(f) if f" {n} " in body), None)
+        if n:
+            found[f.id] = (f, n)
+    for w, f in _first_words(firms).items():
+        if f.id not in found and f" {w} " in body and re.search(
+                rf"(?<![A-Za-z0-9]){re.escape(w[0].upper())}(?i:{re.escape(w[1:])})(?![A-Za-z0-9])", raw):
+            found[f.id] = (f, w)
+    return list(found.values())
+
+
 def match_meeting(t: Thread, firms: list[Firm], internal_domains: set[str]) -> Match | None:
     """Gemini's notes of a meeting: the outside invitees' addresses written in the
     notes, then the company's name in the meeting's TITLE (as strong as a subject),
