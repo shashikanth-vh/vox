@@ -837,7 +837,7 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
         </>)}
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose} variant="outlined">Done</Button>
+        <Button onClick={onClose} variant="outlined">Close</Button>
       </DialogActions>
 
       <Menu anchorEl={menu?.el} open={!!menu} onClose={() => setMenu(null)}

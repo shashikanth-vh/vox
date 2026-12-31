@@ -61,6 +61,10 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **The Data Register's button reads Close (release 433).** The dialog only shows what is
+  on file; nothing in it waits to be confirmed, so "Done" promised a step that does not
+  exist. It now matches the drawer behind it and the other viewing dialogs.
+
 - **Deploy: the fix of 428 did not take effect on staging; now it does (release 432).** The
   431 upgrade on staging stopped writing its log at 07:59:47, the second its SSH session
   was reset, with the new script installed. 428 showed the log through `tail -f --pid` and
