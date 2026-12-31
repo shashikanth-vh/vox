@@ -255,6 +255,10 @@ async def store_and_register(
             named_meta["name_v"] = naming.NAME_VERSION
         new.meta = named_meta
         await session.flush()
+        # updated_at is the database's and the write above expires it: read it back, or the
+        # answer cannot be built and the upload fails (a "scan.pdf" uploaded from the screen
+        # was a server error from release 410 until 437).
+        await session.refresh(new)
     # A SLOT holds one live document — that is what the checklist row shows. Uploading
     # into an occupied slot IS the replace: every other live doc in the slot becomes
     # Superseded, chained to the successor (nothing deleted; the paper trail stays).

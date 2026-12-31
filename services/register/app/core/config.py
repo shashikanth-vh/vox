@@ -30,6 +30,12 @@ class Settings(BaseServiceSettings):
     db_user: str = "register"
     db_password: str = "register"
 
+    # ---- A company's documents as one zip ---------------------------------
+    # The largest zip "Download all" will make, in MB. It is written to a temporary
+    # file on disk and sent from there (release 437), so this is a limit on disk and
+    # on the browser's patience, not on memory.
+    archive_max_mb: int = 2048
+
     # ---- The desk's calendar ---------------------------------------------
     # Every date the register STAMPS on its own ("stage updated today", "last
     # touch", a sweep's "today") is the desk's calendar day in this zone, never

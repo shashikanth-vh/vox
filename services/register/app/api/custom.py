@@ -1739,7 +1739,56 @@ def _content_disposition(filename: str, disposition: str = "inline") -> str:
             f"filename*=UTF-8''{quote(filename, safe='')}")
 
 
-_ARCHIVE_MAX_BYTES = 200 * 1024 * 1024
+# "Download all" (release 437). Until now the zip was built in memory and refused over
+# 200 MB — a company with a few hundred papers could not be downloaded at all. It is written
+# to a temporary file and sent from there, so the Register holds one file at a time.
+_ARCHIVE_TMP_PREFIX = "prism-archive-"
+# Kept free on the disk the zip is written to: a full disk stops the whole server.
+_ARCHIVE_FREE_FLOOR = 512 * 1024 * 1024
+# Already compressed: deflating these again costs seconds of CPU a file and saves nothing.
+_ARCHIVE_STORED = frozenset({
+    "pdf", "zip", "rar", "7z", "gz", "jpg", "jpeg", "png", "gif", "webp", "heic", "tif", "tiff",
+    "docx", "xlsx", "xlsm", "pptx", "mp3", "mp4", "m4a", "ogg", "opus", "wav",
+})
+
+
+def _archive_limit() -> int:
+    """The largest zip, in bytes (``REGISTER_ARCHIVE_MAX_MB``)."""
+    return max(1, int(get_settings().archive_max_mb)) * 1024 * 1024
+
+
+def _archive_size_text(n: int) -> str:
+    gb = n / (1024 ** 3)
+    return f"{gb:g} GB" if gb >= 1 else f"{n // (1024 * 1024)} MB"
+
+
+def _archive_forget(path: str) -> None:
+    import contextlib
+    import os
+
+    with contextlib.suppress(OSError):
+        os.unlink(path)
+
+
+def _archive_sweep(folder: str, older_than_s: float = 3600.0) -> None:
+    """Zips left by a download that never finished (the browser went away, the service was
+    restarted mid-pack): removed once they are an hour old."""
+    import os
+    import time
+
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return
+    for name in names:
+        if not name.startswith(_ARCHIVE_TMP_PREFIX):
+            continue
+        full = os.path.join(folder, name)
+        try:
+            if time.time() - os.path.getmtime(full) > older_than_s:
+                os.unlink(full)
+        except OSError:
+            continue
 
 
 @router.get("/v1/entities/{entity_id}/documents/archive", tags=["Documents"],
@@ -1759,11 +1808,21 @@ async def download_document_archive(
 
     Release 418: ``under`` packs one folder only; ``max_file_kb`` packs a smaller COPY of
     each file that is larger (see :mod:`app.repositories.shrink`) — ``X-Not-Reached`` counts
-    the files that could not be brought under the size. Nothing on record changes."""
+    the files that could not be brought under the size. Nothing on record changes.
+
+    Release 437: the zip is written to a temporary file and sent from it, up to
+    ``REGISTER_ARCHIVE_MAX_MB`` (2 GB); files that are already compressed are stored as
+    they are."""
     import asyncio
-    import io
+    import os
+    import shutil
+    import tempfile
     import zipfile
     from pathlib import PurePosixPath
+
+    from fastapi.responses import FileResponse
+    from sqlalchemy.orm import defer
+    from starlette.background import BackgroundTask
 
     from app.api.folders import company_people, company_products
     from app.models import Entity
@@ -1777,63 +1836,84 @@ async def download_document_archive(
         Entity.deleted_at.is_(None)))).scalar_one_or_none()
     if ent is None:
         raise NotFoundError(f"entity '{entity_id}' not found.")
-    rows = (await ctx.session.execute(select(Document).where(
-        Document.tenant_id == ctx.tenant_id, Document.entity_id == entity_id,
-        Document.deleted_at.is_(None), Document.status != "Superseded")
+    current = (Document.tenant_id == ctx.tenant_id, Document.entity_id == entity_id,
+               Document.deleted_at.is_(None), Document.status != "Superseded")
+    # The rows without their bytes: a file kept in the table is read when its turn comes,
+    # not all of them at once.
+    rows = (await ctx.session.execute(
+        select(Document).options(defer(Document.inline_content)).where(*current)
         .order_by(Document.section, Document.uploaded_at))).scalars().all()
+    inline = set((await ctx.session.execute(
+        select(Document.id).where(*current, Document.inline_content.is_not(None)))).scalars().all())
 
     products = await company_products(ctx, entity_id)
     people = await company_people(ctx, entity_id, rows)
     store = storage_mod.get_storage()
-    buf = io.BytesIO()
+    limit = _archive_limit()
+    folder_tmp = tempfile.gettempdir()
+    _archive_sweep(folder_tmp)
+    fd, tmp = tempfile.mkstemp(prefix=_ARCHIVE_TMP_PREFIX, suffix=".zip", dir=folder_tmp)
+    os.close(fd)
     names: set[str] = set()
     total = 0
     skipped = 0
     too_big = 0
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for d in rows:
-            path = _structure.place(d, products, people)["path"]
-            if only and path[:len(only)] != only:
-                continue
-            blob: bytes | None = d.inline_content
-            if blob is None and d.storage_uri and store is not None:
-                parsed = storage_mod.parse_s3_uri(d.storage_uri)
-                if parsed:
-                    try:
-                        blob = await store.get(parsed[1])
-                    except Exception:  # noqa: BLE001 - one missing object skips one file
-                        blob = None
-            if blob is None:
-                skipped += 1
-                continue
-            leaf = PurePosixPath(d.original_filename or d.title or str(d.id)).name
-            packed: bytes = blob
-            if max_file_kb and len(packed) > max_file_kb * 1024:
-                small = await asyncio.to_thread(_shrink.shrink, packed, leaf, max_file_kb * 1024)
-                packed, leaf = small["data"], small["name"]
-                too_big += int(not small["reached"])
-            total += len(packed)
-            if total > _ARCHIVE_MAX_BYTES:
-                raise ValidationAppError(
-                    "This company's file is over 200 MB — download the documents "
-                    "individually.")
-            folder = "/".join(re.sub(r"[\\/:*?\"<>|]+", "-", seg).strip() or "Other" for seg in path)
-            stem, suffix = (leaf.rsplit(".", 1) + [""])[:2] if "." in leaf else (leaf, "")
-            name, n = f"{folder}/{leaf}", 2
-            while name in names:
-                name = f"{folder}/{stem} ({n}){'.' + suffix if suffix else ''}"
-                n += 1
-            names.add(name)
-            # compressing a large file takes seconds: off the event loop, so the rest of the
-            # Register keeps answering while a whole company is packed (release 424)
-            await asyncio.to_thread(zf.writestr, name, packed)
-    if not names:
-        raise NotFoundError("No document bytes on record for this folder." if only
-                            else "No document bytes on record for this company.")
+    try:
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
+            for d in rows:
+                path = _structure.place(d, products, people)["path"]
+                if only and path[:len(only)] != only:
+                    continue
+                blob: bytes | None = None
+                if d.id in inline:
+                    blob = (await ctx.session.execute(
+                        select(Document.inline_content).where(Document.id == d.id))).scalar_one_or_none()
+                if blob is None and d.storage_uri and store is not None:
+                    parsed = storage_mod.parse_s3_uri(d.storage_uri)
+                    if parsed:
+                        try:
+                            blob = await store.get(parsed[1])
+                        except Exception:  # noqa: BLE001 - one missing object skips one file
+                            blob = None
+                if blob is None:
+                    skipped += 1
+                    continue
+                leaf = PurePosixPath(d.original_filename or d.title or str(d.id)).name
+                packed: bytes = blob
+                if max_file_kb and len(packed) > max_file_kb * 1024:
+                    small = await asyncio.to_thread(_shrink.shrink, packed, leaf, max_file_kb * 1024)
+                    packed, leaf = small["data"], small["name"]
+                    too_big += int(not small["reached"])
+                total += len(packed)
+                if total > limit:
+                    raise ValidationAppError(
+                        f"These files are over {_archive_size_text(limit)} together — download "
+                        "a folder at a time, or ask for a smaller size.")
+                if shutil.disk_usage(folder_tmp).free - len(packed) < _ARCHIVE_FREE_FLOOR:
+                    raise ValidationAppError(
+                        "The server is short of disk room to pack these files — download a "
+                        "folder at a time, and tell whoever looks after PRISM.")
+                folder = "/".join(re.sub(r"[\\/:*?\"<>|]+", "-", seg).strip() or "Other" for seg in path)
+                stem, suffix = (leaf.rsplit(".", 1) + [""])[:2] if "." in leaf else (leaf, "")
+                name, n = f"{folder}/{leaf}", 2
+                while name in names:
+                    name = f"{folder}/{stem} ({n}){'.' + suffix if suffix else ''}"
+                    n += 1
+                names.add(name)
+                how = zipfile.ZIP_STORED if suffix.lower() in _ARCHIVE_STORED else zipfile.ZIP_DEFLATED
+                # writing a large file takes seconds: off the event loop, so the rest of the
+                # Register keeps answering while a whole company is packed (release 424)
+                await asyncio.to_thread(zf.writestr, name, packed, how)
+        if not names:
+            raise NotFoundError("No document bytes on record for this folder." if only
+                                else "No document bytes on record for this company.")
+    except BaseException:
+        _archive_forget(tmp)
+        raise
     what = re.sub(r"[\\/:*?\"<>|]+", "-", only[-1]).strip() if only else "documents"
     filename = f"{ent.code or ent.legal_name or 'company'}-{what}.zip"
-    return Response(
-        content=buf.getvalue(), media_type="application/zip",
+    return FileResponse(
+        tmp, media_type="application/zip", background=BackgroundTask(_archive_forget, tmp),
         headers={"Content-Disposition": _content_disposition(filename, "attachment"),
                  "X-Skipped": str(skipped), "X-Packed": str(len(names)),
                  "X-Not-Reached": str(too_big)})

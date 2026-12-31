@@ -97,7 +97,7 @@ export const REQ_DOCS: { k: string; t: string; d: { k: string; n: string; req: n
   { k: 'meet', t: 'Meetings & Meeting Records', d: [] },
 ];
 
-const sizeText = (n: number) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+const sizeText = (n: number) => (n >= 1073741824 ? `${(n / 1073741824).toFixed(2)} GB` : n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 const INLINE_MAX = 400 * 1024; // mock mode only: keep bytes in the session up to this size
 
 /** section -> slot_key -> entry. The shape the dialog renders, from either source. */
@@ -372,11 +372,20 @@ export const documentsService = {
     under?: string[];
     /** A smaller COPY of each file larger than this (release 418); the files on record are untouched. */
     maxFileKb?: number | null;
+    /** How far it is, in words: packing on the server, then how much has arrived (release 437). */
+    onProgress?: (said: string) => void;
   } = {}): Promise<{ ok: boolean; error?: string; note?: string }> {
     try {
       const { default: axiosClient } = await import('../api/axiosClient');
+      opts.onProgress?.('Packing the files on the server');
       const res = await axiosClient.get(`/entities/${entityId}/documents/archive`, {
-        responseType: 'blob', timeout: opts.maxFileKb ? 600_000 : 300_000,
+        // The edge allows 625 s. A zip can be up to 2 GB now: packing it and then receiving it.
+        responseType: 'blob', timeout: 620_000,
+        onDownloadProgress: (ev) => {
+          if (!ev.loaded) return;
+          opts.onProgress?.(ev.total ? `Downloading — ${sizeText(ev.loaded)} of ${sizeText(ev.total)}`
+            : `Downloading — ${sizeText(ev.loaded)} so far`);
+        },
         params: { under: opts.under?.length ? opts.under.join(' > ') : undefined, max_file_kb: opts.maxFileKb || undefined } });
       const blob = res.data as Blob;
       const url = URL.createObjectURL(blob);
@@ -398,9 +407,10 @@ export const documentsService = {
       const status = e?.response?.status;
       const why = await problemText(e);
       return { ok: false, error: status === 404 ? (opts.under?.length ? 'No document bytes on the register for this folder.' : 'No document bytes on the register for this company.')
-        : status === 400 || status === 422 ? 'The files are over 200 MB together — download a folder at a time, or ask for a smaller size.'
+        : status === 400 || status === 422 ? (why && !why.startsWith('[') ? why : 'These files are too large together — download a folder at a time, or ask for a smaller size.')
         : status === 403 && /internal context|expired/i.test(why) ? 'PRISM was too busy to start the download in time. Nothing is wrong with your access — try again in a minute, or download one folder at a time.'
         : !status ? 'The download took too long and was stopped. Try one folder at a time, or a larger size (less to redraw).'
+        : status === 502 || status === 504 ? 'The server took too long to pack the files. Try one folder at a time.'
         : `Could not download the archive (HTTP ${status})${why ? `: ${why}` : '.'}` };
     }
   },

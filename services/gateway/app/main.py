@@ -114,6 +114,12 @@ _STREAM_PATHS = frozenset({"/orchestrator/v1/studio/chat"})
 _SLOW_ROUTES = re.compile(r"^/v1/(documents/[^/]+/smaller|entities/[^/]+/documents/archive)$")
 
 
+# A company's documents as one zip can be gigabytes (release 437). Passed on as it arrives,
+# with its length, so the gateway never holds the whole file and the browser can say how far
+# the download is.
+_DOWNLOAD_ROUTES = re.compile(r"^/v1/entities/[^/]+/documents/archive$")
+
+
 def _timeout_for(settings, full_path: str) -> float:  # noqa: ANN001
     """The upstream timeout for this path — the default, or the long one for a capture."""
     if any(full_path.startswith(p) for p in _SLOW_PATHS) or _SLOW_ROUTES.match(full_path):
@@ -121,10 +127,12 @@ def _timeout_for(settings, full_path: str) -> float:  # noqa: ANN001
     return settings.upstream_timeout_s
 
 
-async def _relay(client: httpx.AsyncClient, request: httpx.Request) -> Response:
+async def _relay(client: httpx.AsyncClient, request: httpx.Request, *,
+                 keep_length: bool = False) -> Response:
     """Forward one request and stream its answer back as it arrives (``_STREAM_PATHS``).
     The upstream connection is closed when the answer ends or the browser goes away —
-    a Stop pressed on screen stops the upstream call too."""
+    a Stop pressed on screen stops the upstream call too. ``keep_length`` hands on the
+    upstream's Content-Length (a file download: the bytes are passed on untouched)."""
     try:
         resp = await client.send(request, stream=True)
     except httpx.HTTPError as exc:
@@ -138,7 +146,8 @@ async def _relay(client: httpx.AsyncClient, request: httpx.Request) -> Response:
             await resp.aclose()
 
     headers = {k: v for k, v in resp.headers.items()
-               if k.lower() not in _SKIP_RESPONSE_HEADERS}
+               if k.lower() not in _SKIP_RESPONSE_HEADERS
+               or (keep_length and k.lower() == "content-length")}
     return StreamingResponse(body(), status_code=resp.status_code, headers=headers)
 
 
@@ -522,8 +531,10 @@ def create_app() -> FastAPI:
                 and user is not None and "Admin" in set(user.roles)):
             admin_key = settings.register_admin_api_key
         body = await request.body()
-        if full_path in _STREAM_PATHS:
-            return await _relay(request.app.state.client, request.app.state.client.build_request(
+        download = method == "GET" and bool(_DOWNLOAD_ROUTES.match(full_path))
+        if full_path in _STREAM_PATHS or download:
+            return await _relay(request.app.state.client, keep_length=download,
+                                request=request.app.state.client.build_request(
                 method, upstream, content=body, params=request.query_params,
                 timeout=_timeout_for(settings, full_path),
                 headers=_forward_headers(request, user, decision, method=method,

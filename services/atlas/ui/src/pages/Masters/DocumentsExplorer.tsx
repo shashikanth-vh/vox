@@ -604,6 +604,7 @@ export default function DocumentsExplorer() {
   const [register, setRegister] = useState<{ code: string; entityId: string } | null>(null);
   const [toast, setToast] = useState<{ sev: 'success' | 'error'; msg: string } | null>(null);
   const [zipBusy, setZipBusy] = useState(false);
+  const [zipSaid, setZipSaid] = useState('');   // how far a download is (release 437)
   const [c360, setC360] = useState(false);     // Company 360, as on a deal (release 427)
   const [view, setViewState] = useState<View>(readView);
   const setView = (v: View) => { setViewState(v); try { localStorage.setItem(VIEW_KEY, v); } catch { /* private window */ } };
@@ -725,11 +726,11 @@ export default function DocumentsExplorer() {
   const downloadSized = async (maxKb: number | null) => {
     if (!company && !sizeFor?.file) return;
     const one = sizeFor?.file;
-    setZipBusy(true);
+    setZipBusy(true); setZipSaid('');
     const r = one
       ? (maxKb ? await documentsService.downloadSmaller(one.entry, maxKb) : await documentsService.download(one.entry))
-      : await documentsService.downloadAll(company!.entity_id, company!.name, { under: node?.path, maxFileKb: maxKb });
-    setZipBusy(false); setSizeFor(null);
+      : await documentsService.downloadAll(company!.entity_id, company!.name, { under: node?.path, maxFileKb: maxKb, onProgress: setZipSaid });
+    setZipBusy(false); setZipSaid(''); setSizeFor(null);
     if (!r.ok) setToast({ sev: 'error', msg: r.error || 'The download failed.' });
     else { const said = (r as { note?: string }).note; if (said) setToast({ sev: 'success', msg: said }); }
   };
@@ -980,7 +981,7 @@ export default function DocumentsExplorer() {
       {company && (
         <Company360Dialog open={c360} entityId={company.entity_id} company={company.name} onClose={() => setC360(false)} />
       )}
-      <DownloadSizeDialog open={!!sizeFor} busy={zipBusy} onClose={() => setSizeFor(null)} onDownload={(kb) => void downloadSized(kb)}
+      <DownloadSizeDialog open={!!sizeFor} busy={zipBusy} progress={zipSaid} onClose={() => setSizeFor(null)} onDownload={(kb) => void downloadSized(kb)}
         title={sizeFor?.file ? 'Download a smaller copy' : node ? 'Download folder' : 'Download all'} allowAsIs={!sizeFor?.file}
         what={sizeFor?.file ? `${sizeFor.file.entry.name} — now ${size(sizeFor.file.entry.size)}`
           : `${company?.name || ''}${node ? ` › ${node.path.slice(1).join(' › ') || node.title}` : ''}: ${(node ? (fileList || []).filter((f) => within(f.at, node.key)).length : fileList?.length) || 0} files, as one zip`} />

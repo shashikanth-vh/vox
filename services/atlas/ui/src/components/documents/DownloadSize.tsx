@@ -17,12 +17,14 @@ import { tokens } from '../../theme';
 const CHOICES: [string, number][] = [['5 MB', 5000], ['2 MB', 2000], ['1 MB', 1000], ['500 KB', 500]];
 const KEY = 'prism.download.maxKb';
 
-export function DownloadSizeDialog({ open, title, what, allowAsIs, busy, onClose, onDownload }: {
+export function DownloadSizeDialog({ open, title, what, allowAsIs, busy, progress, onClose, onDownload }: {
   open: boolean; title: string;
   /** What is being downloaded, in a few words ("3 files in Lender-wise Submissions"). */
   what: string;
   /** Offer "As they are" too (a folder or a whole company); a single file already has Download. */
   allowAsIs?: boolean; busy?: boolean;
+  /** While busy: how far the download is, in words (release 437). */
+  progress?: string;
   onClose: () => void; onDownload: (maxKb: number | null) => void;
 }) {
   const [pick, setPick] = useState('2000');
@@ -68,6 +70,10 @@ export function DownloadSizeDialog({ open, title, what, allowAsIs, busy, onClose
             what size it came to.
           </Typography>
         )}
+        {/* A whole company can take minutes: say what is happening, and keep the window open. */}
+        <Typography role="status" aria-live="polite" sx={{ fontSize: 12.5, color: tokens.ink, mt: busy && progress ? 1.25 : 0, minHeight: busy && progress ? 18 : 0 }}>
+          {busy && progress ? `${progress}. Keep this window open.` : ''}
+        </Typography>
       </DialogContent>
       <DialogActions>
         <Button onClick={onClose} disabled={busy}>Cancel</Button>

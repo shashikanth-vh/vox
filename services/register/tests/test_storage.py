@@ -150,3 +150,72 @@ async def test_the_whole_file_downloads_as_one_zip(client: AsyncClient, monkeypa
                                          "Other folders/KYC & Constitutional/pan.pdf"]
         assert zf.read(audit) == b"%PDF-1.4 audit"
         assert r.headers["x-packed"] == "3" and r.headers["x-skipped"] == "0"
+
+
+async def test_a_large_company_downloads_as_one_zip_made_on_disk(client: AsyncClient, monkeypatch):
+    """Release 437: the zip was built in memory and refused over 200 MB, so a company with
+    a few hundred papers could not be downloaded. It is written to a temporary file and
+    sent from it: nothing is left behind after a download or a refusal, files that are
+    already compressed are stored as they are, and the limit is the setting's."""
+    import io
+    import os
+    import tempfile
+    import time
+    import zipfile
+
+    from app.api import custom
+
+    def left() -> list[str]:
+        return [n for n in os.listdir(tempfile.gettempdir()) if n.startswith(custom._ARCHIVE_TMP_PREFIX)]
+
+    for old in left():
+        os.unlink(os.path.join(tempfile.gettempdir(), old))
+    pdf = b"%PDF-1.4 " + b"scan " * 4000
+    notes = b"notes " * 4000
+    with mock_aws():
+        monkeypatch.setattr(storage_mod, "get_storage", lambda: _store())
+        eid = (await client.post("/v1/entities",
+                                 json={"code": "BIGCO", "legal_name": "Big Co"})).json()["id"]
+        for slot, name, blob, kind in (("a", "scan.pdf", pdf, "application/pdf"),
+                                       ("b", "notes.txt", notes, "text/plain")):
+            r = await client.post(f"/v1/entities/{eid}/documents/upload",
+                                  files={"file": (name, blob, kind)},
+                                  data={"slot_key": slot, "section": "Papers", "title": name})
+            assert r.status_code == 201, r.text
+        url = f"/v1/entities/{eid}/documents/archive"
+        # a zip abandoned two hours ago (the browser went away) is cleared by the next download
+        stale = os.path.join(tempfile.gettempdir(), custom._ARCHIVE_TMP_PREFIX + "abandoned.zip")
+        with open(stale, "wb") as fh:
+            fh.write(b"x")
+        os.utime(stale, (time.time() - 7200, time.time() - 7200))
+
+        r = await client.get(url)
+        assert r.status_code == 200, r.text
+        assert r.headers["content-length"] == str(len(r.content)) and r.headers["x-packed"] == "2"
+        with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+            by = {i.filename.rsplit("/", 1)[-1]: i for i in z.infolist()}
+            assert z.read(by["scan.pdf"].filename) == pdf and z.read(by["notes.txt"].filename) == notes
+            # a PDF is compressed already: stored, not deflated again; plain text is deflated
+            assert by["scan.pdf"].compress_type == zipfile.ZIP_STORED
+            assert by["notes.txt"].compress_type == zipfile.ZIP_DEFLATED
+            assert by["notes.txt"].compress_size < len(notes) // 10
+        assert left() == []
+
+        # over the limit: the reason names the limit, and no half-made zip stays on the disk
+        monkeypatch.setattr(custom, "_archive_limit", lambda: len(pdf) + 10)
+        r = await client.get(url)
+        assert r.status_code == 422 and "together" in r.text and "folder at a time" in r.text, r.text
+        assert left() == []
+        monkeypatch.setattr(custom, "_archive_limit", lambda: 2 * 1024 ** 3)
+        assert custom._archive_size_text(2 * 1024 ** 3) == "2 GB"
+        assert custom._archive_size_text(300 * 1024 ** 2) == "300 MB"
+
+        # a disk nearly full: refused before it is filled, and said so
+        import shutil
+        from collections import namedtuple
+
+        usage = namedtuple("usage", "total used free")
+        monkeypatch.setattr(shutil, "disk_usage", lambda _p: usage(10 ** 12, 10 ** 12, 1024))
+        r = await client.get(url)
+        assert r.status_code == 422 and "short of disk room" in r.text, r.text
+        assert left() == []

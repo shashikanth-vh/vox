@@ -336,13 +336,14 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
   const [note, setNote] = useState('');
   const [sizeFor, setSizeFor] = useState<{ file?: DocEntry; name: string; folder?: FolderNode } | null>(null);
   const [sizeBusy, setSizeBusy] = useState(false);
+  const [sizeSaid, setSizeSaid] = useState('');   // how far a download is (release 437)
   const downloadSized = async (maxKb: number | null) => {
     if (!sizeFor) return;
-    setSizeBusy(true); setErr(''); setNote('');
+    setSizeBusy(true); setSizeSaid(''); setErr(''); setNote('');
     const r = sizeFor.file
       ? (maxKb ? await documentsService.downloadSmaller(sizeFor.file, maxKb) : await documentsService.download(sizeFor.file))
-      : await documentsService.downloadAll(entityId || '', c.name, { under: sizeFor.folder?.path, maxFileKb: maxKb });
-    setSizeBusy(false); setSizeFor(null);
+      : await documentsService.downloadAll(entityId || '', c.name, { under: sizeFor.folder?.path, maxFileKb: maxKb, onProgress: setSizeSaid });
+    setSizeBusy(false); setSizeSaid(''); setSizeFor(null);
     if (!r.ok) setErr(r.error || 'The download could not be made.');
     else { const said = (r as { note?: string }).note; if (said) setNote(said); }
   };
@@ -957,7 +958,7 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
         </DialogActions>
       </Dialog>
       <FileViewerDialog entry={viewing} onClose={() => setViewing(null)} onDownload={download} />
-      <DownloadSizeDialog open={!!sizeFor} busy={sizeBusy} onClose={() => setSizeFor(null)} onDownload={(kb) => void downloadSized(kb)}
+      <DownloadSizeDialog open={!!sizeFor} busy={sizeBusy} progress={sizeSaid} onClose={() => setSizeFor(null)} onDownload={(kb) => void downloadSized(kb)}
         title={sizeFor?.file ? 'Download a smaller copy' : 'Download folder'} allowAsIs={!sizeFor?.file}
         what={sizeFor?.file ? `${sizeFor.name} — now ${fmtKB(sizeFor.file.size)}`
           : `${sizeFor?.name || ''}: ${counts[sizeFor?.folder?.key || '']?.n || 0} files, as one zip`} />

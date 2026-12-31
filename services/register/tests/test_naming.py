@@ -278,3 +278,17 @@ def test_the_sql_test_for_a_nameless_file_matches_the_python_one():
 
     sql = str(select(naming.nameless_sql(literal("x"))).compile(dialect=postgresql.dialect()))
     assert "regexp_replace" in sql and str(uuid.uuid4())  # compiles for PostgreSQL
+
+
+async def test_a_file_whose_name_says_nothing_uploads_from_the_screen(client):
+    """Release 437: "scan.pdf" or "document (8).pdf" uploaded by a person (not the reader)
+    was a server error whenever no year, person or deal folder was chosen: the row was
+    written again for its name and never read back."""
+    eid = (await client.post("/v1/entities", json={"code": "NAMELESS", "legal_name": "Nameless Co"},
+                             headers=ADMIN)).json()["id"]
+    for name in ("scan.pdf", "document (8).pdf", "audit.pdf"):
+        r = await client.post(f"/v1/entities/{eid}/documents/upload", headers=ADMIN,
+                              files={"file": (name, b"%PDF-1.4 " + name.encode(), "application/pdf")},
+                              data={"slot_key": "x_" + name[:3], "section": "Papers", "title": name})
+        assert r.status_code == 201, (name, r.text)
+        assert r.json()["updated_at"] and r.json()["original_filename"]

@@ -61,6 +61,29 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **"Download all" works for a large company (release 437).** The team could not download
+  Greenpill (266 files): "The files are over 200 MB together". The Register built the zip
+  in memory and so refused anything over 200 MB; the gateway then held the whole zip a
+  second time.
+  - The zip is written to a temporary file on the Register's disk and sent from there; the
+    gateway and the edge pass it on as it arrives. The limit is 2 GB
+    (`REGISTER_ARCHIVE_MAX_MB`). The Register's memory does not grow with the size of the
+    company: packing a 600 MB sample (150 files) took about 4 seconds and no extra memory.
+  - Files that are already compressed (PDF, pictures, Office files, zips) are stored in the
+    zip as they are, not compressed a second time — most of the packing time, for nothing.
+  - A file kept in the database is read when its turn comes, not all of them at the start.
+  - The dialog says what is happening ("Packing the files on the server", then how much has
+    arrived). A refusal is shown in the Register's own words: over the limit together, or
+    the server short of disk room (it keeps 512 MB free).
+  - **Also fixed: a file named "scan.pdf" or "document (8).pdf" could not be uploaded from
+    the screen** (server error) unless a year, person or deal folder was chosen. Present
+    since release 410; found while testing this.
+  **Not run through the real edge and gateway together** — each piece is tested on its own
+  (the Register end to end, the gateway's pass-through against a stand-in Register, the
+  screen against a stand-in server); the nginx line is one that file already uses elsewhere.
+  A browser holds the zip until it is saved, so a 2 GB download needs that much free memory
+  or disk on the person's computer.
+
 - **Overview always opens the overview (release 436).** From a recording on staging: inside a
   folder (Borrower KYC, Sanction Letters) the Overview button was pressed and nothing changed —
   it was already lit, and the folder's files stayed on screen. The overview is one screen, the

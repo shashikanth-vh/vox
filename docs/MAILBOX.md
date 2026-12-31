@@ -333,6 +333,15 @@ lower resolution, step by step; a scan that still does not fit is drawn page by 
 Nothing on record changes and nothing is stored. A file with nothing to give (text, a zip)
 comes as it is, and one that cannot fit comes at its smallest, and the screen says so.
 
+**A whole company as one zip (release 437).** *Download all* and *Download folder* make one
+zip of up to 2 GB (`REGISTER_ARCHIVE_MAX_MB`, default 2048). The Register writes it to a
+temporary file (`prism-archive-*.zip` in its temp folder), sends it from there and removes
+it; one left by a download that never finished is removed an hour later. The gateway and
+the edge pass it on as it arrives, so no part of the chain holds the whole zip in memory.
+The Register refuses, and says why, when the files are over the limit together or when
+packing would leave under 512 MB free on its disk. While it runs the dialog says "Packing
+the files on the server" and then how much has arrived; the whole thing has ten minutes.
+
 **What PRISM itself made.** Filed VOCX conversations, PULSE alerts and IRG versions are
 listed in their folders above the files (`GET /v1/entities/{id}/documents/records`):
 title and date, and the source link of an alert. A CAM draft is a file in Cipher › CAM.
