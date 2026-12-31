@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
-import { Dialog, DialogTitle, DialogContent, DialogActions, Button, Box, Typography, Alert, TextField, IconButton, Menu, MenuItem, Tooltip, Tabs, Tab, LinearProgress, ListSubheader, Autocomplete } from '@mui/material';
+import { Dialog, DialogTitle, DialogContent, DialogActions, Button, Box, Typography, Alert, TextField, IconButton, Menu, MenuItem, Tooltip, Tabs, Tab, LinearProgress, ListSubheader, Autocomplete, ToggleButton, ToggleButtonGroup } from '@mui/material';
 import { useMemo } from 'react';
 import FolderIcon from '@mui/icons-material/Folder';
 import FolderOpenIcon from '@mui/icons-material/FolderOpen';
@@ -11,8 +11,8 @@ import FileUploadOutlinedIcon from '@mui/icons-material/FileUploadOutlined';
 import CreateNewFolderOutlinedIcon from '@mui/icons-material/CreateNewFolderOutlined';
 import AddIcon from '@mui/icons-material/Add';
 import MoreVertIcon from '@mui/icons-material/MoreVert';
-import { coverageOf, documentsService, needsReview } from '../../services/documentsService';
-import type { DocEntry, FolderRecord, RegisterView } from '../../services/documentsService';
+import { coverageOf, documentsService, explorerService, needsReview } from '../../services/documentsService';
+import type { DocEntry, ExplorerFile, FolderRecord, RegisterView } from '../../services/documentsService';
 import { LEAVES, PRODUCT_KINDS, REQUIRED_ROWS, TOP, buildTree, countTree, fyList, keyOf } from '../../services/folderTree';
 import type { FolderNode } from '../../services/folderTree';
 import { clientsService } from '../../services/clientsService';
@@ -24,6 +24,10 @@ import { useAuth } from '../../auth/AuthContext';
 import { can } from '../../auth/rbac';
 import { tokens } from '../../theme';
 import { FolderEntries } from '../Masters/DocumentsEntries';
+import { BoardView } from '../Masters/DocumentsBoard';
+import { CompanyGlance } from '../Masters/DocumentsGlance';
+import AccountTreeOutlinedIcon from '@mui/icons-material/AccountTreeOutlined';
+import SpaceDashboardOutlinedIcon from '@mui/icons-material/SpaceDashboardOutlined';
 
 const dayOf = (iso?: string) => {
   const d = iso ? new Date(iso) : null;
@@ -123,6 +127,12 @@ type MoveTo = { e: DocEntry; name: string; folder: string; row: string; fy: stri
 const TABS = ['Files', 'Conversations', 'Tasks', 'Decisions', 'Lenders'] as const;
 const GRID = 'minmax(0,1fr) 176px 36px';
 const FIRST = keyOf(LEAVES.kyc_borrower.where);
+// How the Files tab is laid out (release 431): the overview Masters › Documents opens on —
+// the three columns of folders under the company's summary — or the folder tree down the
+// side, as this dialog always had. The choice is kept for next time.
+type Layout = 'board' | 'tree';
+const LAYOUT_KEY = 'atlas.register.layout';
+const readLayout = (): Layout => { try { return localStorage.getItem(LAYOUT_KEY) === 'tree' ? 'tree' : 'board'; } catch { return 'board'; } };
 const OPEN_AT_START = [TOP.cpi, TOP.intel, TOP.work, keyOf(LEAVES.kyc_borrower.where.slice(0, 2))];
 const YEAR_HOW: Record<string, string> = {
   received: 'the paper does not say its year: placed by the date it came',
@@ -145,7 +155,16 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState('');
   const [progress, setProgress] = useState('');
-  const [sel, setSel] = useState(FIRST);
+  const [layout, setLayoutState] = useState<Layout>(readLayout);
+  // '' is the overview: no folder open yet (the board layout starts there).
+  const [sel, setSel] = useState(layout === 'tree' ? FIRST : '');
+  const setLayout = (l: Layout) => {
+    setLayoutState(l);
+    try { localStorage.setItem(LAYOUT_KEY, l); } catch { /* private window */ }
+    if (l === 'tree' && !sel) setSel(FIRST);
+  };
+  // The files as Masters › Documents reads them, for the summary band above the board.
+  const [glance, setGlance] = useState<{ items: ExplorerFile[]; products: RegisterView['products'] } | null>(null);
   const [openKeys, setOpenKeys] = useState<Set<string>>(new Set(OPEN_AT_START));
   const [tab, setTab] = useState<(typeof TABS)[number]>('Files');
   // Where a drag is hovering: a slot key, '*' for the folder itself, or nothing.
@@ -168,10 +187,14 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
   const reload = useCallback(() => {
     documentsService.register(code, entityId).then(setView).catch(() => setView({ docs: {}, places: [], products: [] }));
     documentsService.records(entityId).then(setRecords).catch(() => setRecords({}));
+    if (entityId && documentsService.live) {
+      explorerService.files(entityId).then((r) => setGlance(r.ok ? { items: r.items, products: r.products } : null))
+        .catch(() => setGlance(null));
+    } else setGlance(null);
   }, [code, entityId]);
   const recordsOf = (n?: FolderNode): FolderRecord[] => (n?.leaf && !n.person ? records[n.leaf.code] || [] : []);
   useEffect(() => {
-    if (open) { setErr(''); setSel(FIRST); setOpenKeys(new Set(OPEN_AT_START)); setNewFolders([]); setNewPersons([]); reload(); }
+    if (open) { setErr(''); setSel(readLayout() === 'tree' ? FIRST : ''); setOpenKeys(new Set(OPEN_AT_START)); setNewFolders([]); setNewPersons([]); reload(); }
   }, [open, reload]);
 
   // The structure (Customer Provided Info, Evam Intelligence, Evam Workings …) with this
@@ -181,7 +204,8 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
   const nodes = tree.nodes;
   const counts = useMemo(() => countTree(tree, (k) => Object.values(docs[k] || {}), needsReview,
     (n) => (n.leaf && !n.person ? (records[n.leaf.code] || []).length : 0)), [tree, docs, records]);
-  const folder: FolderNode | undefined = nodes[sel] || nodes[FIRST];
+  const folder: FolderNode | undefined = nodes[sel] || (layout === 'tree' ? nodes[FIRST] : undefined);
+  const overview = layout === 'board' && !folder;
   const go = (key: string) => {
     setSel(key);
     setOpenKeys((o) => { const n = new Set(o); const path = key.split('\n'); path.forEach((_, i) => n.add(keyOf(path.slice(0, i + 1)))); return n; });
@@ -493,7 +517,7 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
   ];
 
   return (
-    <Dialog open={open} onClose={onClose} maxWidth="lg" fullWidth PaperProps={{ sx: { height: 'min(760px, 90vh)' } }}>
+    <Dialog open={open} onClose={onClose} maxWidth="xl" fullWidth PaperProps={{ sx: { height: 'min(820px, 92vh)' } }}>
       <DialogTitle sx={{ fontSize: 16, display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}>
         <Box sx={{ flex: 1, minWidth: 0 }}>Data Register — {c.name}</Box>
         {totReq > 0 && (
@@ -521,11 +545,13 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
             <Typography sx={{ fontSize: 13, color: tokens.muted }}>Nothing in {tab} yet.</Typography>
           </Box>
         ) : (<>
-        {/* Folders */}
+        {/* Folders — down the side in the tree layout; the board layout finds them on the overview */}
+        {layout === 'tree' && (
         <Box component="nav" aria-label="Folders" sx={{ width: { xs: 220, md: 300 }, flexShrink: 0, borderRight: `1px solid ${tokens.line}`, p: 1, overflowY: 'auto',
           display: 'flex', flexDirection: 'column', gap: 0.2 }}>
           {tree.roots.map((n) => treeItem(n, 0))}
         </Box>
+        )}
 
         {/* Pane — a drop anywhere here files loose papers into the open folder */}
         <Box sx={{ flex: 1, minWidth: 0, p: 2.5, overflowY: 'auto',
@@ -533,6 +559,30 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
           onDragOver={(ev) => folder && dragOver(ev, '*')}
           onDragLeave={(ev) => { if (ev.currentTarget === ev.target) setDropAt(''); }}
           onDrop={(ev) => folder && drop(ev, { kind: 'adhoc', sec: folder.key })}>
+          <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1, mb: 1.5 }}>
+            <Box component="nav" aria-label="Where you are" sx={{ flex: 1, minWidth: 0, display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 0.75, fontSize: 14 }}>
+              {layout === 'board' && (folder
+                ? <Box component="button" type="button" onClick={() => setSel('')}
+                    sx={{ all: 'unset', cursor: 'pointer', color: tokens.teal, '&:hover, &:focus-visible': { textDecoration: 'underline' } }}>All folders</Box>
+                : <Typography component="span" sx={{ fontSize: 14, fontWeight: 700 }}>All folders</Typography>)}
+              {layout === 'board' && folder && folder.path.map((seg, i, all) => (
+                <Box key={i} sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
+                  <Box component="span" aria-hidden sx={{ color: tokens.muted }}>/</Box>
+                  {i === all.length - 1 ? <Typography component="span" sx={{ fontSize: 14, fontWeight: 700 }}>{seg}</Typography>
+                    : <Box component="button" type="button" onClick={() => go(keyOf(all.slice(0, i + 1)))}
+                        sx={{ all: 'unset', cursor: 'pointer', color: tokens.teal, '&:hover, &:focus-visible': { textDecoration: 'underline' } }}>{seg}</Box>}
+                </Box>
+              ))}
+            </Box>
+            <ToggleButtonGroup size="small" exclusive value={layout} onChange={(_, v) => v && setLayout(v as Layout)} aria-label="How the folders are shown">
+              <ToggleButton value="board" aria-label="Overview, as in Documents" sx={{ px: 1 }}>
+                <Tooltip title="Overview — as in Masters › Documents"><SpaceDashboardOutlinedIcon sx={{ fontSize: 18 }} /></Tooltip>
+              </ToggleButton>
+              <ToggleButton value="tree" aria-label="Folder tree down the side" sx={{ px: 1 }}>
+                <Tooltip title="Folder tree down the side"><AccountTreeOutlinedIcon sx={{ fontSize: 18 }} /></Tooltip>
+              </ToggleButton>
+            </ToggleButtonGroup>
+          </Box>
           {!entityId && (
             <Alert severity="info" sx={{ mb: 1.5, py: 0, fontSize: 12 }}>
               This company is not linked to a register record yet, so uploads stay in this session only.
@@ -554,9 +604,20 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
             </Alert>
           )}
 
+          {overview && (
+            <>
+              {glance && glance.items.length > 0 && (
+                <CompanyGlance files={glance.items} products={glance.products} onFolder={go}
+                  onOpen={(f) => go(keyOf(f.path))}
+                  onReview={() => { const first = Object.keys(counts).find((k) => counts[k].review > 0 && !!nodes[k]?.section); if (first) go(first); }} />
+              )}
+              <BoardView tree={tree} counts={counts} onFolder={go} />
+            </>
+          )}
+
           {folder && (
             <>
-              {folder.path.length > 1 && (
+              {layout === 'tree' && folder.path.length > 1 && (
                 <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 0.5, mb: 0.5 }}>
                   {folder.path.slice(0, -1).map((seg, i) => (
                     <Box key={i} sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>

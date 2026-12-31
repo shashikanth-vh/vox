@@ -61,6 +61,23 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **The Data Register on a deal opens like Masters › Documents (release 431).** The Files tab
+  was a folder tree down the side and one folder's list beside it; Documents showed the
+  same folders as a summary band over three columns. They are now one picture.
+  - **Files** opens on the overview: the company's summary (on file, to review, required
+    papers, the 24 months of bank statements and GST, the audited years) over Customer
+    Provided Info, Evam Intelligence and Evam Workings, with the year grid — the very
+    components Documents uses, on the dialog's own folders and counts.
+  - A folder opens across the whole width with the trail "All folders / Customer Provided
+    Info / Company Record / Borrower KYC"; every step of it goes back. Everything the
+    dialog did is as it was: Upload, the checklist rows and their Add files, drag and drop,
+    review and the row menu, Download folder, New folder, New person.
+  - The folder tree down the side is one click away (the switch at the top right) and the
+    choice is kept for next time.
+  - Conversations, Tasks, Decisions and Lenders are untouched. The dialog is wider, so the
+    three columns have room.
+  Screens only: no service changed.
+
 - **The brief reads at a glance (release 430).** On staging the brief was one block of ten
   lines with the things to act on at the bottom.
   - **Summary:** Sarvam is asked for three or four short sentences (80 words); the first
