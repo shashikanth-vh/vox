@@ -424,6 +424,25 @@ async def test_a_file_that_stops_the_reader_is_tried_three_times_then_left(clien
     await db_session.rollback()
 
 
+async def test_a_document_stored_before_prism_kept_details_is_read_too(client: AsyncClient, db_session):
+    """Production's uploads up to release 369 have NO meta (NULL, not ``{}``). `meta ? key`
+    on NULL is NULL, so the reader's "not being read by someone else" test left every one
+    of them out: never fingerprinted, never named, never given its year."""
+    from sqlalchemy import text
+
+    from app.repositories import dedupe
+
+    eid = await _entity(client)
+    did = await _legacy(client, eid, _xlsx(DEBT), "Old upload.xlsx", section="bank", slot="x_old1")
+    tid = (await db_session.execute(text("SELECT tenant_id FROM entities WHERE id = :e"),
+                                    {"e": eid})).scalar()
+    await db_session.execute(text("SELECT set_config('app.current_tenant', :t, true)"), {"t": str(tid)})
+    await db_session.execute(text("UPDATE documents SET meta = NULL WHERE id = :i"), {"i": did})
+    assert await dedupe.pending_count(db_session, tid, uuid.UUID(eid)) == 1
+    assert uuid.UUID(did) in await dedupe.claim(db_session, tid, 500)
+    await db_session.rollback()
+
+
 async def test_0038_puts_back_what_prism_folded_as_the_same_scan_or_an_older_version(
         client: AsyncClient, db_session):
     import subprocess

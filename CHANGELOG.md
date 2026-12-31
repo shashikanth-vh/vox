@@ -61,6 +61,34 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **An upgrade from production's 369: documents stored before PRISM kept details are read too
+  (release 441).** Found by rehearsing the upgrade: a database was built and filled by the
+  369-era Register (six companies, 89 documents in the old six folders, interactions, deals,
+  lending lines), upgraded with this release's migrations, and the new Register started on it.
+  - *The bug.* A document uploaded on 369 has no `meta` at all (NULL). The background reader
+    (fingerprint, name from content, year, duplicates by content) asked "is nobody else
+    reading this one?" with `meta ? 'fp_claim'`, which is NULL on a NULL `meta` — so it never
+    took any of them. In the rehearsal 59 of 71 live documents were left unread for ever;
+    with the fix all 71 are read. Staging did not show it because its documents came from
+    the readers, which always write `meta`.
+  - *Locked files already on record.* 440 marked a locked file only when it was stored. The
+    background reader now marks the ones stored before ("Locked · needs a password"), and
+    `POST /v1/documents/{id}/unlock` looks at the bytes of a file not yet marked, so a
+    person can unlock an old file before the reader has come to it.
+  - *What the rehearsal showed otherwise* (from both possible 369 schema versions, 0031 and
+    0032): all migrations to 0041 apply; every document is still there with the same bytes;
+    Verified stays Verified; the old folders map into the new tree; byte-identical loose
+    copies are folded behind the checklist file (kept, Superseded); "document (1).pdf" is
+    named from its content with "came as" kept; a reader handing in a file an old upload
+    already holds answers "duplicate"; PULSE's schedules, monitor memory and mailbox files
+    written by the old version load in the new one.
+  - *PULSE: the news search's "today" is India's.* The analyst took the date from the
+    server's clock (UTC), so between midnight and 05:30 IST its search window closed a day
+    early and the model was told yesterday's date. It now uses the desk's time zone, like
+    the rest of the monitor. (A test failed for this only late in the UTC day.)
+  - Tests: `test_duplicates.py::test_a_document_stored_before_prism_kept_details_is_read_too`,
+    `test_locked.py::test_a_locked_file_stored_before_this_release_is_marked_and_can_be_unlocked`.
+
 - **Password-locked files are opened with the password the customer gave (release 440).** A
   locked bank statement, ITR or zip was filed as it came: PRISM could not read it, place it by
   what it says, name it or show it, and the preview said "it may be password-protected or

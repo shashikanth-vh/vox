@@ -21,6 +21,7 @@ Tools → Review queue → Duplicates:
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import uuid
 from collections import defaultdict
@@ -166,6 +167,14 @@ async def read_one(session: AsyncSession, tenant_id: uuid.UUID, d: Document, *, 
         meta.pop("fp_try", None)
         d.meta = meta
         return
+    # Release 440: a file that needs a password says so ("Locked · needs a password"),
+    # whenever it was stored — this is where the files on record before 440 are marked.
+    from app.repositories import locked as _locked
+    lock = await asyncio.to_thread(_locked.kind_of, blob, d.original_filename or d.title)
+    if lock:
+        meta["locked"] = lock
+    else:
+        meta.pop("locked", None)
     a = await analyse_file(blob, d.original_filename or d.title,
                            read_pictures=waits_unsorted(d) or waits_whose(d))
     try:
@@ -261,7 +270,11 @@ async def claim(session: AsyncSession, tenant_id: uuid.UUID, n: int = 10) -> lis
     cutoff = (now - timedelta(minutes=CLAIM_MINUTES)).isoformat()
     rows = (await session.execute(select(Document).options(_light()).where(
         Document.tenant_id == tenant_id, *_live(), _pending(),
-        or_(~Document.meta.has_key("fp_claim"), Document.meta["fp_claim"].astext < cutoff))
+        # ``meta IS NULL`` first: a document stored before PRISM kept details on a file
+        # (production's uploads up to release 369) has no meta at all, and `meta ? key` on
+        # NULL is NULL — without this line such a document was never taken, so never read.
+        or_(Document.meta.is_(None), ~Document.meta.has_key("fp_claim"),
+            Document.meta["fp_claim"].astext < cutoff))
         .order_by(Document.created_at).limit(n))).scalars().all()
     ids: list[uuid.UUID] = []
     for d in rows:

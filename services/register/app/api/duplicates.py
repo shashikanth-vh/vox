@@ -164,7 +164,7 @@ async def unlock_document(doc_id: uuid.UUID, body: UnlockBody,
     if doc is None:
         raise NotFoundError(f"document '{doc_id}' not found.")
     await _ensure_subject_scope(ctx, "upload_remove_documents", "Entity", doc.entity_id)
-    if not unlock.is_locked(doc):
+    if not unlock.is_locked(doc) and not await unlock.notice_lock(doc):   # stored before 440: look
         raise ValidationAppError("This file is not locked.")
     try:
         new = await unlock.unlock_document(ctx.session, ctx.tenant_id, ctx.actor, doc, [body.password],

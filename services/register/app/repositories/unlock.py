@@ -33,6 +33,21 @@ def is_locked(doc: Any) -> bool:
     return bool((doc.meta or {}).get("locked")) and doc.status not in DEAD and doc.deleted_at is None
 
 
+async def notice_lock(doc: Document) -> str | None:
+    """A file stored before PRISM marked locked files (anything on record before release
+    440): look at its bytes, and mark it when it is locked. Returns its kind, or None."""
+    meta = doc.meta or {}
+    if meta.get("locked"):
+        return str(meta["locked"])
+    if doc.status in DEAD or doc.deleted_at is not None:
+        return None
+    data = await _bytes_of(doc)
+    kind = await asyncio.to_thread(locked.kind_of, data, doc.original_filename or doc.title) if data else None
+    if kind:
+        doc.meta = {**meta, "locked": kind}
+    return kind
+
+
 async def unlock_document(session: AsyncSession, tenant_id: uuid.UUID, actor: str, doc: Document,
                           passwords: list[str], *, how: str) -> Document | None:
     """Try ``passwords`` on a locked document. Returns the document people now open (the

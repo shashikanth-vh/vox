@@ -181,6 +181,49 @@ async def test_a_person_types_the_password(client: AsyncClient):
     assert r.status_code == 422 and "not locked" in r.text
 
 
+async def test_a_locked_file_stored_before_this_release_is_marked_and_can_be_unlocked(
+        client: AsyncClient, db_session):
+    """Everything on production's record was stored before locked files were marked (and
+    with no meta at all). The background reader marks it; and a person can unlock it even
+    before the reader has come to it."""
+    from sqlalchemy import text
+
+    from app.models import Document
+    from app.repositories import dedupe
+
+    eid = await _entity(client)
+    ids = []
+    for n in range(2):
+        r = await client.post(f"/v1/entities/{eid}/documents/upload", headers=ADMIN,
+                              files={"file": (f"Old statement {n}.pdf",
+                                              _locked_pdf([f"Old statement {n} {uuid.uuid4().hex}"]),
+                                              "application/pdf")},
+                              data={"slot_key": f"x_old{n}", "section": "bank",
+                                    "title": f"Old statement {n}"})
+        assert r.status_code == 201, r.text
+        ids.append(r.json()["id"])
+    tid = (await db_session.execute(text("SELECT tenant_id FROM entities WHERE id = :e"),
+                                    {"e": eid})).scalar()
+    await db_session.execute(text("SELECT set_config('app.current_tenant', :t, true)"), {"t": str(tid)})
+    await db_session.execute(text("UPDATE documents SET meta = NULL WHERE id = ANY(:i)"),
+                             {"i": [uuid.UUID(i) for i in ids]})
+    await db_session.commit()
+    # 1) the reader comes to the first one
+    await db_session.execute(text("SELECT set_config('app.current_tenant', :t, true)"), {"t": str(tid)})
+    d = await db_session.get(Document, uuid.UUID(ids[0]))
+    await dedupe.read_one(db_session, tid, d)
+    await db_session.commit()
+    rows = {x["id"]: x for x in await _docs(client, eid)}
+    assert rows[ids[0]]["meta"]["locked"] == "pdf"
+    assert not (rows[ids[1]]["meta"] or {}).get("locked")
+    # 2) a person unlocks the second one before the reader has seen it
+    r = await client.post(f"/v1/documents/{ids[1]}/unlock", headers=ADMIN, json={"password": "guess"})
+    assert r.status_code == 422 and "does not open" in r.text
+    r = await client.post(f"/v1/documents/{ids[1]}/unlock", headers=ADMIN, json={"password": PW})
+    assert r.status_code == 200, r.text
+    assert r.json()["locked_copy"] == ids[1]
+
+
 async def test_an_unlocked_copy_the_company_already_holds_is_not_filed_twice(client: AsyncClient):
     eid = await _entity(client)
     code = uuid.uuid4().hex[:8]

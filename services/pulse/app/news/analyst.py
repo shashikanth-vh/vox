@@ -49,6 +49,8 @@ from urllib.parse import urlparse
 import httpx
 from evam_backend_core.logging import get_logger
 
+from app.news.schedules import desk_tz
+
 log = get_logger("pulse.analyst")
 
 # One US dollar, in the API's cost unit (``usage.cost_in_usd_ticks``).
@@ -510,7 +512,10 @@ class Analyst:
                  today: Callable[[], datetime] | None = None) -> None:
         self.config = config
         self._client = client
-        self._today = today or datetime.now
+        # The DESK's day (India), not the server's: the containers run on UTC, so between
+        # midnight and 05:30 IST "today" was still yesterday — the search window closed a
+        # day early and the model was told the wrong date (release 441).
+        self._today = today or (lambda: datetime.now(desk_tz()))
         self._failures = 0
         self._paused_until = 0.0
 
