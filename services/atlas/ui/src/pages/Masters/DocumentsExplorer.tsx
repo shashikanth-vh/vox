@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Alert, Box, Breadcrumbs, Button, Chip, Drawer, FormControlLabel, IconButton, InputAdornment, Link,
+  Alert, Box, Breadcrumbs, Button, Drawer, FormControlLabel, IconButton, InputAdornment, Link,
   MenuItem, Paper, Skeleton, Snackbar, Stack, Switch, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography,
   useMediaQuery, useTheme,
 } from '@mui/material';
@@ -32,7 +32,6 @@ import TrackChangesIcon from '@mui/icons-material/TrackChanges';
 import { PreviewPane } from '../../components/documents/FileView';
 import { DownloadSizeDialog } from '../../components/documents/DownloadSize';
 import { BoardView } from './DocumentsBoard';
-import { CompanyGlance } from './DocumentsGlance';
 import { tokens } from '../../theme';
 
 /**
@@ -674,19 +673,18 @@ export default function DocumentsExplorer() {
 
   // Find in this company (release 424): type a few letters of a name, a folder, a checklist
   // row or a month, and the company's files that match are listed — "/" puts the cursor
-  // there, Enter opens the first, Esc clears. And "to review" from the glance band.
+  // there, Enter opens the first, Esc clears.
   const [find, setFind] = useState('');
-  const [waitingOnly, setWaitingOnly] = useState(false);
   const findRef = useRef<HTMLInputElement | null>(null);
   const finding = find.trim().length >= 2;
-  const showFound = !folder && (finding || waitingOnly);
+  const showFound = !folder && finding;
   const found = useMemo(() => {
     if (!showFound) return [] as ExplorerFile[];
     const words = find.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    return (fileList || []).filter((f) => (!waitingOnly || needsReview(f.entry)) && (!finding || words.every((w) =>
-      `${f.entry.name} ${whereOf(f)} ${rowTitle(f) || ''} ${periodText(f.entry.period) || ''} ${f.entry.cameAs || ''}`.toLowerCase().includes(w))))
+    return (fileList || []).filter((f) => words.every((w) =>
+      `${f.entry.name} ${whereOf(f)} ${rowTitle(f) || ''} ${periodText(f.entry.period) || ''} ${f.entry.cameAs || ''}`.toLowerCase().includes(w)))
       .sort(newestFirst);
-  }, [showFound, fileList, find, finding, waitingOnly]);
+  }, [showFound, fileList, find]);
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
       const t = ev.target as HTMLElement | null;
@@ -707,7 +705,7 @@ export default function DocumentsExplorer() {
   const openAt = open ? beside.findIndex((f) => f.id === open.id) : -1;
 
   const pickCompany = (c: ExplorerCompany) => {
-    setCompany(c); setFolder(null); setInFolderQ(''); setQ(''); setNeedsOnly(false); setFind(''); setWaitingOnly(false);
+    setCompany(c); setFolder(null); setInFolderQ(''); setQ(''); setNeedsOnly(false); setFind('');
   };
   const download = async (f: ExplorerFile) => {
     const r = await documentsService.download(f.entry);
@@ -871,7 +869,7 @@ export default function DocumentsExplorer() {
                 <TextField size="small" value={find} onChange={(e) => setFind(e.target.value)} inputRef={findRef}
                   placeholder={`Find in ${company.name} — a name, a folder, a month`}
                   onKeyDown={(e) => {
-                    if (e.key === 'Escape') { setFind(''); setWaitingOnly(false); }
+                    if (e.key === 'Escape') setFind('');
                     if (e.key === 'Enter' && found.length) setOpen(found[0]);
                   }}
                   sx={{ flex: 1, maxWidth: { sm: 520 }, bgcolor: tokens.card }}
@@ -884,36 +882,28 @@ export default function DocumentsExplorer() {
                           : <Box component="kbd" aria-hidden sx={{ display: { xs: 'none', md: 'inline-block' }, fontSize: 11, color: tokens.muted, border: `1px solid ${tokens.line}`, borderRadius: '4px', px: 0.6, fontFamily: 'inherit' }}>/</Box>}
                       </InputAdornment>
                     ) }} />
-                {waitingOnly && (
-                  <Chip size="small" color="warning" variant="outlined" label="Waiting for review" onDelete={() => setWaitingOnly(false)} />
-                )}
               </Stack>
             )}
             {showFound && fileList && (
               <Box>
                 <Typography role="status" sx={{ fontSize: 13, color: tokens.muted, mb: 1 }}>
                   {found.length === 0 ? 'No file matches.' : `${found.length} file${found.length === 1 ? '' : 's'}`}
-                  {found.length > 0 && finding ? ` for “${find.trim()}”` : ''}{found.length > 0 && waitingOnly ? ' waiting for review' : ''}
+                  {found.length > 0 ? ` for “${find.trim()}”` : ''}
                   {found.length > 0 && ' · Enter opens the first, ← → step through them'}
                 </Typography>
                 {found.length === 0 ? (
                   <Paper variant="outlined" sx={{ p: 3, borderRadius: 2, textAlign: 'center' }}>
                     <Typography sx={{ fontSize: 13.5 }}>
-                      {waitingOnly && !finding ? 'Nothing here waits for a review.' : `Nothing in ${company.name}'s files matches “${find.trim()}”.`}
+                      {`Nothing in ${company.name}'s files matches “${find.trim()}”.`}
                     </Typography>
                     <Typography sx={{ fontSize: 12.5, color: tokens.muted, mt: 0.5 }}>
                       Try fewer letters, or search every company's files in the box at the top.
                     </Typography>
-                    <Button size="small" sx={{ mt: 1 }} onClick={() => { setFind(''); setWaitingOnly(false); }}>Back to the folders</Button>
+                    <Button size="small" sx={{ mt: 1 }} onClick={() => setFind('')}>Back to the folders</Button>
                   </Paper>
                 ) : <FileTable files={found} withFolder onOpen={setOpen} onDownload={(f) => void download(f)} />}
               </Box>
             )}
-            {!folder && !showFound && fileList && fileList.length > 0 && (
-              <CompanyGlance files={fileList} products={files.data?.products || []} onOpen={setOpen}
-                onFolder={(k) => { setFolder(k); setInFolderQ(''); }} onReview={() => setWaitingOnly(true)} />
-            )}
-
             {!folder && fileList && fileList.length === 0 && (
               <Alert severity="info" sx={{ fontSize: 12.5, mb: 1.25 }}>
                 Nothing on file for {company.name} yet. Upload in its <b>Data Register</b>, or connect the mailbox

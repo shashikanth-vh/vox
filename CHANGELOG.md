@@ -61,6 +61,16 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **The summary band above the folders is gone (release 434).** Review comment: remove the
+  strip showing "On file / Required papers / Coverage · last 24 months". It is removed from
+  both screens that showed it — Masters › Documents and the Data Register on a deal — which
+  now open straight on the folders. Still shown elsewhere: the count of required papers on
+  file (the Data Register's header), and the amber count of files to review on each folder.
+  No longer shown anywhere: the names of the missing required papers as one line, the
+  month-by-month coverage of bank statements and GST returns, and the e-mail / Drive split.
+  The "to review" shortcut lived on the band, so the filter it switched on went with it.
+  Screens only.
+
 - **The Data Register's button reads Close (release 433).** The dialog only shows what is
   on file; nothing in it waits to be confirmed, so "Done" promised a step that does not
   exist. It now matches the drawer behind it and the other viewing dialogs.

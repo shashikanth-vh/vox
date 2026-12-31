@@ -11,8 +11,8 @@ import FileUploadOutlinedIcon from '@mui/icons-material/FileUploadOutlined';
 import CreateNewFolderOutlinedIcon from '@mui/icons-material/CreateNewFolderOutlined';
 import AddIcon from '@mui/icons-material/Add';
 import MoreVertIcon from '@mui/icons-material/MoreVert';
-import { coverageOf, documentsService, explorerService, needsReview } from '../../services/documentsService';
-import type { DocEntry, ExplorerFile, FolderRecord, RegisterView } from '../../services/documentsService';
+import { coverageOf, documentsService, needsReview } from '../../services/documentsService';
+import type { DocEntry, FolderRecord, RegisterView } from '../../services/documentsService';
 import { LEAVES, PRODUCT_KINDS, REQUIRED_ROWS, TOP, buildTree, countTree, fyList, keyOf } from '../../services/folderTree';
 import type { FolderNode } from '../../services/folderTree';
 import { clientsService } from '../../services/clientsService';
@@ -25,7 +25,6 @@ import { can } from '../../auth/rbac';
 import { tokens } from '../../theme';
 import { FolderEntries } from '../Masters/DocumentsEntries';
 import { BoardView } from '../Masters/DocumentsBoard';
-import { CompanyGlance } from '../Masters/DocumentsGlance';
 import AccountTreeOutlinedIcon from '@mui/icons-material/AccountTreeOutlined';
 import SpaceDashboardOutlinedIcon from '@mui/icons-material/SpaceDashboardOutlined';
 
@@ -163,8 +162,6 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
     try { localStorage.setItem(LAYOUT_KEY, l); } catch { /* private window */ }
     if (l === 'tree' && !sel) setSel(FIRST);
   };
-  // The files as Masters › Documents reads them, for the summary band above the board.
-  const [glance, setGlance] = useState<{ items: ExplorerFile[]; products: RegisterView['products'] } | null>(null);
   const [openKeys, setOpenKeys] = useState<Set<string>>(new Set(OPEN_AT_START));
   const [tab, setTab] = useState<(typeof TABS)[number]>('Files');
   // Where a drag is hovering: a slot key, '*' for the folder itself, or nothing.
@@ -187,10 +184,6 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
   const reload = useCallback(() => {
     documentsService.register(code, entityId).then(setView).catch(() => setView({ docs: {}, places: [], products: [] }));
     documentsService.records(entityId).then(setRecords).catch(() => setRecords({}));
-    if (entityId && documentsService.live) {
-      explorerService.files(entityId).then((r) => setGlance(r.ok ? { items: r.items, products: r.products } : null))
-        .catch(() => setGlance(null));
-    } else setGlance(null);
   }, [code, entityId]);
   const recordsOf = (n?: FolderNode): FolderRecord[] => (n?.leaf && !n.person ? records[n.leaf.code] || [] : []);
   useEffect(() => {
@@ -604,16 +597,7 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
             </Alert>
           )}
 
-          {overview && (
-            <>
-              {glance && glance.items.length > 0 && (
-                <CompanyGlance files={glance.items} products={glance.products} onFolder={go}
-                  onOpen={(f) => go(keyOf(f.path))}
-                  onReview={() => { const first = Object.keys(counts).find((k) => counts[k].review > 0 && !!nodes[k]?.section); if (first) go(first); }} />
-              )}
-              <BoardView tree={tree} counts={counts} onFolder={go} />
-            </>
-          )}
+          {overview && <BoardView tree={tree} counts={counts} onFolder={go} />}
 
           {folder && (
             <>
