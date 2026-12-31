@@ -1504,51 +1504,80 @@ trap 'say "${c_red}✗ aborted at line $LINENO${c_off} — log: $LOG"' ERR
 # machine idle, and its retry froze the same way (staging, 30 Dec 2026).
 #
 # So nothing this script runs writes to the terminal any more. Every line goes to the
-# file, which cannot block, and a separate viewer (`tail`) shows the file on the terminal.
-# If the terminal freezes or goes away only the viewer waits or dies; the deploy carries
-# on. To see how far a run you cannot see has got:
+# file, which cannot block, and a separate viewer shows the file on the terminal. If the
+# terminal freezes or goes away only the viewer waits or dies; the deploy carries on. To
+# see how far a run you cannot see has got:
 #     tail -f backups/deploy-<stamp>.console.log
+#
+# The viewer is a few lines of shell, not `tail -f --pid`. Release 428 used that, and only
+# where `tail --version` said GNU; on staging (an Ubuntu whose coreutils are not GNU's) the
+# test failed, the script quietly went back to `tee`, and the 431 upgrade stalled the
+# moment its SSH session dropped (31 Dec 2026). It asks nothing of `tail` beyond `-c +N`,
+# and when both ends are a terminal there is no way back to `tee`.
 trap '' HUP PIPE
 VIEWER=""
+_size() { local n; n="$(wc -c <"$1" 2>/dev/null || echo 0)"; echo "${n//[!0-9]/}"; }
+
+# Show what is added to the file, from byte $1 on, until this script is gone. How far it
+# has got is kept beside the file, so the end of the run can tell "still showing" from
+# "stuck on a frozen terminal".
+viewer() {
+  set +eE +o pipefail; trap - ERR EXIT
+  local pos="$1" size n
+  printf '%s' "$pos" >"$CONSOLE.pos" 2>/dev/null
+  while :; do
+    size="$(_size "$CONSOLE")"
+    if (( ${size:-0} > pos )); then
+      # A piece at a time, so "how far" moves on a slow terminal as well as a fast one.
+      n=$(( size - pos )); (( n <= 16384 )) || n=16384
+      tail -c "+$((pos + 1))" "$CONSOLE" 2>/dev/null | head -c "$n" 2>/dev/null
+      pos=$(( pos + n ))
+      printf '%s' "$pos" >"$CONSOLE.pos" 2>/dev/null
+    elif ! kill -0 "$2" 2>/dev/null; then
+      break
+    else
+      sleep 0.3
+    fi
+  done
+}
+
 # At the end: let the viewer show what it has not shown yet (the summary is the part people
 # read), then stop it. It is waited for only while it is getting somewhere: three seconds
 # without progress means the terminal is frozen, and that must not hold the script. Every
 # line is in the file either way.
 viewer_done() {
   [[ -n "$VIEWER" ]] || return 0
-  local i f fd="" size pos last="" idle=0 want
-  want="$(readlink -f "$CONSOLE" 2>/dev/null || true)"
-  for f in "/proc/$VIEWER/fd"/*; do
-    [[ -n "$want" && "$(readlink -f "$f" 2>/dev/null || true)" == "$want" ]] && { fd="${f##*/}"; break; }
-  done
+  local i size pos last="" idle=0
   for i in $(seq 1 300); do
     sleep 0.2 || true
-    [[ -n "$fd" ]] || break
-    size="$(stat -c %s "$CONSOLE" 2>/dev/null || echo 0)"
-    pos="$(awk '/^pos:/{print $2}' "/proc/$VIEWER/fdinfo/$fd" 2>/dev/null || true)"
-    [[ -n "$pos" && "$pos" -lt "$size" ]] || break
+    size="$(_size "$CONSOLE")"
+    pos="$(cat "$CONSOLE.pos" 2>/dev/null || echo 0)"
+    (( ${pos:-0} < ${size:-0} )) || break
     if [[ "$pos" == "$last" ]]; then idle=$((idle + 1)); else idle=0; last="$pos"; fi
     (( idle < 15 )) || break
   done
-  sleep 0.3 || true
-  kill "$VIEWER" 2>/dev/null || true
+  pkill -KILL -P "$VIEWER" 2>/dev/null || true
+  kill -KILL "$VIEWER" 2>/dev/null || true
+  rm -f "$CONSOLE.pos" 2>/dev/null || true
 }
 if [[ -t 1 || -t 2 ]] && mkdir -p "$BACKUPS" 2>/dev/null && : >>"${LOG%.log}.console.log" 2>/dev/null; then
   CONSOLE="${LOG%.log}.console.log"
-  if [[ -t 1 && -t 2 ]] && tail --version 2>/dev/null | grep -q GNU; then
-    # 9>&-: the viewer must not hold the deploy lock. --pid: it ends with this script
-    # even if this script is killed outright.
-    # From where the file ends NOW, by byte, worked out here and not in the background
-    # command: "the last 0 lines" is taken when tail opens the file, which can be after
-    # this script's first line is already in it.
-    VIEW_FROM=$(( $(stat -c %s "$CONSOLE" 2>/dev/null || echo 0) + 1 ))
-    tail -c "+$VIEW_FROM" -s 0.2 -f --pid=$$ "$CONSOLE" 2>/dev/null 9>&- &
+  if [[ -t 1 && -t 2 ]]; then
+    # The viewer starts while standard output is still the terminal, from where the file
+    # ends NOW — worked out here, not on the viewer's line: what is written on the line of
+    # a background command is worked out after it has started, by which time this script's
+    # first lines are in the file and would be skipped. 9>&-: it must not hold the deploy
+    # lock. Its own complaints (a helper stopped at the end) are nobody's business.
+    VIEW_FROM="$(_size "$CONSOLE")"
+    viewer "$VIEW_FROM" "$$" 9>&- 2>/dev/null &
     VIEWER=$!
+    disown "$VIEWER" 2>/dev/null || true     # stopped at the end without a line about it
     exec >>"$CONSOLE" 2>&1
     trap viewer_done EXIT
   else
     # One of the two is a pipe or a file (… | less, > out.txt): keep both where the
-    # caller sent them, with a copy beside the log.
+    # caller sent them, with a copy beside the log. Nothing here can freeze on a terminal
+    # the caller did not send it to.
     exec > >(trap - ERR; tee -a "$CONSOLE" || true) 2> >(trap - ERR; tee -a "$CONSOLE" >&2 || true)
   fi
 fi

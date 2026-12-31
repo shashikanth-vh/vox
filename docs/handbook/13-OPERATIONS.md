@@ -116,8 +116,8 @@ ps -eo pid,etime,args | grep -E "prism-deploy.sh|compose .* build|buildx" | grep
 - **"another deploy is running"**: a process of the first run still holds the lock. Do not
   delete the lock file; find the process with the `ps` line above.
 
-From release 428 the terminal the upgrade was started from can freeze or go away without
-stopping it. The script copied to the server is replaced by hand, from the zip:
+From release 432 the terminal the upgrade was started from can freeze or go away without
+stopping it (428 meant to, and did not on a server whose `tail` is not GNU's). The script copied to the server is replaced by hand, from the zip:
 `unzip -o -j <release>.zip prism/deploy/prism-deploy.sh -d <root>/`.
 
 ### Data plane

@@ -61,6 +61,27 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **Deploy: the fix of 428 did not take effect on staging; now it does (release 432).** The
+  431 upgrade on staging stopped writing its log at 07:59:47, the second its SSH session
+  was reset, with the new script installed. 428 showed the log through `tail -f --pid` and
+  switched that on only where `tail --version` said GNU; staging's Ubuntu ships another
+  coreutils, the test failed, and the script went back to `tee` without a word — the very
+  path that stalls. Reproduced here with that other coreutils installed: 428's script hangs
+  on a terminal that is not read, exactly as on staging.
+  - The viewer is now a few lines of shell that ask nothing of `tail` beyond `-c +N`, and
+    when both ends are a terminal there is no way back to `tee`. If the viewer cannot show
+    anything, the run still goes to the file and carries on.
+  - It shows the file a piece at a time and records how far it has got, so the end of a run
+    waits for a slow terminal and gives up only on one that has stopped (three seconds
+    without progress).
+  - Checked with GNU coreutils and with the other family, each against a terminal read
+    normally, read slowly, never read and closed mid-run, with Ctrl-C and a hard kill, and
+    with the real script's own output: every run finishes, and what the terminal shows is
+    exactly what the log holds. Not run on staging.
+  **Replace the script on the server from this zip** (`unzip -o -j prism_fixes432.zip
+  prism/deploy/prism-deploy.sh -d ~/prism_staging/`), when no upgrade is running;
+  `grep -c "_size()" ~/prism_staging/prism-deploy.sh` then prints 1.
+
 - **The Data Register on a deal opens like Masters › Documents (release 431).** The Files tab
   was a folder tree down the side and one folder's list beside it; Documents showed the
   same folders as a summary band over three columns. They are now one picture.
