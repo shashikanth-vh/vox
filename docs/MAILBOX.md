@@ -929,6 +929,7 @@ Routes: `GET /v1/documents/duplicates/overview`, `GET /v1/documents/duplicates/c
 | `PULSE_MAIL_ENGINE` | sarvam:sarvam-105b-conversations | the model that reads a conversation (`auto` = Sarvam if its key is set, else stub; never Claude) |
 | `PULSE_SARVAM_MAX_TOKENS` | 4096 | Sarvam's answer budget; doubled (to 16k) when it reasons past it |
 | `PULSE_MAIL_ENGINE_CONCURRENCY` | 3 | Sarvam calls at once |
+| `PULSE_READER_FILES_AT_ONCE` | 4 | Files downloaded and handed in at the same moment, per reader (mail, Drive), over everyone's passes together (release 442) |
 | `PULSE_MAIL_INTERVAL_S` | 3600 | each mailbox is read this often |
 | `PULSE_MAIL_MAX_THREADS_PER_RUN` | 150 | per mailbox per pass; the rest wait an hour |
 | `PULSE_MAIL_BACKFILL_PAGES_PER_RUN` | 3 | history pages (100 conversations each) per pass |
@@ -967,6 +968,25 @@ what was filed, the queue) with the tokens encrypted; `mail.key` beside it is th
 key when `PULSE_MAIL_TOKEN_KEY` is blank. Neither is in any backup set by default:
 a lost volume means people connect again, and what was filed is in the Register.
 
+
+## A growing desk (release 442)
+
+Every colleague connects their own mailbox and the shared Drive; the readers are built and
+tested for a desk larger than today's (thirty-two at once, `tests/test_large_team.py`).
+
+- **Once, whoever holds it.** A conversation is one entry however many mailboxes hold it; a
+  file is one document however many Drives show it or mails carry it.
+- **Reviews.** A conversation PRISM could not place waits ONCE, in the Review queue of every
+  connected colleague who holds it. Any of them may place it or drop it; it is read again
+  from the mailbox of whoever places it, and can still be placed after the colleague whose
+  pass queued it has disconnected. A Drive folder nobody could name works the same way.
+- **One person's trouble stays theirs.** A withdrawn permission or a Gmail error shows on
+  that person's card; everyone else is read as usual.
+- **A few files at a time.** At most `PULSE_READER_FILES_AT_ONCE` files are in hand at once
+  per reader, so memory does not grow with the number of people.
+- **The hourly round** reads one person after another. If a round of everyone takes longer
+  than the interval, nobody is skipped: the next round starts when this one ends, and each
+  pass picks up what the last one left (150 conversations, 300 Drive files per pass).
 
 ## Password-locked files (release 440)
 

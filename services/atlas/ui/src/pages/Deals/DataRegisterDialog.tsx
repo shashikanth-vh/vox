@@ -11,6 +11,7 @@ import FileUploadOutlinedIcon from '@mui/icons-material/FileUploadOutlined';
 import CreateNewFolderOutlinedIcon from '@mui/icons-material/CreateNewFolderOutlined';
 import AddIcon from '@mui/icons-material/Add';
 import MoreVertIcon from '@mui/icons-material/MoreVert';
+import CloseIcon from '@mui/icons-material/Close';
 import { countedRecords, coverageOf, documentsService, needsReview } from '../../services/documentsService';
 import type { DocEntry, FolderRecord, RegisterView } from '../../services/documentsService';
 import { LEAVES, PRODUCT_KINDS, REQUIRED_ROWS, TOP, buildTree, countTree, fyList, keyOf } from '../../services/folderTree';
@@ -124,7 +125,8 @@ type Pick =
 type MoveTo = { e: DocEntry; name: string; folder: string; row: string; fy: string; person: string; productId: string };
 
 const TABS = ['Files', 'Conversations', 'Tasks', 'Decisions', 'Lenders'] as const;
-const GRID = 'minmax(0,1fr) 176px 36px';
+// (on a phone the review column narrows, so a file's name keeps room to be read)
+const GRID = { xs: 'minmax(0,1fr) 96px 36px', sm: 'minmax(0,1fr) 176px 36px' };
 const FIRST = keyOf(LEAVES.kyc_borrower.where);
 // How the Files tab is laid out (release 431): the overview Masters › Documents opens on —
 // the three columns of folders under the company's summary — or the folder tree down the
@@ -168,6 +170,9 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
   const [tab, setTab] = useState<(typeof TABS)[number]>('Files');
   // Where a drag is hovering: a slot key, '*' for the folder itself, or nothing.
   const [dropAt, setDropAt] = useState('');
+  // Release 442: checklist rows with no file yet are tucked under one line ("2 expected
+  // documents are not on file yet — Show"), so a folder reads as the files it holds.
+  const [showEmpty, setShowEmpty] = useState(false);
   // Folders and people named here but not yet holding a file. The register has no empty
   // folders — one exists once something is filed under it — so these live in the session
   // until the first upload makes them real.
@@ -216,6 +221,9 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
       .filter(([k]) => k === dk || k.startsWith(dk + SEP))
       .map(([key, e]) => ({ key, e }))
       .sort((a, b) => keyNo(a.key) - keyNo(b.key));
+
+  /** The checklist rows of a folder that hold no file yet. */
+  const emptyRows = (f: FolderNode): Row[] => fixedRows(f).filter((dd) => !filesOf(f.key, dd.k).length);
 
   const rowsOf = (f: FolderNode): Row[] => {
     const store = docs[f.key] || {};
@@ -530,7 +538,7 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
       <DialogTitle sx={{ fontSize: 16, display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}>
         <Box sx={{ flex: 1, minWidth: 0 }}>Data Register — {c.name}</Box>
         {totReq > 0 && (
-          <Box sx={{ width: 220 }}>
+          <Box sx={{ width: { xs: '100%', sm: 220 }, order: { xs: 3, sm: 0 } }}>
             <Typography sx={{ fontSize: 11.5, color: tokens.muted, mb: 0.4 }}>
               <b>{gotReq} of {totReq}</b> required on file · {pct}%
             </Typography>
@@ -538,6 +546,12 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
               sx={{ height: 5, borderRadius: 99, bgcolor: tokens.paper, '& .MuiLinearProgress-bar': { bgcolor: tokens.tealHi } }} />
           </Box>
         )}
+        <Tooltip title="Close">
+          <IconButton aria-label="Close the Data Register" onClick={onClose} edge="end"
+            sx={{ width: 40, height: 40, color: tokens.muted }}>
+            <CloseIcon />
+          </IconButton>
+        </Tooltip>
       </DialogTitle>
       <Tabs value={tab} onChange={(_, v) => setTab(v)} variant="scrollable" scrollButtons="auto"
         sx={{ px: 2, borderTop: `1px solid ${tokens.line}`,
@@ -718,7 +732,7 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
               <>
               {!ro && (
                 <Typography sx={{ fontSize: 12, color: tokens.muted, mb: 1.2 }}>
-                  Select several files at once, or drag them here. Dropped on a checklist row they file under that row.
+                  Select several files at once, or drag them here.{showEmpty ? ' Dropped on a checklist row they file under that row.' : ''}
                 </Typography>
               )}
               <Box sx={{ display: 'grid', gridTemplateColumns: GRID, alignItems: 'center', columnGap: 1.5,
@@ -726,7 +740,7 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
                 <Box sx={headCell}>Name</Box><Box sx={headCell}>Review</Box><Box />
               </Box>
 
-              {rowsOf(folder).length === 0 && (
+              {rowsOf(folder).length - emptyRows(folder).length === 0 && !(showEmpty && emptyRows(folder).length) && (
                 <Typography sx={{ fontSize: 13, color: tokens.muted, textAlign: 'center', py: 5 }}>
                   {folder.leaf?.code === 'cipher_chitti' && !recordsOf(folder).length
                     ? 'Nothing from Chitti is saved here yet. ' : 'No files in this folder yet.'}{!ro && ' Use Upload, or drop files here.'}
@@ -748,6 +762,7 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
                 // required paper is asked for once: filed in another year's or person's
                 // folder, it is not missing here.
                 if (!files.length) {
+                  if (!showEmpty) return null;
                   const elsewhere = !!dd.req && rowDone.has(dd.k);
                   return (
                     <Box key={dd.k} sx={lineSx(dd.k)} {...dropProps}>
@@ -831,6 +846,24 @@ export default function DataRegisterDialog({ code, entityId: entityIdProp, open,
                   </Box>
                 );
               })}
+              {(() => {
+                const empty = emptyRows(folder);
+                if (!empty.length) return null;
+                const need = empty.filter((dd) => dd.req && !rowDone.has(dd.k)).length;
+                return (
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', px: 1.5, py: 1.1,
+                    borderBottom: showEmpty ? 'none' : `1px solid ${tokens.line}` }}>
+                    <Typography sx={{ fontSize: 12.5, color: tokens.muted }}>
+                      {empty.length} expected document{empty.length === 1 ? ' is' : 's are'} not on file here yet
+                      {need ? <span style={{ color: tokens.warn, fontWeight: 600 }}> · {need} required</span> : null}
+                    </Typography>
+                    <Button size="small" variant="text" aria-expanded={showEmpty} onClick={() => setShowEmpty((v) => !v)}
+                      sx={{ fontSize: 12.5, minHeight: 32 }}>
+                      {showEmpty ? 'Hide them' : ro ? 'Show them' : 'Show them to upload'}
+                    </Button>
+                  </Box>
+                );
+              })()}
               </>
               )}
             </>

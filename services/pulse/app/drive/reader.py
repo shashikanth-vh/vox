@@ -56,6 +56,10 @@ class DriveConfig:
     interval_s: int = 3600
     max_files_per_run: int = 300
     max_depth: int = 5
+    # How many files are downloaded and handed in at the same moment, over EVERY person's
+    # Drive together (release 442). Thirty passes start side by side on the day the desk
+    # connects, and a file may be 50 MB: without a cap they would all be in memory at once.
+    files_at_once: int = 4
     min_confidence: float = 0.75
 
 
@@ -246,6 +250,7 @@ class DriveReader:
         # the same shared folder sits in every colleague's Drive and their passes run
         # side by side: a file is fetched by one of them, the rest find it filed
         self._turns = Turns()
+        self._files = asyncio.Semaphore(max(1, config.files_at_once))
 
     # ------------------------------------------------------------------ memory
     def _sec(self, tenant: str, name: str) -> dict[str, Any]:
@@ -773,6 +778,7 @@ class DriveReader:
             return
         budget[0] -= 1
         stats["files"] += 1
+        await self._files.acquire()          # a few files at a time, over the whole desk
         try:
             content, fname, fmime = await self.drive.content(access, item)
             if not content:
@@ -819,6 +825,8 @@ class DriveReader:
             log.warning("pulse_drive_file_failed", extra={"tenant": tenant, "drive": owner,
                                                           "file": name[:120],
                                                           "error": f"{type(exc).__name__}: {exc}"[:300]})
+        finally:
+            self._files.release()
 
     # ------------------------------------------------------------------ the queue
     def queue(self, tenant: str, *, owner: str | None = None) -> list[dict[str, Any]]:

@@ -1942,7 +1942,7 @@ def create_app() -> FastAPI:
         if entry is None:
             return ORJSONResponse(status_code=404, content={
                 "ok": False, "message": "Not in the queue any more."})
-        if entry.get("mailbox") != email and not _oversees(roles):
+        if email not in mailr.holders_of(entry) and not _oversees(roles):
             return ORJSONResponse(status_code=403, content={
                 "ok": False, "message": "Not your mailbox's conversation."})
         try:
@@ -1969,7 +1969,7 @@ def create_app() -> FastAPI:
         if entry is None:
             return ORJSONResponse(status_code=404, content={
                 "ok": False, "message": "No such conversation is waiting."})
-        if entry.get("mailbox") != email and not _oversees(roles):
+        if email not in mailr.holders_of(entry) and not _oversees(roles):
             return ORJSONResponse(status_code=403, content={
                 "ok": False, "message": "Not your mailbox's conversation."})
         return {"ok": True, "ignored": reader.ignore(tenant, key)}

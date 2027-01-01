@@ -151,6 +151,9 @@ class Settings(BaseSettings):
     mail_min_confidence: float = 0.6
     mail_queue_days: int = 60
     mail_engine_concurrency: int = 4
+    # Files downloaded and handed to the Register at the same moment, per reader (mail,
+    # Drive), over everyone's passes together. PULSE_READER_FILES_AT_ONCE.
+    reader_files_at_once: int = 4
     mail_tenants: str = ""               # blank = the register tenant
     # Attachments of filed conversations go to the Register's ingest door (one copy
     # per company). Mailboxes connected before this existed are re-read once, this
@@ -423,6 +426,7 @@ class Settings(BaseSettings):
             backfill_pages_per_run=self.mail_backfill_pages_per_run,
             min_confidence=self.mail_min_confidence, queue_days=self.mail_queue_days,
             engine_concurrency=self.mail_engine_concurrency, attachments=self.mail_attachments,
+            files_at_once=self.reader_files_at_once,
             attachment_backfill_threads=self.mail_attachment_backfill_threads,
             links=self.mail_links, exclude_subjects=self.mail_exclude_subjects,
             internal_meetings=self.mail_internal_meetings,
@@ -436,6 +440,7 @@ class Settings(BaseSettings):
 
         return DriveConfig(interval_s=self.drive_interval_s,
                            max_files_per_run=self.drive_max_files_per_run,
+                           files_at_once=self.reader_files_at_once,
                            max_depth=self.drive_max_depth,
                            min_confidence=self.drive_min_confidence)
 

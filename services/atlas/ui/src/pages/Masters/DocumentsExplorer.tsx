@@ -277,6 +277,17 @@ function PreviewDrawer({ file, onClose, onDownload, onOpenRegister, onChanged, o
                 <Box><Status f={file} /></Box>
                 {e.locked && file.id && <LockedFile docId={file.id} kind={e.locked} onUnlocked={() => { onChanged(); onClose(); }} />}
                 {e.unlockedHow && <CameLocked how={e.unlockedHow} />}
+                {e.keptAsZip && !e.locked && (
+                  <Box sx={{ p: 1, borderRadius: 1.5, bgcolor: '#FBF4E3', border: '1px solid #E8D9A8' }}>
+                    <Typography sx={{ fontSize: 12.5 }}>
+                      {e.size && e.size <= 22
+                        ? <><b>This zip is empty</b> — there are no files inside it, so there was nothing to file. Remove
+                          it from the company's Data Register.</>
+                        : <><b>PRISM kept this zip as it came</b> ({zipWhy(e.keptAsZip)}). Open it yourself and upload
+                          what is inside, or remove it from the company's Data Register.</>}
+                    </Typography>
+                  </Box>
+                )}
                 {e.cameAs && (
                   <Box sx={{ p: 1, borderRadius: 1.5, bgcolor: '#F0F8F6', border: `1px solid ${tokens.line}` }}>
                     <Typography sx={{ fontSize: 12.5 }}>
@@ -594,6 +605,14 @@ function GalleryView({ files, withCompany, onOpen, onDownload }: {
       </Box>
     </Paper>
   );
+}
+
+/** Why a zip was not opened, in plain words. (A zip of 22 bytes is an archive with nothing
+ *  in it, and says so instead.) */
+function zipWhy(said: string): string {
+  if (/nothing inside/i.test(said)) return 'nothing inside it could be filed';
+  if (/password/i.test(said)) return 'it is locked with a password';
+  return said;
 }
 
 export default function DocumentsExplorer() {

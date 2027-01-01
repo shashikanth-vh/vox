@@ -91,6 +91,7 @@ class MailConfig:
     min_confidence: float = 0.6
     queue_days: int = 60
     engine_concurrency: int = 4
+    files_at_once: int = 4               # attachments downloaded and handed in together, desk-wide
     attachments: bool = True             # file the attachments of filed conversations
     links: bool = True                   # fetch Drive links in filed conversations
     exclude_subjects: str = ""           # an extra regex: subjects never read
@@ -103,6 +104,17 @@ class MailConfig:
     # Who may send the news sweep (a domain covers its subdomains). The internal domains
     # count too, so a sweep forwarded by one of the desk is read.
     news_senders: frozenset[str] = frozenset({"x.ai", "grok.com"})
+
+
+def holders_of(entry: dict[str, Any]) -> dict[str, str]:
+    """Every connected colleague whose mailbox holds a waiting conversation, with its id in
+    THEIR mailbox (release 442). A customer's mail usually reaches several people: any of
+    them may place it, and it can still be placed after the one whose pass queued it has
+    left. Entries queued before 442 name the one mailbox."""
+    held = {str(k).lower(): str(v) for k, v in (entry.get("holders") or {}).items() if v}
+    if entry.get("mailbox") and entry.get("thread_id"):
+        held.setdefault(str(entry["mailbox"]).lower(), str(entry["thread_id"]))
+    return held
 
 
 class MailError(RuntimeError):
@@ -163,6 +175,7 @@ class MailReader:
         # every colleague's mailbox holds its own copy of a conversation, and their
         # passes run side by side: one copy is read at a time, the rest find it filed
         self._turns = Turns()
+        self._files = asyncio.Semaphore(max(1, config.files_at_once))
 
     # ------------------------------------------------------------------ connect
     async def connect(self, tenant: str, email: str, code: str, *, since_months: int = 12,
@@ -559,9 +572,12 @@ class MailReader:
         (it grew, a company was added, the rules changed)."""
         old = self.store.queue(tenant).get(key)
         if old is None:
+            entry["holders"] = holders_of(entry)
             self.store.enqueue(tenant, key, entry)
             stats["queued"] += 1
             return
+        # another colleague's copy of a conversation already waiting: they hold it too
+        old["holders"] = {**holders_of(old), **holders_of(entry)}
         for f in QUEUE_REFRESHED:
             old[f] = entry.get(f)
         if not old.get("rescued_by"):
@@ -896,6 +912,7 @@ class MailReader:
                     # a password to try — it may have come in a later mail)
                     docs["seen"] = docs.get("seen", 0) + 1
                     continue
+                await self._files.acquire()      # a few files at a time, over the whole desk
                 try:
                     content = (decode_b64url(a.data) if a.data
                                else await self.google.attachment(access, m.id, a.attachment_id))
@@ -948,6 +965,8 @@ class MailReader:
                         "date": _iso(m.date)},
                         f"{a.filename} could not be filed after {RETRY_PASSES} tries "
                         f"({type(exc).__name__}) — ask for it again or upload it")
+                finally:
+                    self._files.release()
         failures += await self._links_of(tenant, mailbox, t, firm, docs)
         known = self.store.conversation(tenant, key)
         if known is not None:
@@ -1244,9 +1263,10 @@ class MailReader:
     # ------------------------------------------------------------------ the queue
     def queue(self, tenant: str, *, mailbox: str | None = None) -> list[dict[str, Any]]:
         items = [dict(e) for e in self.store.queue(tenant).values()
-                 if mailbox is None or e.get("mailbox") == mailbox.lower()]
+                 if mailbox is None or mailbox.lower() in holders_of(e)]
         for e in items:
             e.pop("text", None)
+            e["holders"] = sorted(holders_of(e))     # who holds it; not their thread ids
         items.sort(key=lambda e: e.get("last_at") or "", reverse=True)
         return items
 
@@ -1261,16 +1281,33 @@ class MailReader:
         firm = next((f for f in firms if f.id == entity_id), None)
         if firm is None:
             raise MailError("no such company")
-        rec = self.store.mailbox(tenant, entry["mailbox"])
-        if rec is None:
-            raise MailError("the mailbox this came from is no longer connected")
-        try:
-            access = await self._access(rec)
-        except TokenDeadError as exc:
-            raise MailError(f"the mailbox can no longer be opened ({exc})") from None
-        t = parse_thread(await self.google.thread(access, entry["thread_id"]))
+        # Read again from the mailbox of whoever is placing it, else the one whose pass
+        # queued it, else any colleague's that still holds it and can be opened.
+        held = holders_of(entry)
+        order = [m for m in (by.lower(), str(entry.get("mailbox") or "").lower()) if m in held]
+        order += [m for m in held if m not in order]
+        t, source, access, why = None, "", "", "the mailbox this came from is no longer connected"
+        for m in order:
+            rec = self.store.mailbox(tenant, m)
+            if rec is None or rec.get("status") == "reconnect":
+                continue
+            try:
+                access = await self._access(rec)
+                t = parse_thread(await self.google.thread(access, held[m]))
+            except TokenDeadError as exc:
+                why = f"the mailbox can no longer be opened ({exc})"
+                continue
+            except GoogleError as exc:
+                if m == order[-1]:
+                    raise
+                why = f"the conversation could not be read again from Gmail ({exc})"
+                continue
+            if t is not None:
+                source = m
+                break
+            why = "the conversation could not be read again from Gmail"
         if t is None:
-            raise MailError("the conversation could not be read again from Gmail")
+            raise MailError(why)
         t.key_override = key          # filed under the identity it waited under
         if add_domain and self._add_domain is not None:
             outsiders = (meeting_outsiders(t, self.config.internal_domains) if t.is_meeting_notes
@@ -1284,10 +1321,10 @@ class MailReader:
                     await self._add_domain(tenant, firm.id, d)
                     firm.domains.append(d)
                     break
-        row = await self.file_conversation(tenant, entry["mailbox"], t,
+        row = await self.file_conversation(tenant, source, t,
                                            Match(firm, 1.0, f"attached by {by}"), None)
         with contextlib.suppress(MailError):   # a file that fails is retried with the thread
-            await self._attachments_of(tenant, entry["mailbox"], access, t, t.key, firm,
+            await self._attachments_of(tenant, source, access, t, t.key, firm,
                                        {"documents": {}})
         self.store.save()
         return row

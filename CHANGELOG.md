@@ -61,6 +61,48 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **A desk of thirty-two, all connected; and a tidier Data Register (release 442).** Evam has
+  about twenty people and is growing, and every one of them connects a mailbox and the shared
+  Drive. New tests (`services/pulse/tests/test_large_team.py`) run thirty-two mailboxes and
+  thirty-two Drives together, and through the hourly round:
+  - *Nothing twice.* Ten customer conversations held by 1 to 32 mailboxes each, four with a
+    paper attached, and three from companies PRISM does not know: each conversation is one
+    entry, each paper one document handed in once, each unknown conversation waits once;
+    a second round in another order files and queues nothing. Twelve customer folders of six
+    files shown by thirty-two Drives: 72 documents, 72 downloads, the unknown folder waits
+    once. No reader code had to change for this; the tests now hold it there.
+  - *One person's trouble stays theirs.* With one mailbox's permission withdrawn and another's
+    Gmail answering with an error, the hourly round reads the other thirty and each of the two
+    says what is wrong on its own card.
+  - *A few files at a time (new).* On the day the desk connects, thirty passes start side by
+    side and a file may be 50 MB. Each reader (mail, Drive) now downloads and hands in at
+    most `PULSE_READER_FILES_AT_ONCE` files (default 4) at the same moment, over everyone's
+    passes together, so PULSE's memory no longer grows with the number of people.
+  - *Reviews: a waiting conversation belongs to everyone who holds it (new).* A conversation
+    PRISM could not place was listed only for the colleague whose pass reached it first, and
+    could only be placed while THAT mailbox was connected. It now records every connected
+    mailbox that holds it (`holders`): each of them sees it in their Review queue and may
+    place or drop it, it is read again from the mailbox of whoever places it (else any holder's
+    that can still be opened), and it can be placed after the first colleague has left. It
+    still waits once and is filed once. Entries queued before this release keep working and
+    gain their other holders on the next pass. Someone who never received it still cannot act
+    on it (403); Admin and Management see everything, as before.
+  - *Data Register dialog.* An **X** at the top right closes it, as well as Close at the bottom
+    right (and Esc). Checklist rows with nothing on file ("Loan outstanding / SOA — Required",
+    "Repayment track record") no longer fill a folder: one line says "2 expected documents are
+    not on file here yet · 1 required" with **Show them to upload**, which brings the rows and
+    their Upload buttons back. Rows holding files, the "N of 17 required on file" count and
+    everything it feeds are unchanged; nothing was removed. On a phone the title no longer
+    runs into the progress bar and a file's name keeps room beside its review pill.
+  - *Masters → Documents says why a zip is still a zip.* The open file's panel shows "This zip
+    is empty — there are no files inside it…" for an empty archive, or "PRISM kept this zip as
+    it came (it is locked with a password)…" — the reason the deal's Data Register already
+    showed on its review pill.
+  - *Checked.* PULSE full suite; ruff and mypy; UI type-check and build; the dialog and the
+    zip note opened in a browser at 1600 and 390 px with invented data (X, Close and Esc each
+    close it; Show/Hide by keyboard; no sideways scroll; no page errors). No Register code,
+    no migration, no new required setting.
+
 - **An upgrade from production's 369: documents stored before PRISM kept details are read too
   (release 441).** Found by rehearsing the upgrade: a database was built and filled by the
   369-era Register (six companies, 89 documents in the old six folders, interactions, deals,
