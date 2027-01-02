@@ -61,6 +61,18 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **A brief whose answer is followed by more text is read, not refused (release 444).** Seen in
+  production after the 443 upgrade (2 Jan 2027), on a company with 50 interactions: "Sarvam
+  could not write the brief: the model's JSON did not parse: Extra data: line 2 column 1
+  (char 7725)". This is not the cut-off answer 443 fixed: the model had finished its answer —
+  a whole JSON object — and then written more after it (the object again, or a remark with a
+  brace in it). PULSE read from the first `{` to the LAST `}` and so tried to parse both
+  together. It now reads the fullest complete object in the reply and leaves the rest; a small
+  object before the answer does not stand in for it. Applies to every model answer PULSE reads
+  (briefs, conversation notes, document placing). An answer with no complete object in it is
+  still an error, with the same message as before. "Try again" on that company writes the
+  brief after the upgrade. PULSE only; no database change, no new setting.
+
 - **A long company's brief is no longer lost to a cut-off answer (release 443).** Seen in
   production on the day of the 442 upgrade (2 Jan 2027): Masters → Documents → VOCX showed
   "Sarvam could not write the brief: the model's JSON did not parse: Unterminated string

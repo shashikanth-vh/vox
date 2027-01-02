@@ -325,6 +325,42 @@ async def test_an_answer_still_cut_off_at_the_most_room_says_so_in_plain_words()
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("after", [
+    "\n{WHOLE}",                                        # the same answer, written twice
+    "\n\nNote: the parties list {6 lenders} is complete.",  # a remark with braces in it
+    "\n{\"brief\": \"Sample Alloys sought",              # a second copy, cut off
+])
+async def test_an_answer_followed_by_more_is_read_and_the_rest_is_left(after):
+    """As Sarvam answered for a 50-interaction brief in production (2 Jan 2027): "Extra
+    data: line 2 column 1". The answer itself was whole."""
+    whole = json.dumps({"brief": "Sample Alloys sought Rs 30 crore from six lenders.",
+                        "parties": [{"party": "Sample Bank", "status": "Sanctioned."}],
+                        "open": [{"who": "Evam Finance", "what": "Send the signed KFS."}]})
+    calls: list[int] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {
+            "content": whole + after.replace("{WHOLE}", whole)}}]})
+
+    ans = await _sarvam(handler).ask_json("Write the brief.", "the log", key="brief")
+    assert len(calls) == 1
+    assert ans["brief"].startswith("Sample Alloys") and ans["open"][0]["who"] == "Evam Finance"
+
+
+@pytest.mark.asyncio
+async def test_a_small_object_before_the_answer_does_not_stand_in_for_it():
+    whole = json.dumps({"brief": "Sample Alloys sought Rs 30 crore from six lenders.", "parties": []})
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {
+            "content": 'First {"plan": 1} then the answer:\n' + whole + "\nDone {ok}."}}]})
+
+    ans = await _sarvam(handler).ask_json("Write the brief.", "the log", key="brief")
+    assert ans["brief"].startswith("Sample Alloys")
+
+
+@pytest.mark.asyncio
 async def test_an_answer_the_model_finished_but_got_wrong_is_not_asked_again():
     calls: list[int] = []
 

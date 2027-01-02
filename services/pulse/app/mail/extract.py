@@ -167,10 +167,34 @@ def _raw_json(raw: str) -> dict[str, Any]:
     try:
         obj = json.loads(text[start:end + 1])
     except ValueError as exc:
-        raise ExtractError(f"the model's JSON did not parse: {exc}") from exc
+        # Release 444: the model sometimes writes its answer and then MORE — the same
+        # object a second time, or a remark with a brace in it ("Extra data: line 2
+        # column 1", a 50-interaction brief in production, 2 Jan 2027). The answer is
+        # there and whole: it is read, and what follows it is left.
+        obj = _whole_object(text)
+        if obj is None:
+            raise ExtractError(f"the model's JSON did not parse: {exc}") from exc
     if not isinstance(obj, dict):
         raise ExtractError("the model's answer is not an object")
     return obj
+
+
+def _whole_object(text: str) -> dict[str, Any] | None:
+    """The fullest complete JSON object in a reply that holds more than one thing (the
+    first of them when two are as long, as when the answer is written twice)."""
+    dec = json.JSONDecoder()
+    best: dict[str, Any] | None = None
+    size, i = 0, 0
+    while (j := text.find("{", i)) >= 0:
+        try:
+            obj, end = dec.raw_decode(text[j:])
+        except ValueError:
+            i = j + 1
+            continue
+        if isinstance(obj, dict) and end > size:
+            best, size = obj, end
+        i = j + end
+    return best
 
 
 def normalise_note(obj: dict[str, Any]) -> dict[str, Any]:
