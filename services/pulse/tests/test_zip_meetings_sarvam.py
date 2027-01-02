@@ -14,7 +14,7 @@ import pytest
 
 from app.docs.archive import ingest_file, unpack
 from app.mail import reader as mailr
-from app.mail.extract import EngineUnavailableError, Extractor, resolve_engine
+from app.mail.extract import EngineUnavailableError, ExtractError, Extractor, resolve_engine
 from app.mail.store import MailStore
 from app.mail.threads import parse_thread
 from tests.test_document_readers import ACME, BETA, AttGoogle, FakeIngest
@@ -286,6 +286,56 @@ async def test_sarvam_reasoning_past_the_budget_gets_a_bigger_one_and_the_answer
                                        "Term loan", "We need Rs 25 crore.")))
     note = await _sarvam(handler).note(t)
     assert budgets == [4096, 8192] and note["counterparty_name"] == "Ravi Shah"
+
+
+def _cut_then_whole(budgets: list[int], whole_from: int):
+    """Sarvam as it answered for a long company's brief in production (2 Jan 2027): the
+    answer stops at the budget, half way through a string."""
+    whole = json.dumps({"brief": "Sample Alloys sought Rs 30 crore from six lenders. " * 40,
+                        "parties": [{"party": "Sample Bank", "status": "Sanctioned."}]})
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        budgets.append(json.loads(req.content)["max_tokens"])
+        if budgets[-1] >= whole_from:
+            return httpx.Response(200, json={"choices": [{"finish_reason": "stop",
+                                                          "message": {"content": whole}}]})
+        return httpx.Response(200, json={"choices": [{"finish_reason": "length",
+                                                      "message": {"content": whole[:900]}}]})
+    return handler
+
+
+@pytest.mark.asyncio
+async def test_a_sarvam_answer_cut_off_at_the_budget_is_asked_again_with_more_room():
+    budgets: list[int] = []
+    ans = await _sarvam(_cut_then_whole(budgets, 16384)).ask_json("Write the brief.", "the log",
+                                                                  key="brief", max_tokens=4096)
+    assert budgets == [4096, 8192, 16384]
+    assert ans["brief"].startswith("Sample Alloys") and ans["parties"][0]["party"] == "Sample Bank"
+
+
+@pytest.mark.asyncio
+async def test_an_answer_still_cut_off_at_the_most_room_says_so_in_plain_words():
+    budgets: list[int] = []
+    with pytest.raises(ExtractError) as err:
+        await _sarvam(_cut_then_whole(budgets, 10 ** 9)).ask_json("Write the brief.", "the log",
+                                                                  key="brief", max_tokens=8192)
+    assert budgets == [8192, 16384], "asked again once, then no more"
+    assert "cut off" in str(err.value) and "Unterminated" not in str(err.value)
+    assert not isinstance(err.value, EngineUnavailableError), "one long answer does not pause the desk"
+
+
+@pytest.mark.asyncio
+async def test_an_answer_the_model_finished_but_got_wrong_is_not_asked_again():
+    calls: list[int] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop",
+                                                      "message": {"content": '{"brief": "oops}'}}]})
+
+    with pytest.raises(ExtractError):
+        await _sarvam(handler).ask_json("Write the brief.", "the log", key="brief")
+    assert len(calls) == 1
 
 
 @pytest.mark.asyncio

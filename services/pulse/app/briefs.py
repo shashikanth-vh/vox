@@ -440,7 +440,8 @@ async def write(extractor: Extractor, company: str, entries: list[dict[str, Any]
                 text = (text[: budget // 4] + "\n- … the middle of the log is left out here …\n"
                         + text[-(budget - budget // 4 - 50):])
             content = head + "Minutes of every entry, oldest first:\n" + text
-    ans = await extractor.ask_json(SYSTEM, content, key="brief", max_tokens=4096)
+    # (room for a long company's brief; a cut-off answer is asked again with more — 443)
+    ans = await extractor.ask_json(SYSTEM, content, key="brief", max_tokens=8192)
     if not str(ans.get("brief") or "").strip():
         raise ExtractError("Sarvam answered without a brief")
     return tidy({"brief": ans.get("brief"), "parties": ans.get("parties") or [],

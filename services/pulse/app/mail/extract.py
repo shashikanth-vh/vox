@@ -71,6 +71,7 @@ def _account_wide(status: int, msg: str) -> bool:
 
 
 SARVAM_DEFAULT_MODEL = "sarvam-105b-conversations"
+SARVAM_TOKEN_CEILING = 16384     # the most room an answer is ever given
 
 
 def resolve_engine(engine: str, anthropic_key: str, sarvam_key: str) -> str:
@@ -352,14 +353,28 @@ class Extractor:
             choices = payload.get("choices") or []
             choice = choices[0] if choices else {}
             text = _answer_text(choice.get("message") or {}, key)
-            if not text and choice.get("finish_reason") == "length" and body["max_tokens"] < 16384:
-                body["max_tokens"] = min(body["max_tokens"] * 2, 16384)
+            cut = choice.get("finish_reason") == "length"
+            roomy = body["max_tokens"] < SARVAM_TOKEN_CEILING
+            if text:
+                try:
+                    return (parse or _parse)(text)
+                except ExtractError:
+                    # Release 443: an answer that STOPPED AT THE BUDGET is half a JSON
+                    # object ("Unterminated string…", a long company's brief in
+                    # production, 2 Jan 2027). It is asked again with twice the room, as
+                    # an empty answer always was; only an answer the model finished and
+                    # still got wrong is an error.
+                    if not cut:
+                        raise
+                    if not roomy:
+                        raise ExtractError(
+                            "Sarvam's answer was cut off at its length limit "
+                            f"({body['max_tokens']} tokens) before it was complete") from None
+            if cut and roomy:
+                body["max_tokens"] = min(body["max_tokens"] * 2, SARVAM_TOKEN_CEILING)
                 continue
-            if not text:
-                raise ExtractError("Sarvam answered without content"
-                                   + (" (it used the whole token budget)"
-                                      if choice.get("finish_reason") == "length" else ""))
-            return (parse or _parse)(text)
+            raise ExtractError("Sarvam answered without content"
+                               + (" (it used the whole token budget)" if cut else ""))
 
 
 def _json(r: httpx.Response) -> dict[str, Any]:

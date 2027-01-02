@@ -61,6 +61,21 @@ to that release arrives with this upgrade. In order:
    bytes the company already holds is now refused with 409;
    DocRAG re-reads every PDF once (its cache key changed).
 
+- **A long company's brief is no longer lost to a cut-off answer (release 443).** Seen in
+  production on the day of the 442 upgrade (2 Jan 2027): Masters → Documents → VOCX showed
+  "Sarvam could not write the brief: the model's JSON did not parse: Unterminated string
+  starting at: line 1 column 5081" on a company with 40 interactions, and kept the previous
+  brief ("Not updated"). Sarvam's answer had stopped at its length budget, half way through
+  a sentence; PULSE asked again with more room only when the answer came back EMPTY, and
+  read half an answer as a finished one. Now an answer that stopped at the budget and does
+  not parse is asked again with twice the room (4096 → 8192 → 16384 tokens), for every
+  Sarvam call (briefs, conversation notes, document placing). If it is still cut off at the
+  most room, the message says so in plain words ("Sarvam's answer was cut off at its length
+  limit…") instead of a parser's. An answer the model finished and still got wrong is not
+  asked again. The brief also starts with 8192 tokens of room rather than 4096. "Try again"
+  on that company writes the brief after the upgrade; nothing was lost meanwhile — the
+  earlier brief stayed on screen. PULSE only; no database change, no new setting.
+
 - **A desk of thirty-two, all connected; and a tidier Data Register (release 442).** Evam has
   about twenty people and is growing, and every one of them connects a mailbox and the shared
   Drive. New tests (`services/pulse/tests/test_large_team.py`) run thirty-two mailboxes and
